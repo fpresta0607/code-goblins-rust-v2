@@ -1,10 +1,11 @@
 use crate::{
     housekeeping::{ENTRIES_PER_ACTION, Outcome, open_folder, open_root, purge},
     projects::validate_id,
-    retention::{self, DAY_MS},
+    retention::{self, DAY_MS, Policy},
     state::{Schema, StateError, StateStore},
 };
 use base64::Engine;
+use cap_std::fs::Dir;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use serde::Serialize;
@@ -62,7 +63,42 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE INDEX IF NOT EXISTS archive_followers_v1 ON autonomous_tasks_v1(id)
             WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed'
               AND json_array_length(stored,'$.record.follow_ups')>0;",
-        "DROP TRIGGER IF EXISTS merge_train_ends_no_delete;"],
+        "DROP TRIGGER IF EXISTS merge_train_ends_no_delete;",
+        "DROP TRIGGER IF EXISTS archive_keeps_turns_in_order;
+        CREATE TABLE archive_index_rebuilt_v1(
+            kind TEXT NOT NULL CHECK(kind IN ('task','chat','turns')),
+            id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            settled_at_ms INTEGER NOT NULL,
+            month TEXT NOT NULL,
+            bytes INTEGER NOT NULL CHECK(bytes>=0),
+            sha256 TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('copying','verifying','removing','purging','archived')),
+            next_part INTEGER NOT NULL,
+            parts INTEGER NOT NULL,
+            chat_id TEXT,
+            turn_ids TEXT CHECK(turn_ids IS NULL OR json_valid(turn_ids)),
+            PRIMARY KEY(kind,id));
+        INSERT INTO archive_index_rebuilt_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
+            SELECT kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts FROM archive_index_v1;
+        DROP TABLE archive_index_v1;
+        ALTER TABLE archive_index_rebuilt_v1 RENAME TO archive_index_v1;
+        CREATE INDEX archive_index_in_progress_v1 ON archive_index_v1(kind,id) WHERE state<>'archived';
+        CREATE INDEX archive_index_by_month_v1 ON archive_index_v1(month);
+        CREATE INDEX archive_index_by_kind_v1 ON archive_index_v1(kind,settled_at_ms,id);
+        CREATE INDEX archive_index_turns_by_chat_v1 ON archive_index_v1(chat_id) WHERE kind='turns';
+        CREATE INDEX IF NOT EXISTS archive_unsettled_tasks_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.cleanup')<>'removed';
+        CREATE TABLE IF NOT EXISTS archive_kept_turns_v1(
+            chat_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            why TEXT NOT NULL,
+            kept_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(chat_id,turn_id)) WITHOUT ROWID;
+        CREATE TRIGGER archive_keeps_turns_in_order AFTER INSERT ON harness_turns
+            WHEN EXISTS(SELECT 1 FROM archive_index_v1 WHERE kind='turns' AND chat_id=NEW.chat_id)
+             AND NEW.ordinal>(SELECT count(*) FROM harness_turns WHERE chat_id=NEW.chat_id)-1
+            BEGIN UPDATE harness_turns SET ordinal=(SELECT count(*) FROM harness_turns WHERE chat_id=NEW.chat_id)-1
+                WHERE chat_id=NEW.chat_id AND id=NEW.id; END;"],
 };
 
 const ARCHIVE_APPLICATION_ID: i64 = 0x4742_4841;
@@ -81,8 +117,13 @@ pub(crate) const MONTH_SCHEMA: Schema = Schema {
 pub(crate) const FOLDER: &str = "archive";
 const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 const MONTH_BYTES: usize = 7;
+const TURNS_PER_UNIT: i64 = 16;
+const ENDED_TURN_STATES: [&str; 3] = ["completed", "failed", "cancelled"];
+const TURNS_CURSOR: &str = "{\"ceo_turns\":true}";
+const DONE_CURSOR: &str = "{\"done\":true}";
+const STATE_FILE_FOLDER: &str = "pi-state";
 
-pub const MOVED_WITH_A_TASK: [&str; 25] = [
+pub const MOVED_WITH_A_TASK: [&str; 26] = [
     "task_message_receipts_v1",
     "task_messages_v1",
     "chat_edits_v1",
@@ -99,6 +140,7 @@ pub const MOVED_WITH_A_TASK: [&str; 25] = [
     "session_events",
     "session_operations",
     "sessions",
+    "chat_attachment_uses_v1",
     "harness_turns",
     "harness_takeovers",
     "harness_message_queue_v1",
@@ -109,6 +151,61 @@ pub const MOVED_WITH_A_TASK: [&str; 25] = [
     "autonomous_task_events_v1",
     "autonomous_tasks_v1",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Task,
+    Chat,
+    Turns,
+}
+
+impl Kind {
+    const ALL: [Kind; 3] = [Kind::Task, Kind::Chat, Kind::Turns];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Task => "task",
+            Kind::Chat => "chat",
+            Kind::Turns => "turns",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    fn policy(self) -> &'static str {
+        match self {
+            Kind::Task => "tasks",
+            Kind::Chat => "chats",
+            Kind::Turns => "ceo_turns",
+        }
+    }
+
+    fn unit(self, id: &str) -> String {
+        format!("{}/{id}", self.policy())
+    }
+
+    fn held_cursor(self) -> Option<String> {
+        (self == Kind::Turns).then(|| DONE_CURSOR.to_owned())
+    }
+
+    fn folder_depth(self) -> usize {
+        match self {
+            Kind::Task | Kind::Chat => 2,
+            Kind::Turns => 3,
+        }
+    }
+
+    fn not_archived(self, id: &str) -> String {
+        match self {
+            Kind::Task => format!("quest {id} is not archived"),
+            Kind::Chat => format!("chat {id} is not archived"),
+            Kind::Turns => format!("the CEO turns starting at {id} are not archived"),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
@@ -169,16 +266,41 @@ pub(crate) fn is_month(text: &str) -> bool {
         )
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Members {
-    pub(crate) task_id: String,
+    pub(crate) kind: Kind,
+    pub(crate) id: String,
     pub(crate) chats: Vec<String>,
+    pub(crate) turns: Option<(String, Vec<String>)>,
     pub(crate) sessions: Vec<String>,
     pub(crate) instances: Vec<String>,
+    pub(crate) folders: Vec<String>,
     pub(crate) shows: Vec<i64>,
     pub(crate) messages: Vec<i64>,
     pub(crate) overlaps: Vec<i64>,
     pub(crate) pictures: Vec<(String, String)>,
+}
+
+impl Members {
+    fn task_id(&self) -> Option<&String> {
+        (self.kind == Kind::Task).then_some(&self.id)
+    }
+
+    fn empty(kind: Kind, id: &str) -> Self {
+        Self {
+            kind,
+            id: id.to_owned(),
+            chats: Vec::new(),
+            turns: None,
+            sessions: Vec::new(),
+            instances: Vec::new(),
+            folders: Vec::new(),
+            shows: Vec::new(),
+            messages: Vec::new(),
+            overlaps: Vec::new(),
+            pictures: Vec::new(),
+        }
+    }
 }
 
 fn strings(db: &Connection, sql: &str, values: &[&str]) -> rusqlite::Result<Vec<String>> {
@@ -205,32 +327,31 @@ fn numbers(db: &Connection, sql: &str, values: &[&str]) -> rusqlite::Result<Vec<
     Ok(found.into_iter().collect())
 }
 
-pub(crate) fn members(db: &Connection, task_id: &str) -> rusqlite::Result<Members> {
-    let task = [task_id];
-    let mut chats: BTreeSet<String> = strings(
-        db,
-        "SELECT json_extract(j.value,'$.chat_id') FROM autonomous_tasks_v1 t,json_each(t.stored,'$.record.steps') j WHERE t.id=?1",
-        &task,
-    )?
-    .into_iter()
-    .collect();
-    chats.extend(strings(
-        db,
-        "SELECT chat_id FROM task_sessions_v1 WHERE task_id=?1",
-        &task,
-    )?);
-    chats.retain(|chat| {
-        db.query_row(
-            "SELECT 1 FROM harness_chats WHERE id=?1",
-            [chat],
-            |_| Ok(()),
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .is_some()
-    });
-    let chats: Vec<String> = chats.into_iter().collect();
+fn is_live_chat(db: &Connection, chat: &str) -> bool {
+    db.query_row(
+        "SELECT 1 FROM harness_chats WHERE id=?1",
+        [chat],
+        |_| Ok(()),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+fn instance_folders(instances: &[String]) -> Vec<String> {
+    instances
+        .iter()
+        .filter(|instance| validate_id(instance).is_ok())
+        .map(|instance| format!("chats/{instance}"))
+        .collect()
+}
+
+fn with_chats(
+    db: &Connection,
+    mut members: Members,
+    chats: Vec<String>,
+) -> rusqlite::Result<Members> {
     let chat_ids: Vec<&str> = chats.iter().map(String::as_str).collect();
     let mut sessions = strings(
         db,
@@ -250,19 +371,6 @@ pub(crate) fn members(db: &Connection, task_id: &str) -> rusqlite::Result<Member
         &chat_ids,
     )?;
     let shows = numbers(db, "SELECT seq FROM shows_v1 WHERE chat_id=?1", &chat_ids)?;
-    let messages = numbers(
-        db,
-        "SELECT seq FROM task_messages_v1 WHERE task_id=?1",
-        &task,
-    )?;
-    let overlaps = numbers(
-        db,
-        "SELECT seq FROM edit_overlaps_v1 WHERE first_task_id=?1
-           AND NOT EXISTS(SELECT 1 FROM autonomous_tasks_v1 WHERE id=second_task_id)
-         UNION SELECT seq FROM edit_overlaps_v1 WHERE second_task_id=?1
-           AND NOT EXISTS(SELECT 1 FROM autonomous_tasks_v1 WHERE id=first_task_id)",
-        &task,
-    )?;
     let mut pictures = BTreeSet::new();
     {
         let mut statement = db.prepare_cached(
@@ -288,16 +396,130 @@ pub(crate) fn members(db: &Connection, task_id: &str) -> rusqlite::Result<Member
             unused.push((sha256, project_id));
         }
     }
-    Ok(Members {
-        task_id: task_id.to_owned(),
-        chats,
-        sessions,
-        instances,
-        shows,
-        messages,
-        overlaps,
-        pictures: unused,
-    })
+    members.folders = instance_folders(&instances);
+    members.chats = chats;
+    members.sessions = sessions;
+    members.instances = instances;
+    members.shows = shows;
+    members.pictures = unused;
+    Ok(members)
+}
+
+pub(crate) fn members(db: &Connection, task_id: &str) -> rusqlite::Result<Members> {
+    let task = [task_id];
+    let mut chats: BTreeSet<String> = strings(
+        db,
+        "SELECT json_extract(j.value,'$.chat_id') FROM autonomous_tasks_v1 t,json_each(t.stored,'$.record.steps') j WHERE t.id=?1",
+        &task,
+    )?
+    .into_iter()
+    .collect();
+    chats.extend(strings(
+        db,
+        "SELECT chat_id FROM task_sessions_v1 WHERE task_id=?1",
+        &task,
+    )?);
+    chats.retain(|chat| is_live_chat(db, chat));
+    let mut members = Members::empty(Kind::Task, task_id);
+    members.messages = numbers(
+        db,
+        "SELECT seq FROM task_messages_v1 WHERE task_id=?1",
+        &task,
+    )?;
+    members.overlaps = numbers(
+        db,
+        "SELECT seq FROM edit_overlaps_v1 WHERE first_task_id=?1
+           AND NOT EXISTS(SELECT 1 FROM autonomous_tasks_v1 WHERE id=second_task_id)
+         UNION SELECT seq FROM edit_overlaps_v1 WHERE second_task_id=?1
+           AND NOT EXISTS(SELECT 1 FROM autonomous_tasks_v1 WHERE id=first_task_id)",
+        &task,
+    )?;
+    with_chats(db, members, chats.into_iter().collect())
+}
+
+pub(crate) fn chat_members(db: &Connection, chat_id: &str) -> rusqlite::Result<Members> {
+    let chats = if is_live_chat(db, chat_id) {
+        vec![chat_id.to_owned()]
+    } else {
+        Vec::new()
+    };
+    with_chats(db, Members::empty(Kind::Chat, chat_id), chats)
+}
+
+pub(crate) fn turn_members(
+    db: &Connection,
+    unit_id: &str,
+    chat_id: &str,
+    turn_ids: &[String],
+) -> rusqlite::Result<Members> {
+    let mut members = Members::empty(Kind::Turns, unit_id);
+    members.instances = strings(
+        db,
+        "SELECT json_extract(stored,'$.instance_id') FROM harness_chats WHERE id=?1",
+        &[chat_id],
+    )?;
+    let mut sessions = BTreeSet::new();
+    let mut folders = BTreeSet::new();
+    {
+        let mut statement = db.prepare_cached(
+            "SELECT json_extract(stored,'$.record.session_id'),json_extract(stored,'$.directory') FROM harness_turns WHERE chat_id=?1 AND id=?2",
+        )?;
+        for turn in turn_ids {
+            let found: Option<(Option<String>, Option<String>)> = statement
+                .query_row(params![chat_id, turn], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
+            let Some((session, directory)) = found else {
+                continue;
+            };
+            sessions.extend(session);
+            folders.extend(turn_folders(&members.instances, directory.as_deref()));
+        }
+    }
+    let mut only_here = Vec::new();
+    for session in sessions {
+        let users: Vec<String> = db
+            .prepare_cached(
+                "SELECT id FROM harness_turns WHERE chat_id=?1 AND json_extract(stored,'$.record.session_id')=?2",
+            )?
+            .query_map(params![chat_id, session], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let is_shared_with_a_takeover: bool = db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM harness_takeovers WHERE chat_id=?1 AND json_extract(stored,'$.record.session_id')=?2)",
+            )?
+            .query_row(params![chat_id, session], |row| row.get(0))?;
+        if !is_shared_with_a_takeover && users.iter().all(|turn| turn_ids.contains(turn)) {
+            only_here.push(session);
+        }
+    }
+    members.sessions = only_here;
+    members.folders = folders.into_iter().collect();
+    members.turns = Some((chat_id.to_owned(), turn_ids.to_vec()));
+    Ok(members)
+}
+
+fn turn_folders(instances: &[String], directory: Option<&str>) -> Vec<String> {
+    let Some(name) = directory
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    else {
+        return Vec::new();
+    };
+    instances
+        .iter()
+        .map(|instance| format!("chats/{instance}/{name}"))
+        .filter(|folder| folder_parts(folder, Kind::Turns).is_some())
+        .collect()
+}
+
+fn folder_parts(folder: &str, kind: Kind) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = folder.split('/').collect();
+    (parts.len() == kind.folder_depth()
+        && parts[0] == "chats"
+        && parts[1..].iter().all(|part| validate_id(part).is_ok())
+        && parts[1..].iter().all(|part| *part != STATE_FILE_FOLDER))
+    .then_some(parts)
 }
 
 fn placeholders(count: usize, from: usize) -> String {
@@ -311,7 +533,23 @@ fn selection(table: &str, members: &Members) -> (String, Vec<rusqlite::types::Va
     use rusqlite::types::Value as Sql;
     let text = |values: &[String]| values.iter().cloned().map(Sql::Text).collect::<Vec<_>>();
     let number = |values: &[i64]| values.iter().copied().map(Sql::Integer).collect::<Vec<_>>();
-    let task = vec![Sql::Text(members.task_id.clone())];
+    if table == "harness_turns"
+        && let Some((chat, turns)) = &members.turns
+    {
+        if turns.is_empty() {
+            return ("0".to_owned(), Vec::new());
+        }
+        let mut values = vec![Sql::Text(chat.clone())];
+        values.extend(text(turns));
+        return (
+            format!("chat_id=?1 AND id IN ({})", placeholders(turns.len(), 2)),
+            values,
+        );
+    }
+    let task = members
+        .task_id()
+        .map(|id| vec![Sql::Text(id.clone())])
+        .unwrap_or_default();
     let (column, values) = match table {
         "autonomous_tasks_v1" => ("id", task),
         "autonomous_task_events_v1"
@@ -329,6 +567,14 @@ fn selection(table: &str, members: &Members) -> (String, Vec<rusqlite::types::Va
         | "full_access_grants_v2"
         | "chat_bridges_v1" => ("chat_id", text(&members.chats)),
         "harness_chats" => ("id", text(&members.chats)),
+        "chat_attachment_uses_v1" => (
+            "chat_id",
+            if members.kind == Kind::Chat {
+                text(&members.chats)
+            } else {
+                Vec::new()
+            },
+        ),
         "edit_overlaps_v1" => ("seq", number(&members.overlaps)),
         "edit_overlap_decisions_v2" => ("overlap_seq", number(&members.overlaps)),
         "shows_v1" => ("seq", number(&members.shows)),
@@ -380,6 +626,9 @@ fn cell(value: ValueRef) -> Value {
 pub(crate) fn rows(db: &Connection, members: &Members) -> rusqlite::Result<Value> {
     let mut tables = Vec::new();
     for table in MOVED_WITH_A_TASK {
+        if table == "chat_attachment_uses_v1" && members.kind != Kind::Chat {
+            continue;
+        }
         let (filter, values) = selection(table, members);
         let order = match table {
             "chat_edits_v1" => "chat_id,path",
@@ -405,14 +654,39 @@ pub(crate) fn rows(db: &Connection, members: &Members) -> rusqlite::Result<Value
         }
         tables.push(json!({"table": table, "columns": columns, "rows": found}));
     }
-    Ok(json!({"task_id": members.task_id, "tables": tables}))
+    Ok(match (&members.kind, &members.turns) {
+        (Kind::Turns, Some((chat, turns))) => {
+            json!({"chat_id": chat, "turns": turns, "tables": tables})
+        }
+        (Kind::Chat, _) => json!({"chat_id": members.id, "tables": tables}),
+        _ => json!({"task_id": members.id, "tables": tables}),
+    })
+}
+
+fn renumber_turns(db: &Connection, chat: &str) -> rusqlite::Result<()> {
+    let kept: Vec<String> = db
+        .prepare("SELECT id FROM harness_turns WHERE chat_id=?1 ORDER BY ordinal")?
+        .query_map([chat], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    db.execute(
+        "UPDATE harness_turns SET ordinal=-1-ordinal WHERE chat_id=?1",
+        [chat],
+    )?;
+    let mut statement =
+        db.prepare("UPDATE harness_turns SET ordinal=?3 WHERE chat_id=?1 AND id=?2")?;
+    for (ordinal, turn) in kept.iter().enumerate() {
+        statement.execute(params![chat, turn, ordinal as i64])?;
+    }
+    Ok(())
 }
 
 fn remove_rows(db: &Connection, members: &Members) -> rusqlite::Result<()> {
-    db.execute(
-        "INSERT OR IGNORE INTO archive_moved_v1(id) VALUES(?1)",
-        [&members.task_id],
-    )?;
+    if let Some(task) = members.task_id() {
+        db.execute(
+            "INSERT OR IGNORE INTO archive_moved_v1(id) VALUES(?1)",
+            [task],
+        )?;
+    }
     for session in &members.sessions {
         db.execute(
             "INSERT OR IGNORE INTO archive_moved_v1(id) VALUES(?1)",
@@ -425,6 +699,9 @@ fn remove_rows(db: &Connection, members: &Members) -> rusqlite::Result<()> {
             &format!("DELETE FROM {table} WHERE {filter}"),
             rusqlite::params_from_iter(values),
         )?;
+    }
+    if let Some((chat, _)) = &members.turns {
+        renumber_turns(db, chat)?;
     }
     db.execute("DELETE FROM archive_moved_v1", [])?;
     Ok(())
@@ -547,27 +824,27 @@ struct Chunk {
 
 type Files = std::result::Result<Vec<(String, u64)>, &'static str>;
 
-fn files_of(root: &Path, instances: &[String]) -> std::io::Result<Files> {
+fn files_of(root: &Path, folders: &[String], kind: Kind) -> std::io::Result<Files> {
     let mut files = Vec::new();
     let mut listed = 0;
     let base = open_root(root)?;
-    let chats = match open_folder(&base, Path::new("chats")) {
-        Ok(chats) => chats,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(files)),
-        Err(error) => return Err(error),
-    };
-    for instance in instances {
-        if validate_id(instance).is_err() {
+    'folders: for folder in folders {
+        let Some(parts) = folder_parts(folder, kind) else {
             continue;
-        }
-        let mut stack = vec![(
-            format!("chats/{instance}"),
-            match open_folder(&chats, Path::new(instance)) {
-                Ok(folder) => folder,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        };
+        let mut opened: Option<Dir> = None;
+        for part in parts {
+            let next = match open_folder(opened.as_ref().unwrap_or(&base), Path::new(part)) {
+                Ok(next) => next,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue 'folders,
                 Err(error) => return Err(error),
-            },
-        )];
+            };
+            opened = Some(next);
+        }
+        let Some(opened) = opened else {
+            continue;
+        };
+        let mut stack = vec![(folder.clone(), opened)];
         while let Some((relative, folder)) = stack.pop() {
             for entry in folder.entries()? {
                 let entry = entry?;
@@ -632,29 +909,58 @@ fn read_chunk(root: &Path, chunk: &Chunk) -> std::io::Result<Vec<u8>> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Progress {
+    kind: Kind,
     id: String,
     month: String,
     state: String,
     next_part: i64,
     parts: i64,
+    chat_id: Option<String>,
+    turn_ids: Vec<String>,
 }
 
-fn in_progress(db: &Connection) -> rusqlite::Result<Option<Progress>> {
-    db.query_row(
-        "SELECT id,month,state,next_part,parts FROM archive_index_v1 INDEXED BY archive_index_in_progress_v1
-         WHERE kind='task' AND state<>'archived' LIMIT 1",
-        [],
-        |row| {
-            Ok(Progress {
-                id: row.get(0)?,
-                month: row.get(1)?,
-                state: row.get(2)?,
-                next_part: row.get(3)?,
-                parts: row.get(4)?,
-            })
-        },
-    )
-    .optional()
+fn in_progress(db: &Connection) -> Result<Option<Progress>> {
+    let found: Option<(String, Progress, Option<String>)> = db
+        .query_row(
+            "SELECT kind,id,month,state,next_part,parts,chat_id,turn_ids FROM archive_index_v1 INDEXED BY archive_index_in_progress_v1
+             WHERE state<>'archived' LIMIT 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    Progress {
+                        kind: Kind::Task,
+                        id: row.get(1)?,
+                        month: row.get(2)?,
+                        state: row.get(3)?,
+                        next_part: row.get(4)?,
+                        parts: row.get(5)?,
+                        chat_id: row.get(6)?,
+                        turn_ids: Vec::new(),
+                    },
+                    row.get(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, mut progress, turn_ids)) = found else {
+        return Ok(None);
+    };
+    progress.kind = Kind::from_name(&kind)
+        .ok_or_else(|| ArchiveError::Invalid(format!("{kind} is not an archived kind")))?;
+    if let Some(turn_ids) = turn_ids {
+        progress.turn_ids = serde_json::from_str(&turn_ids)?;
+    }
+    Ok(Some(progress))
+}
+
+fn members_of(db: &Connection, progress: &Progress) -> rusqlite::Result<Members> {
+    match (progress.kind, &progress.chat_id) {
+        (Kind::Task, _) => members(db, &progress.id),
+        (Kind::Chat, _) => chat_members(db, &progress.id),
+        (Kind::Turns, Some(chat)) => turn_members(db, &progress.id, chat, &progress.turn_ids),
+        (Kind::Turns, None) => Ok(Members::empty(Kind::Turns, &progress.id)),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -698,45 +1004,111 @@ fn next_candidate(
         .optional()?)
 }
 
+const NEXT_CHAT: &str = "SELECT c.id,json_extract(c.stored,'$.updated_at_ms'),c.rowid FROM harness_chats c INDEXED BY harness_chats_by_update_v1
+     WHERE json_extract(c.stored,'$.updated_at_ms')<=?1
+       AND (json_extract(c.stored,'$.updated_at_ms')>?2
+         OR (json_extract(c.stored,'$.updated_at_ms')=?2 AND c.rowid>?3))
+       AND NOT EXISTS(SELECT 1 FROM portfolio_ceo_v1 WHERE chat_id=c.id)
+       AND NOT EXISTS(SELECT 1 FROM task_sessions_v1 WHERE chat_id=c.id)
+       AND NOT EXISTS(SELECT 1 FROM quest_chats_in_play_v1 WHERE chat_id=c.id)
+     ORDER BY json_extract(c.stored,'$.updated_at_ms'),c.rowid LIMIT 1";
+
+fn next_chat(
+    db: &Connection,
+    cursor: Option<&str>,
+    settled_before_ms: i64,
+) -> Result<Option<(String, i64, i64)>> {
+    let (after_ms, after_rowid): (i64, i64) = match cursor {
+        Some(cursor) => serde_json::from_str(cursor)?,
+        None => (i64::MIN, i64::MIN),
+    };
+    Ok(db
+        .query_row(
+            NEXT_CHAT,
+            params![settled_before_ms, after_ms, after_rowid],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
+}
+
+fn last_activity(db: &Connection, chat: &str) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT max(COALESCE(json_extract(c.stored,'$.updated_at_ms'),0),
+             COALESCE((SELECT max(json_extract(stored,'$.record.updated_at_ms')) FROM harness_turns WHERE chat_id=c.id),0),
+             COALESCE((SELECT max(json_extract(stored,'$.record.updated_at_ms')) FROM harness_takeovers WHERE chat_id=c.id),0),
+             COALESCE((SELECT max(json_extract(stored,'$.record.updated_at_ms')) FROM harness_message_queue_v1 WHERE chat_id=c.id),0))
+         FROM harness_chats c WHERE c.id=?1",
+        [chat],
+        |row| row.get(0),
+    )
+}
+
+fn belongs_to_a_quest(db: &Connection, chat: &str) -> rusqlite::Result<bool> {
+    db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM task_sessions_v1 WHERE chat_id=?1)
+             OR EXISTS(SELECT 1 FROM quest_chats_in_play_v1 WHERE chat_id=?1)
+             OR EXISTS(SELECT 1 FROM context_packs_v1 WHERE chat_id=?1)
+             OR EXISTS(SELECT 1 FROM task_messages_v1 WHERE chat_id=?1)
+             OR EXISTS(SELECT 1 FROM autonomous_tasks_v1 INDEXED BY archive_unsettled_tasks_v1
+                 WHERE json_extract(stored,'$.record.cleanup')<>'removed' AND instr(stored,?2)>0)",
+    )?
+    .query_row(params![chat, format!("\"{chat}\"")], |row| row.get(0))
+}
+
+fn project_of_chat(db: &Connection, chat: &str) -> rusqlite::Result<String> {
+    Ok(db
+        .query_row(
+            "SELECT p.id FROM projects_v1 p,harness_chats c
+             WHERE c.id=?1 AND (json_extract(c.stored,'$.spec.cwd')=p.cwd
+               OR substr(json_extract(c.stored,'$.spec.cwd'),1,length(p.cwd)+1)=p.cwd||'/')
+             ORDER BY length(p.cwd) DESC LIMIT 1",
+            [chat],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
 pub(crate) fn protected_because(
     db: &Connection,
     members: &Members,
 ) -> rusqlite::Result<Option<&'static str>> {
-    let task = &members.task_id;
-    let quoted = format!("\"{task}\"");
     let is = |sql: &str, value: &str| -> rusqlite::Result<bool> {
         db.prepare_cached(sql)?
             .query_row([value], |row| row.get::<_, bool>(0))
     };
-    if is(
-        "SELECT EXISTS(SELECT 1 FROM portfolio_plans_v1 INDEXED BY portfolio_open_plans_v1
-           WHERE json_extract(body,'$.record.finished_at_ms') IS NULL AND instr(body,?1)>0)",
-        &quoted,
-    )? {
-        return Ok(Some("an open plan names its quest"));
-    }
-    if is(
-        "SELECT EXISTS(SELECT 1 FROM autonomous_tasks_v1 f INDEXED BY archive_followers_v1
-           WHERE json_extract(f.stored,'$.record.state')<>'cancelled' AND json_extract(f.stored,'$.record.cleanup')<>'removed'
-             AND json_array_length(f.stored,'$.record.follow_ups')>0
-             AND EXISTS(SELECT 1 FROM json_each(f.stored,'$.record.follow_ups') WHERE value=?1))",
-        task,
-    )? {
-        return Ok(Some("an open quest follows its quest"));
-    }
-    if is(
-        "SELECT EXISTS(SELECT 1 FROM merge_train_v1 WHERE task_id=?1
-           AND state NOT IN ('failed','removed') AND state NOT IN ('landed','cleaned_up'))",
-        task,
-    )? {
-        return Ok(Some("its landing has not ended"));
-    }
-    if is(
-        "SELECT EXISTS(SELECT 1 FROM merge_train_ends_v1 WHERE task_id=?1
-           AND seq>(SELECT seq FROM ceo_wake_landing_v1 WHERE singleton=1))",
-        task,
-    )? {
-        return Ok(Some("the CEO has not been told how its landing ended"));
+    if let Some(task) = members.task_id() {
+        let quoted = format!("\"{task}\"");
+        if is(
+            "SELECT EXISTS(SELECT 1 FROM portfolio_plans_v1 INDEXED BY portfolio_open_plans_v1
+               WHERE json_extract(body,'$.record.finished_at_ms') IS NULL AND instr(body,?1)>0)",
+            &quoted,
+        )? {
+            return Ok(Some("an open plan names its quest"));
+        }
+        if is(
+            "SELECT EXISTS(SELECT 1 FROM autonomous_tasks_v1 f INDEXED BY archive_followers_v1
+               WHERE json_extract(f.stored,'$.record.state')<>'cancelled' AND json_extract(f.stored,'$.record.cleanup')<>'removed'
+                 AND json_array_length(f.stored,'$.record.follow_ups')>0
+                 AND EXISTS(SELECT 1 FROM json_each(f.stored,'$.record.follow_ups') WHERE value=?1))",
+            task,
+        )? {
+            return Ok(Some("an open quest follows its quest"));
+        }
+        if is(
+            "SELECT EXISTS(SELECT 1 FROM merge_train_v1 WHERE task_id=?1
+               AND state NOT IN ('failed','removed') AND state NOT IN ('landed','cleaned_up'))",
+            task,
+        )? {
+            return Ok(Some("its landing has not ended"));
+        }
+        if is(
+            "SELECT EXISTS(SELECT 1 FROM merge_train_ends_v1 WHERE task_id=?1
+               AND seq>(SELECT seq FROM ceo_wake_landing_v1 WHERE singleton=1))",
+            task,
+        )? {
+            return Ok(Some("the CEO has not been told how its landing ended"));
+        }
     }
     for chat in &members.chats {
         if is(
@@ -744,6 +1116,9 @@ pub(crate) fn protected_because(
             chat,
         )? {
             return Ok(Some("the CEO is bound to one of its chats"));
+        }
+        if members.kind == Kind::Chat && belongs_to_a_quest(db, chat)? {
+            return Ok(Some("a quest names it"));
         }
         if is(
             "SELECT EXISTS(SELECT 1 FROM harness_turns WHERE chat_id=?1 AND json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled'))
@@ -759,6 +1134,46 @@ pub(crate) fn protected_because(
             return Ok(Some(
                 "it holds the newest turn, which the away record points at",
             ));
+        }
+        if is(
+            "SELECT EXISTS(SELECT 1 FROM harness_message_queue_v1 WHERE chat_id=?1 AND json_extract(stored,'$.record.state')='pending')",
+            chat,
+        )? {
+            return Ok(Some("a message waits in its queue"));
+        }
+        if is(
+            "SELECT EXISTS(SELECT 1 FROM owner_key_requests_v1 WHERE chat_id=?1 AND saved_at_ms IS NULL AND declined_at_ms IS NULL)
+                 OR EXISTS(SELECT 1 FROM away_held_permissions_v1 WHERE chat_id=?1)",
+            chat,
+        )? {
+            return Ok(Some("a request it made still waits for the owner"));
+        }
+        if is(
+            "SELECT EXISTS(SELECT 1 FROM computer_actions_v1 WHERE chat_id=?1 AND state IN ('pending','uncertain'))",
+            chat,
+        )? {
+            return Ok(Some("a computer action it started has not settled"));
+        }
+    }
+    if let Some((chat, turns)) = &members.turns {
+        let mut statement = db.prepare_cached(
+            "SELECT json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled'),
+                    rowid=(SELECT MAX(rowid) FROM harness_turns)
+             FROM harness_turns WHERE chat_id=?1 AND id=?2",
+        )?;
+        for turn in turns {
+            let found: Option<(bool, bool)> = statement
+                .query_row(params![chat, turn], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
+            match found {
+                Some((true, _)) => return Ok(Some("one of its turns has not finished")),
+                Some((_, true)) => {
+                    return Ok(Some(
+                        "it holds the newest turn, which the away record points at",
+                    ));
+                }
+                _ => {}
+            }
         }
     }
     for session in &members.sessions {
@@ -800,13 +1215,22 @@ pub struct ArchivedUnit {
     pub month: String,
     pub bytes: u64,
     pub sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct ArchivedTask {
+pub struct Archived {
     pub archived: ArchivedUnit,
     pub record: Value,
     pub chats: Vec<String>,
+    pub turns: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ArchivedPage {
+    pub units: Vec<ArchivedUnit>,
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -815,6 +1239,8 @@ pub struct Deleted {
     pub months: Vec<String>,
     pub units: u64,
 }
+
+pub const UNITS_PER_PAGE: usize = 100;
 
 impl Archive {
     pub fn new(store: StateStore, root: &Path) -> Self {
@@ -831,17 +1257,35 @@ impl Archive {
             .await?
     }
 
-    pub async fn read(&self, kind: &str, id: &str) -> Result<ArchivedTask> {
-        if kind != "task" {
+    pub async fn read(&self, kind: &str, id: &str) -> Result<Archived> {
+        let Some(kind) = Kind::from_name(kind) else {
             return Err(ArchiveError::NotFound(format!(
                 "{kind} is not an archived kind"
             )));
-        }
+        };
         validate_id(id).map_err(|error| ArchiveError::Invalid(error.to_string()))?;
         let id = id.to_owned();
         let root = self.root.clone();
         self.store
-            .call(move |db, _| Ok(read(db, &root, &id)))
+            .call(move |db, _| Ok(read(db, &root, kind, &id)))
+            .await?
+    }
+
+    pub async fn list(&self, kind: &str, before: Option<&str>) -> Result<ArchivedPage> {
+        let Some(kind) = Kind::from_name(kind) else {
+            return Err(ArchiveError::NotFound(format!(
+                "{kind} is not an archived kind"
+            )));
+        };
+        let before: Option<(i64, String)> =
+            before.map(serde_json::from_str).transpose().map_err(|_| {
+                ArchiveError::Invalid(
+                    "before is the next value of an earlier page, written as [settled_at_ms,id]"
+                        .into(),
+                )
+            })?;
+        self.store
+            .call(move |db, _| Ok(list(db, kind, before)))
             .await?
     }
 
@@ -870,65 +1314,132 @@ impl Archive {
     }
 }
 
-fn read(db: &Connection, root: &Path, id: &str) -> Result<ArchivedTask> {
-    let found: Option<(String, i64, String, i64, String)> = db
+fn unit_row(kind: Kind, row: &rusqlite::Row) -> rusqlite::Result<ArchivedUnit> {
+    Ok(ArchivedUnit {
+        kind: kind.name().into(),
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        settled_at_ms: row.get(2)?,
+        month: row.get(3)?,
+        bytes: row.get::<_, i64>(4)? as u64,
+        sha256: row.get(5)?,
+        chat_id: row.get(6)?,
+    })
+}
+
+fn list(db: &Connection, kind: Kind, before: Option<(i64, String)>) -> Result<ArchivedPage> {
+    let (before_ms, before_id) = before.unwrap_or((i64::MAX, String::new()));
+    let mut units: Vec<ArchivedUnit> = db
+        .prepare(
+            "SELECT id,project_id,settled_at_ms,month,bytes,sha256,chat_id FROM archive_index_v1 INDEXED BY archive_index_by_kind_v1
+             WHERE kind=?1 AND state IN ('purging','archived')
+               AND (settled_at_ms<?2 OR (settled_at_ms=?2 AND (?3='' OR id<?3)))
+             ORDER BY settled_at_ms DESC,id DESC LIMIT ?4",
+        )?
+        .query_map(
+            params![kind.name(), before_ms, before_id, UNITS_PER_PAGE as i64 + 1],
+            |row| unit_row(kind, row),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let next = (units.len() > UNITS_PER_PAGE).then(|| {
+        units.truncate(UNITS_PER_PAGE);
+        units
+            .last()
+            .map(|unit| json!([unit.settled_at_ms, unit.id]).to_string())
+            .unwrap_or_default()
+    });
+    Ok(ArchivedPage { units, next })
+}
+
+fn archived_table(rows: &Value, name: &str) -> Value {
+    rows["tables"]
+        .as_array()
+        .and_then(|tables| tables.iter().find(|table| table["table"] == name))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn column_values<'a>(table: &'a Value, column: &str) -> Vec<&'a Value> {
+    let Some(at) = table["columns"]
+        .as_array()
+        .and_then(|columns| columns.iter().position(|found| found == column))
+    else {
+        return Vec::new();
+    };
+    table["rows"]
+        .as_array()
+        .map(|rows| rows.iter().map(|row| &row[at]).collect())
+        .unwrap_or_default()
+}
+
+fn stored(value: &Value) -> Result<Value> {
+    Ok(value
+        .as_str()
+        .map(serde_json::from_str::<Value>)
+        .transpose()?
+        .unwrap_or(Value::Null))
+}
+
+fn read(db: &Connection, root: &Path, kind: Kind, id: &str) -> Result<Archived> {
+    let found: Option<ArchivedUnit> = db
         .query_row(
-            "SELECT project_id,settled_at_ms,month,bytes,sha256 FROM archive_index_v1 WHERE kind='task' AND id=?1 AND state IN ('purging','archived')",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            "SELECT id,project_id,settled_at_ms,month,bytes,sha256,chat_id FROM archive_index_v1 WHERE kind=?1 AND id=?2 AND state IN ('purging','archived')",
+            params![kind.name(), id],
+            |row| unit_row(kind, row),
         )
         .optional()?;
-    let Some((project_id, settled_at_ms, month, bytes, sha256)) = found else {
-        return Err(ArchiveError::NotFound(format!(
-            "quest {id} is not archived"
-        )));
+    let Some(archived) = found else {
+        return Err(ArchiveError::NotFound(kind.not_archived(id)));
     };
-    let archive = open_month(root, &month)?;
+    let archive = open_month(root, &archived.month)?;
     let (stored_digest, body): (String, Vec<u8>) = archive.query_row(
-        "SELECT sha256,body FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part=0",
-        [id],
+        "SELECT sha256,body FROM archived_parts_v1 WHERE kind=?1 AND id=?2 AND part=0",
+        params![kind.name(), id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let content = decompressed(&body, u64::MAX >> 1)?;
     if digest(&content) != stored_digest {
         return Err(ArchiveError::Conflict(format!(
-            "the archived rows of quest {id} do not match their digest"
+            "the archived rows of {} do not match their digest",
+            kind.unit(id)
         )));
     }
     let rows: Value = serde_json::from_slice(&content)?;
-    let table = |name: &str| {
-        rows["tables"]
-            .as_array()
-            .and_then(|tables| tables.iter().find(|table| table["table"] == name))
-            .cloned()
-            .unwrap_or(Value::Null)
+    let chats_table = archived_table(&rows, "harness_chats");
+    let mut chats: Vec<String> = column_values(&chats_table, "id")
+        .into_iter()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    let record = match kind {
+        Kind::Task => {
+            let task = archived_table(&rows, "autonomous_tasks_v1");
+            column_values(&task, "stored")
+                .first()
+                .map(|value| stored(value))
+                .transpose()?
+                .unwrap_or(Value::Null)["record"]
+                .clone()
+        }
+        Kind::Chat => column_values(&chats_table, "stored")
+            .first()
+            .map(|value| stored(value))
+            .transpose()?
+            .unwrap_or(Value::Null),
+        Kind::Turns => {
+            chats.extend(archived.chat_id.clone());
+            json!({"chat_id": archived.chat_id, "turn_ids": rows["turns"]})
+        }
     };
-    let task = table("autonomous_tasks_v1");
-    let stored = task["rows"][0][1]
-        .as_str()
-        .map(serde_json::from_str::<Value>)
-        .transpose()?
-        .unwrap_or(Value::Null);
-    let chats = table("harness_chats")["rows"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row[0].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(ArchivedTask {
-        archived: ArchivedUnit {
-            kind: "task".into(),
-            id: id.to_owned(),
-            project_id,
-            settled_at_ms,
-            month,
-            bytes: bytes as u64,
-            sha256,
-        },
-        record: stored["record"].clone(),
+    let turns_table = archived_table(&rows, "harness_turns");
+    let turns = column_values(&turns_table, "stored")
+        .into_iter()
+        .map(|value| stored(value).map(|turn| turn["record"].clone()))
+        .collect::<Result<_>>()?;
+    Ok(Archived {
+        archived,
+        record,
         chats,
+        turns,
     })
 }
 
@@ -1017,13 +1528,13 @@ fn month_files(root: &Path, through_month: &str) -> Result<Vec<String>> {
 
 fn abandon(db: &Connection, root: &Path, progress: &Progress, has_only_copy: bool) -> Result<()> {
     db.execute(
-        "DELETE FROM archive_index_v1 WHERE kind='task' AND id=?1",
-        [&progress.id],
+        "DELETE FROM archive_index_v1 WHERE kind=?1 AND id=?2",
+        params![progress.kind.name(), progress.id],
     )?;
     let archive = open_month(root, &progress.month)?;
     archive.execute(
-        "DELETE FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND (part=0 OR NOT ?2)",
-        params![progress.id, has_only_copy],
+        "DELETE FROM archived_parts_v1 WHERE kind=?1 AND id=?2 AND (part=0 OR NOT ?3)",
+        params![progress.kind.name(), progress.id, has_only_copy],
     )?;
     Ok(())
 }
@@ -1040,14 +1551,14 @@ fn held_before_removal(
     }
     let archive = open_month(root, &progress.month)?;
     let parts: i64 = archive.query_row(
-        "SELECT count(*) FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part<?2",
-        params![progress.id, progress.parts],
+        "SELECT count(*) FROM archived_parts_v1 WHERE kind=?1 AND id=?2 AND part<?3",
+        params![progress.kind.name(), progress.id, progress.parts],
         |row| row.get(0),
     )?;
     let stored: Option<String> = archive
         .query_row(
-            "SELECT sha256 FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part=0",
-            [&progress.id],
+            "SELECT sha256 FROM archived_parts_v1 WHERE kind=?1 AND id=?2 AND part=0",
+            params![progress.kind.name(), progress.id],
             |row| row.get(0),
         )
         .optional()?;
@@ -1059,11 +1570,97 @@ fn held_before_removal(
 }
 
 pub(crate) fn is_archived(db: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    is_archived_as(db, Kind::Task, task_id)
+}
+
+fn is_archived_as(db: &Connection, kind: Kind, id: &str) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM archive_index_v1 WHERE kind='task' AND id=?1)",
-        [task_id],
+        "SELECT EXISTS(SELECT 1 FROM archive_index_v1 WHERE kind=?1 AND id=?2)",
+        params![kind.name(), id],
         |row| row.get(0),
     )
+}
+
+enum Stage {
+    Tasks(Option<String>),
+    Chats(Option<String>),
+    Turns,
+    Done,
+}
+
+impl Stage {
+    fn parse(cursor: Option<&str>) -> Result<Self> {
+        let Some(cursor) = cursor else {
+            return Ok(Stage::Tasks(None));
+        };
+        let value: Value = serde_json::from_str(cursor)?;
+        if value.is_array() {
+            return Ok(Stage::Tasks(Some(cursor.to_owned())));
+        }
+        if let Some(after) = value.get("chats") {
+            return Ok(Stage::Chats(Some(after.to_string())));
+        }
+        if value.get("ceo_turns").is_some() {
+            return Ok(Stage::Turns);
+        }
+        if value.get("done").is_some() {
+            return Ok(Stage::Done);
+        }
+        Err(ArchiveError::Invalid(format!(
+            "{cursor} is not a place in the archive pass"
+        )))
+    }
+}
+
+fn window(policy: &Policy, kind: Kind, now_ms: i64) -> Option<(i64, u32)> {
+    let entry = policy
+        .kinds
+        .iter()
+        .find(|entry| entry.kind == kind.policy() && entry.action == retention::Action::Archive)?;
+    Some((
+        now_ms - i64::from(entry.keep_days?) * DAY_MS,
+        entry.keep_count.unwrap_or(0),
+    ))
+}
+
+fn start_unit(
+    db: &Connection,
+    root: &Path,
+    members: &Members,
+    project_id: &str,
+    settled_at_ms: i64,
+) -> Result<()> {
+    let content = serde_json::to_vec(&rows(db, members)?)?;
+    let sha256 = digest(&content);
+    let body = compressed(&content)?;
+    let month = month_of(settled_at_ms);
+    let archive = open_month(root, &month)?;
+    let kind = members.kind.name();
+    archive.execute(
+        "INSERT OR REPLACE INTO archived_parts_v1(kind,id,part,name,sha256,body) VALUES(?1,?2,0,'rows',?3,?4)",
+        params![kind, members.id, sha256, body],
+    )?;
+    let (chat_id, turn_ids) = match (&members.kind, &members.turns) {
+        (_, Some((chat, turns))) => (Some(chat.clone()), Some(serde_json::to_string(turns)?)),
+        (Kind::Chat, None) => (Some(members.id.clone()), None),
+        _ => (None, None),
+    };
+    db.execute(
+        "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts,chat_id,turn_ids)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,'copying',1,0,?8,?9)",
+        params![
+            kind,
+            members.id,
+            project_id,
+            settled_at_ms,
+            month,
+            body.len() as i64,
+            sha256,
+            chat_id,
+            turn_ids
+        ],
+    )?;
+    Ok(())
 }
 
 fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> Result<Step> {
@@ -1072,17 +1669,46 @@ fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> 
     }
     let policy =
         retention::current(db).map_err(|error| ArchiveError::Invalid(error.to_string()))?;
-    let Some(keep_days) = policy
-        .kinds
-        .iter()
-        .find(|entry| entry.kind == "tasks" && entry.action == retention::Action::Archive)
-        .and_then(|entry| entry.keep_days)
-    else {
-        return Ok(Step::Finished);
-    };
-    let Some(candidate) = next_candidate(db, cursor, now_ms - i64::from(keep_days) * DAY_MS)?
-    else {
-        return Ok(Step::Finished);
+    let mut stage = Stage::parse(cursor)?;
+    loop {
+        stage = match stage {
+            Stage::Tasks(after) => {
+                if let Some((settled_before_ms, _)) = window(&policy, Kind::Task, now_ms)
+                    && let Some(step) = task_step(db, root, after.as_deref(), settled_before_ms)?
+                {
+                    return Ok(step);
+                }
+                Stage::Chats(None)
+            }
+            Stage::Chats(after) => {
+                if let Some((settled_before_ms, _)) = window(&policy, Kind::Chat, now_ms)
+                    && let Some(step) = chat_step(db, root, after.as_deref(), settled_before_ms)?
+                {
+                    return Ok(step);
+                }
+                Stage::Turns
+            }
+            Stage::Turns => {
+                if let Some((settled_before_ms, keep_count)) = window(&policy, Kind::Turns, now_ms)
+                    && let Some(step) = turns_step(db, root, settled_before_ms, keep_count, now_ms)?
+                {
+                    return Ok(step);
+                }
+                Stage::Done
+            }
+            Stage::Done => return Ok(Step::Finished),
+        };
+    }
+}
+
+fn task_step(
+    db: &Connection,
+    root: &Path,
+    cursor: Option<&str>,
+    settled_before_ms: i64,
+) -> Result<Option<Step>> {
+    let Some(candidate) = next_candidate(db, cursor, settled_before_ms)? else {
+        return Ok(None);
     };
     let members = members(db, &candidate.id)?;
     let why = if is_archived(db, &candidate.id)? {
@@ -1090,54 +1716,224 @@ fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> 
     } else {
         match protected_because(db, &members)? {
             Some(why) => Some(why),
-            None => files_of(root, &members.instances)?.err(),
+            None => files_of(root, &members.folders, Kind::Task)?.err(),
         }
     };
     if let Some(why) = why {
-        return Ok(Step::Held {
-            unit: format!("tasks/{}", candidate.id),
+        return Ok(Some(Step::Held {
+            unit: Kind::Task.unit(&candidate.id),
             cursor: Some(candidate.cursor),
             why: why.to_owned(),
-        });
+        }));
     }
-    let content = serde_json::to_vec(&rows(db, &members)?)?;
-    let sha256 = digest(&content);
-    let body = compressed(&content)?;
-    let month = month_of(candidate.settled_at_ms);
-    let archive = open_month(root, &month)?;
-    archive.execute(
-        "INSERT OR REPLACE INTO archived_parts_v1(kind,id,part,name,sha256,body) VALUES('task',?1,0,'rows',?2,?3)",
-        params![candidate.id, sha256, body],
+    start_unit(
+        db,
+        root,
+        &members,
+        &candidate.project_id,
+        candidate.settled_at_ms,
     )?;
+    Ok(Some(Step::Examined(candidate.cursor)))
+}
+
+fn chat_step(
+    db: &Connection,
+    root: &Path,
+    cursor: Option<&str>,
+    settled_before_ms: i64,
+) -> Result<Option<Step>> {
+    let Some((id, updated_at_ms, rowid)) = next_chat(db, cursor, settled_before_ms)? else {
+        return Ok(None);
+    };
+    let next = json!({"chats": [updated_at_ms, rowid]}).to_string();
+    let settled_at_ms = last_activity(db, &id)?;
+    if settled_at_ms > settled_before_ms || belongs_to_a_quest(db, &id)? {
+        return Ok(Some(Step::Examined(next)));
+    }
+    let members = chat_members(db, &id)?;
+    let why = if is_archived_as(db, Kind::Chat, &id)? {
+        Some("an earlier chat with this ID is already archived")
+    } else {
+        match protected_because(db, &members)? {
+            Some(why) => Some(why),
+            None => files_of(root, &members.folders, Kind::Chat)?.err(),
+        }
+    };
+    if let Some(why) = why {
+        return Ok(Some(Step::Held {
+            unit: Kind::Chat.unit(&id),
+            cursor: Some(next),
+            why: why.to_owned(),
+        }));
+    }
+    start_unit(
+        db,
+        root,
+        &members,
+        &project_of_chat(db, &id)?,
+        settled_at_ms,
+    )?;
+    Ok(Some(Step::Examined(next)))
+}
+
+fn oldest_ceo_turns(
+    db: &Connection,
+    chat: &str,
+    settled_before_ms: i64,
+    keep_count: u32,
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let total: i64 = db.query_row(
+        "SELECT count(*) FROM harness_turns WHERE chat_id=?1",
+        [chat],
+        |row| row.get(0),
+    )?;
+    let newest: Option<i64> =
+        db.query_row("SELECT MAX(rowid) FROM harness_turns", [], |row| row.get(0))?;
+    let kept: i64 = db.query_row(
+        "SELECT count(*) FROM archive_kept_turns_v1 k WHERE k.chat_id=?1
+           AND EXISTS(SELECT 1 FROM harness_turns t WHERE t.chat_id=k.chat_id AND t.id=k.turn_id)",
+        [chat],
+        |row| row.get(0),
+    )?;
+    let removable = total - kept - i64::from(keep_count.max(1));
+    let oldest: Vec<(String, i64, Option<String>, Option<i64>)> = db
+        .prepare(
+            "SELECT id,rowid,json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms')
+             FROM harness_turns t WHERE chat_id=?1
+               AND NOT EXISTS(SELECT 1 FROM archive_kept_turns_v1 k WHERE k.chat_id=t.chat_id AND k.turn_id=t.id)
+             ORDER BY ordinal LIMIT ?2",
+        )?
+        .query_map(params![chat, TURNS_PER_UNIT], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut batch = Vec::new();
+    for (index, (id, rowid, state, updated_at_ms)) in oldest.into_iter().enumerate() {
+        let has_ended = state
+            .as_deref()
+            .is_some_and(|state| ENDED_TURN_STATES.contains(&state));
+        match updated_at_ms {
+            Some(at)
+                if at <= settled_before_ms
+                    && has_ended
+                    && (index as i64) < removable
+                    && Some(rowid) != newest =>
+            {
+                batch.push((id, at));
+            }
+            _ => break,
+        }
+    }
+    Ok(batch)
+}
+
+fn turns_unit_id(db: &Connection, chat: &str, first_turn: &str) -> rusqlite::Result<String> {
+    let named = format!("{chat}--{first_turn}");
+    let base = if named.len() <= 112 && validate_id(&named).is_ok() {
+        named
+    } else {
+        format!(
+            "turns-{}",
+            &digest(format!("{chat}\0{first_turn}").as_bytes())[..32]
+        )
+    };
+    let mut id = base.clone();
+    let mut repeat = 1;
+    while is_archived_as(db, Kind::Turns, &id)? {
+        repeat += 1;
+        id = format!("{base}--{repeat}");
+    }
+    Ok(id)
+}
+
+fn copiable(root: &Path, folders: &[String]) -> std::result::Result<Vec<(String, u64)>, String> {
+    match files_of(root, folders, Kind::Turns) {
+        Ok(Ok(files)) => Ok(files),
+        Ok(Err(why)) => Err(why.to_owned()),
+        Err(error) => Err(format!("its files could not be read: {error}")),
+    }
+}
+
+fn keep_turn_live(db: &Connection, chat: &str, turn: &str, why: &str, now_ms: i64) -> Result<Step> {
     db.execute(
-        "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
-         VALUES('task',?1,?2,?3,?4,?5,?6,'copying',1,0)",
-        params![
-            candidate.id,
-            candidate.project_id,
-            candidate.settled_at_ms,
-            month,
-            body.len() as i64,
-            sha256
-        ],
+        "INSERT OR IGNORE INTO archive_kept_turns_v1(chat_id,turn_id,why,kept_at_ms) VALUES(?1,?2,?3,?4)",
+        params![chat, turn, why, now_ms],
     )?;
-    Ok(Step::Examined(candidate.cursor))
+    Ok(Step::Held {
+        unit: Kind::Turns.unit(&format!("{chat}/{turn}")),
+        cursor: Some(TURNS_CURSOR.to_owned()),
+        why: format!("{why}; the turn stays in the CEO chat and later turns move without it"),
+    })
+}
+
+fn turns_step(
+    db: &Connection,
+    root: &Path,
+    settled_before_ms: i64,
+    keep_count: u32,
+    now_ms: i64,
+) -> Result<Option<Step>> {
+    let Some((project_id, chat)): Option<(String, String)> = db
+        .query_row(
+            "SELECT project_id,chat_id FROM portfolio_ceo_v1 WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let mut batch = oldest_ceo_turns(db, &chat, settled_before_ms, keep_count)?;
+    let Some((first_turn, _)) = batch.first().cloned() else {
+        return Ok(None);
+    };
+    let unit_id = turns_unit_id(db, &chat, &first_turn)?;
+    let ids = |batch: &[(String, i64)]| batch.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    let mut members = turn_members(db, &unit_id, &chat, &ids(&batch))?;
+    let mut files = copiable(root, &members.folders);
+    if files.is_err() && batch.len() > 1 {
+        batch.truncate(1);
+        members = turn_members(db, &unit_id, &chat, &ids(&batch))?;
+        files = copiable(root, &members.folders);
+    }
+    if let Err(why) = files {
+        return keep_turn_live(db, &chat, &first_turn, &why, now_ms).map(Some);
+    }
+    if let Some(why) = protected_because(db, &members)? {
+        return Ok(Some(Step::Held {
+            unit: Kind::Turns.unit(&unit_id),
+            cursor: Kind::Turns.held_cursor(),
+            why: why.to_owned(),
+        }));
+    }
+    let settled_at_ms = batch.iter().map(|(_, at)| *at).max().unwrap_or(i64::MIN);
+    start_unit(db, root, &members, &project_id, settled_at_ms)?;
+    Ok(Some(Step::Examined(TURNS_CURSOR.to_owned())))
 }
 
 fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result<Step> {
-    let members = members(db, &progress.id)?;
+    let members = members_of(db, &progress)?;
+    let kind = progress.kind;
+    let held = |why: String| Step::Held {
+        unit: kind.unit(&progress.id),
+        cursor: kind.held_cursor(),
+        why,
+    };
     let chunks = if progress.state == "purging" {
         Vec::new()
     } else {
-        match files_of(root, &members.instances)? {
+        let listed = match files_of(root, &members.folders, kind) {
+            Ok(listed) => listed.map_err(str::to_owned),
+            Err(error) if kind == Kind::Turns => {
+                Err(format!("its files could not be read: {error}"))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        match listed {
             Ok(files) => chunks(&files),
             Err(why) => {
                 abandon(db, root, &progress, false)?;
-                return Ok(Step::Held {
-                    unit: format!("tasks/{}", progress.id),
-                    cursor: None,
-                    why: why.to_owned(),
-                });
+                return Ok(held(why));
             }
         }
     };
@@ -1152,8 +1948,8 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
             let index = usize::try_from(progress.next_part - 1).unwrap_or(usize::MAX);
             let Some(chunk) = chunks.get(index) else {
                 db.execute(
-                    "UPDATE archive_index_v1 SET state='verifying',next_part=0,parts=?2 WHERE kind='task' AND id=?1",
-                    params![progress.id, chunks.len() as i64 + 1],
+                    "UPDATE archive_index_v1 SET state='verifying',next_part=0,parts=?3 WHERE kind=?1 AND id=?2",
+                    params![kind.name(), progress.id, chunks.len() as i64 + 1],
                 )?;
                 return Ok(Step::Working);
             };
@@ -1161,8 +1957,9 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
             let body = compressed(&bytes)?;
             let archive = open_month(root, &progress.month)?;
             archive.execute(
-                "INSERT OR REPLACE INTO archived_parts_v1(kind,id,part,name,sha256,body) VALUES('task',?1,?2,?3,?4,?5)",
+                "INSERT OR REPLACE INTO archived_parts_v1(kind,id,part,name,sha256,body) VALUES(?1,?2,?3,?4,?5,?6)",
                 params![
+                    kind.name(),
                     progress.id,
                     progress.next_part,
                     format!("{}@{}", chunk.path, chunk.offset),
@@ -1171,24 +1968,24 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
                 ],
             )?;
             db.execute(
-                "UPDATE archive_index_v1 SET next_part=next_part+1,bytes=bytes+?2 WHERE kind='task' AND id=?1",
-                params![progress.id, body.len() as i64],
+                "UPDATE archive_index_v1 SET next_part=next_part+1,bytes=bytes+?3 WHERE kind=?1 AND id=?2",
+                params![kind.name(), progress.id, body.len() as i64],
             )?;
             Ok(Step::Working)
         }
         "verifying" => {
             if progress.next_part >= progress.parts {
                 db.execute(
-                    "UPDATE archive_index_v1 SET state='removing' WHERE kind='task' AND id=?1",
-                    [&progress.id],
+                    "UPDATE archive_index_v1 SET state='removing' WHERE kind=?1 AND id=?2",
+                    params![kind.name(), progress.id],
                 )?;
                 return Ok(Step::Working);
             }
             let archive = open_month(root, &progress.month)?;
             let stored: Option<(String, String, Vec<u8>)> = archive
                 .query_row(
-                    "SELECT name,sha256,body FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part=?2",
-                    params![progress.id, progress.next_part],
+                    "SELECT name,sha256,body FROM archived_parts_v1 WHERE kind=?1 AND id=?2 AND part=?3",
+                    params![kind.name(), progress.id, progress.next_part],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
@@ -1213,15 +2010,11 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
             };
             if !is_equal || progress.parts != copied as i64 + 1 {
                 abandon(db, root, &progress, has_only_copy)?;
-                return Ok(Step::Held {
-                    unit: format!("tasks/{}", progress.id),
-                    cursor: None,
-                    why: "its rows or files changed while they were copied; it is copied again on a later pass".into(),
-                });
+                return Ok(held("its rows or files changed while they were copied; it is copied again on a later pass".into()));
             }
             db.execute(
-                "UPDATE archive_index_v1 SET next_part=next_part+1 WHERE kind='task' AND id=?1",
-                [&progress.id],
+                "UPDATE archive_index_v1 SET next_part=next_part+1 WHERE kind=?1 AND id=?2",
+                params![kind.name(), progress.id],
             )?;
             Ok(Step::Working)
         }
@@ -1230,16 +2023,12 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
             if let Some(why) = held_before_removal(&tx, root, &progress, &members, copied)? {
                 drop(tx);
                 abandon(db, root, &progress, has_only_copy)?;
-                return Ok(Step::Held {
-                    unit: format!("tasks/{}", progress.id),
-                    cursor: None,
-                    why: why.to_owned(),
-                });
+                return Ok(held(why.to_owned()));
             }
             let removed = remove_rows(&tx, &members).and_then(|()| {
                 tx.execute(
-                    "UPDATE archive_index_v1 SET state='purging',next_part=0 WHERE kind='task' AND id=?1",
-                    [&progress.id],
+                    "UPDATE archive_index_v1 SET state='purging',next_part=0 WHERE kind=?1 AND id=?2",
+                    params![kind.name(), progress.id],
                 )
             });
             match removed {
@@ -1250,79 +2039,72 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
                 Err(error) => {
                     drop(tx);
                     abandon(db, root, &progress, has_only_copy)?;
-                    Ok(Step::Held {
-                        unit: format!("tasks/{}", progress.id),
-                        cursor: None,
-                        why: format!("its rows could not be moved: {error}"),
-                    })
+                    Ok(held(format!("its rows could not be moved: {error}")))
                 }
             }
         }
         _ => {
-            let instances: Vec<String> = members.instances.clone();
-            let purged = archived_instances(root, &progress, &instances)?;
-            for instance in purged {
-                if validate_id(&instance).is_err() {
+            for folder in archived_folders(root, &progress, &members)? {
+                if folder_parts(&folder, kind).is_none() {
                     continue;
                 }
-                if purge(root, &format!("chats/{instance}"))? == Outcome::More {
+                if purge(root, &folder)? == Outcome::More {
                     return Ok(Step::Working);
                 }
             }
             db.execute(
-                "UPDATE archive_index_v1 SET state='archived' WHERE kind='task' AND id=?1",
-                [&progress.id],
+                "UPDATE archive_index_v1 SET state='archived' WHERE kind=?1 AND id=?2",
+                params![kind.name(), progress.id],
             )?;
             Ok(Step::Working)
         }
     }
 }
 
-fn archived_instances(root: &Path, progress: &Progress, live: &[String]) -> Result<Vec<String>> {
+fn archived_folders(root: &Path, progress: &Progress, members: &Members) -> Result<Vec<String>> {
+    let depth = progress.kind.folder_depth();
     let archive = open_month(root, &progress.month)?;
-    let mut statement = archive
-        .prepare("SELECT name FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part>0")?;
-    let mut instances: BTreeSet<String> = statement
-        .query_map([&progress.id], |row| row.get::<_, String>(0))?
+    let mut statement =
+        archive.prepare("SELECT name FROM archived_parts_v1 WHERE kind=?1 AND id=?2 AND part>0")?;
+    let mut folders: BTreeSet<String> = statement
+        .query_map(params![progress.kind.name(), progress.id], |row| {
+            row.get::<_, String>(0)
+        })?
         .filter_map(|name| {
-            name.ok()?
-                .strip_prefix("chats/")?
-                .split('/')
-                .next()
-                .map(str::to_owned)
+            let name = name.ok()?;
+            let parts: Vec<&str> = name.split('/').collect();
+            (parts.len() > depth && parts[0] == "chats").then(|| parts[..depth].join("/"))
         })
         .collect();
     let body: Option<Vec<u8>> = archive
         .query_row(
-            "SELECT body FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part=0",
-            [&progress.id],
+            "SELECT body FROM archived_parts_v1 WHERE kind=?1 AND id=?2 AND part=0",
+            params![progress.kind.name(), progress.id],
             |row| row.get(0),
         )
         .optional()?;
     if let Some(body) = body {
         let rows: Value = serde_json::from_slice(&decompressed(&body, u64::MAX >> 1)?)?;
-        if let Some(tables) = rows["tables"].as_array() {
-            for table in tables
-                .iter()
-                .filter(|table| table["table"] == "harness_chats")
-            {
-                let stored_at = table["columns"]
-                    .as_array()
-                    .and_then(|columns| columns.iter().position(|column| column == "stored"));
-                for row in table["rows"].as_array().into_iter().flatten() {
-                    if let Some(instance) = stored_at
-                        .and_then(|index| row[index].as_str())
-                        .and_then(|stored| serde_json::from_str::<Value>(stored).ok())
-                        .and_then(|stored| stored["instance_id"].as_str().map(str::to_owned))
-                    {
-                        instances.insert(instance);
-                    }
-                }
-            }
+        let (table, field) = match progress.kind {
+            Kind::Turns => ("harness_turns", "directory"),
+            Kind::Task | Kind::Chat => ("harness_chats", "instance_id"),
+        };
+        let table = archived_table(&rows, table);
+        for value in column_values(&table, "stored") {
+            let Some(found) = stored(value)
+                .ok()
+                .and_then(|stored| stored[field].as_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            folders.extend(match progress.kind {
+                Kind::Turns => turn_folders(&members.instances, Some(&found)),
+                Kind::Task | Kind::Chat => instance_folders(&[found]),
+            });
         }
     }
-    instances.extend(live.iter().cloned());
-    Ok(instances.into_iter().collect())
+    folders.extend(members.folders.iter().cloned());
+    Ok(folders.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -2076,5 +2858,982 @@ mod tests {
 
         assert!(before > 4_000_000, "{before}");
         assert!(after < before / 2, "{before} then {after}");
+    }
+
+    fn insert_project(db: &Connection) {
+        db.execute(
+            "INSERT INTO projects_v1(id,name,cwd,created_at_ms) VALUES('shop','Shop','/work/shop',0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn insert_chat(db: &Connection, root: &Path, chat: &str, turns: &[(&str, &str, i64)]) {
+        let instance = format!("instance-{chat}");
+        let chat_updated_at_ms = turns.iter().map(|(_, _, at)| *at).max().unwrap_or(SETTLED);
+        db.execute(
+            "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+            params![
+                chat,
+                json!({"instance_id": instance, "updated_at_ms": chat_updated_at_ms, "spec": {"cwd": "/work/shop/app"}})
+                    .to_string()
+            ],
+        )
+        .unwrap();
+        add_turns(db, root, chat, turns);
+    }
+
+    fn add_turns(db: &Connection, root: &Path, chat: &str, turns: &[(&str, &str, i64)]) {
+        let instance = format!("instance-{chat}");
+        for (turn, state, at) in turns {
+            let session = format!("session-{chat}-{turn}");
+            let folder = root.join("chats").join(&instance).join(turn);
+            db.execute(
+                "INSERT INTO harness_turns(chat_id,id,ordinal,stored)
+                 VALUES(?1,?2,(SELECT count(*) FROM harness_turns WHERE chat_id=?1),?3)",
+                params![
+                    chat,
+                    turn,
+                    json!({"directory": folder, "record": {"id": turn, "state": state, "session_id": session, "updated_at_ms": at}})
+                        .to_string()
+                ],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id,request_digest,priority,created_at_ms,data) VALUES(?1,'digest',0,0,'{\"record\":{\"updated_at_ms\":0,\"launch_state\":\"exited\"}}')",
+                [&session],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO session_events(session_id,kind,payload,created_at_ms) VALUES(?1,'started','{}',0)",
+                [&session],
+            )
+            .unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("journal.jsonl"),
+                format!("{{\"turn\":\"{turn}\"}}\n").repeat(50),
+            )
+            .unwrap();
+        }
+    }
+
+    fn bind_ceo(db: &Connection) {
+        db.execute(
+            "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,'shop','ceo')",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn ceo_turn_names(old: usize, recent: usize) -> Vec<(String, &'static str, i64)> {
+        (0..old)
+            .map(|index| {
+                (
+                    format!("turn-{index:03}"),
+                    "completed",
+                    SETTLED + index as i64,
+                )
+            })
+            .chain((0..recent).map(|index| {
+                (
+                    format!("recent-{index}"),
+                    "completed",
+                    NOW - DAY_MS + index as i64,
+                )
+            }))
+            .collect()
+    }
+
+    fn with_ceo(db: &Connection, root: &Path, old: usize, recent: usize) {
+        let turns = ceo_turn_names(old, recent);
+        let borrowed: Vec<(&str, &str, i64)> = turns
+            .iter()
+            .map(|(id, state, at)| (id.as_str(), *state, *at))
+            .collect();
+        insert_chat(db, root, "ceo", &borrowed);
+        bind_ceo(db);
+        let state_file = root.join("chats/instance-ceo").join(STATE_FILE_FOLDER);
+        std::fs::create_dir_all(&state_file).unwrap();
+        std::fs::write(state_file.join("session.jsonl"), "{}\n").unwrap();
+    }
+
+    async fn ceo_ordinals(store: &StateStore) -> Vec<(i64, String)> {
+        store
+            .call(|db, _| {
+                Ok(db
+                    .prepare(
+                        "SELECT ordinal,id FROM harness_turns WHERE chat_id='ceo' ORDER BY ordinal",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn archive_collecting_held(archive: &Archive) -> Vec<String> {
+        let mut cursor = None;
+        let mut held = Vec::new();
+        loop {
+            match archive.step(cursor.clone(), NOW).await.unwrap() {
+                Step::Examined(next) => cursor = Some(next),
+                Step::Working => {}
+                Step::Finished => return held,
+                Step::Held {
+                    cursor: next, unit, ..
+                } => {
+                    held.push(unit);
+                    if let Some(next) = next {
+                        cursor = Some(next);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn count(store: &StateStore, sql: &'static str) -> i64 {
+        store
+            .call(move |db, _| Ok(db.query_row(sql, [], |row| row.get(0))?))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_finished_chat_of_no_quest_is_archived_after_the_window_and_read_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                insert_chat(
+                    db,
+                    &at,
+                    "loose",
+                    &[
+                        ("first", "completed", SETTLED),
+                        ("second", "failed", SETTLED + 5),
+                    ],
+                );
+                anchor(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        archive_all(&archive).await;
+
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM harness_chats WHERE id='loose'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM harness_turns WHERE chat_id='loose'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM sessions WHERE id LIKE 'session-loose-%'"
+            )
+            .await,
+            0
+        );
+        assert!(!root.join("chats/instance-loose").exists());
+        let read = archive.read("chat", "loose").await.unwrap();
+        assert_eq!(read.archived.kind, "chat");
+        assert_eq!(read.archived.project_id, "shop");
+        assert_eq!(read.archived.month, month_of(SETTLED));
+        assert_eq!(read.archived.settled_at_ms, SETTLED + 5);
+        assert_eq!(read.record["instance_id"], "instance-loose");
+        assert_eq!(read.chats, ["loose"]);
+        assert_eq!(
+            read.turns
+                .iter()
+                .map(|turn| turn["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(
+            archived_file(&root, "loose", "chats/instance-loose/second/journal.jsonl").unwrap(),
+            "{\"turn\":\"second\"}\n".repeat(50).into_bytes()
+        );
+        let page = archive.list("chat", None).await.unwrap();
+        assert_eq!(page.units.len(), 1);
+        assert_eq!(page.units[0].id, "loose");
+        assert_eq!(page.units[0].month, month_of(SETTLED));
+        assert!(page.next.is_none());
+        assert!(archive.read("task", "loose").await.is_err());
+        assert!(archive.read("chats", "loose").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_live_recent_or_quest_chat_is_left_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                insert_chat(db, &at, "recent", &[("turn", "completed", NOW - DAY_MS)]);
+                insert_chat(db, &at, "busy", &[("turn", "running", SETTLED)]);
+                insert_chat(db, &at, "queued", &[("turn", "completed", SETTLED)]);
+                db.execute(
+                    "INSERT INTO harness_message_queue_v1(chat_id,id,ordinal,stored) VALUES('queued','message',0,?1)",
+                    [json!({"record": {"state": "pending", "updated_at_ms": SETTLED}}).to_string()],
+                )?;
+                insert_chat(db, &at, "asking", &[("turn", "completed", SETTLED)]);
+                db.execute(
+                    "INSERT INTO owner_key_requests_v1(id,chat_id,request_id,asker,need,why,project_id,created_at_ms)
+                     VALUES('key','asking','request','{}','{}','a key','shop',0)",
+                    [],
+                )?;
+                insert_chat(db, &at, "holding", &[("turn", "completed", SETTLED)]);
+                db.execute(
+                    "INSERT INTO away_held_permissions_v1(chat_id,request_id,silence_id,held) VALUES('holding','request','silence','{}')",
+                    [],
+                )?;
+                insert_chat(db, &at, "in-play", &[("turn", "completed", SETTLED)]);
+                db.execute(
+                    "INSERT INTO quest_chats_in_play_v1(chat_id,naming_steps) VALUES('in-play',1)",
+                    [],
+                )?;
+                insert_chat(db, &at, "named", &[("turn", "completed", SETTLED)]);
+                db.execute(
+                    "INSERT INTO autonomous_tasks_v1(id,stored) VALUES('quest',?1)",
+                    [json!({"record": {"project_id": "shop", "state": "running", "cleanup": "none",
+                        "updated_at_ms": NOW, "steps": [{"chat_id": "named"}]}})
+                    .to_string()],
+                )?;
+                anchor(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let mut held = archive_collecting_held(&archive).await;
+        held.sort();
+
+        assert_eq!(
+            held,
+            [
+                "chats/asking",
+                "chats/busy",
+                "chats/holding",
+                "chats/queued"
+            ]
+        );
+        assert_eq!(count(&store, "SELECT count(*) FROM harness_chats").await, 8);
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM archive_index_v1").await,
+            0
+        );
+        for chat in [
+            "recent", "busy", "queued", "asking", "holding", "in-play", "named",
+        ] {
+            assert!(
+                root.join(format!("chats/instance-{chat}/turn/journal.jsonl"))
+                    .exists()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ceo_chat_keeps_working_and_keeps_its_recent_turns_while_old_turns_move() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                with_ceo(db, &at, 120, 3);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        archive_all(&archive).await;
+
+        let kept = ceo_ordinals(&store).await;
+        assert_eq!(kept.len(), 100);
+        assert!(
+            kept.iter()
+                .enumerate()
+                .all(|(index, (ordinal, _))| *ordinal == index as i64)
+        );
+        assert_eq!(kept[0].1, "turn-023");
+        assert_eq!(kept[99].1, "recent-2");
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM portfolio_ceo_v1 WHERE chat_id='ceo'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM sessions WHERE id LIKE 'session-ceo-%'"
+            )
+            .await,
+            100
+        );
+        assert!(!root.join("chats/instance-ceo/turn-000").exists());
+        assert!(!root.join("chats/instance-ceo/turn-022").exists());
+        assert!(
+            root.join("chats/instance-ceo/turn-023/journal.jsonl")
+                .exists()
+        );
+        assert!(
+            root.join("chats/instance-ceo/recent-2/journal.jsonl")
+                .exists()
+        );
+        assert!(
+            root.join("chats/instance-ceo/pi-state/session.jsonl")
+                .exists()
+        );
+        let page = archive.list("turns", None).await.unwrap();
+        assert_eq!(
+            page.units
+                .iter()
+                .map(|unit| unit.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ceo--turn-016", "ceo--turn-000"]
+        );
+        assert!(
+            page.units
+                .iter()
+                .all(|unit| unit.chat_id.as_deref() == Some("ceo"))
+        );
+        let first = archive.read("turns", "ceo--turn-000").await.unwrap();
+        assert_eq!(first.turns.len(), 16);
+        assert_eq!(first.turns[15]["id"], "turn-015");
+        assert_eq!(first.chats, ["ceo"]);
+        assert_eq!(first.record["chat_id"], "ceo");
+        let second = archive.read("turns", "ceo--turn-016").await.unwrap();
+        assert_eq!(second.turns.len(), 7);
+        assert_eq!(
+            archived_file(
+                &root,
+                "ceo--turn-016",
+                "chats/instance-ceo/turn-022/journal.jsonl"
+            )
+            .unwrap(),
+            "{\"turn\":\"turn-022\"}\n".repeat(50).into_bytes()
+        );
+
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                add_turns(db, &at, "ceo", &[("next", "completed", NOW)]);
+                db.execute(
+                    "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('ceo','raced',123,?1)",
+                    [json!({"record": {"id": "raced", "state": "running", "updated_at_ms": NOW}}).to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let after = ceo_ordinals(&store).await;
+        assert_eq!(after.len(), 102);
+        assert_eq!(after[100], (100, "next".to_owned()));
+        assert_eq!(after[101], (101, "raced".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn half_done_chat_and_ceo_turn_steps_resume_after_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (mut store, mut archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                insert_chat(
+                    db,
+                    &at,
+                    "loose",
+                    &[
+                        ("first", "completed", SETTLED),
+                        ("second", "completed", SETTLED),
+                    ],
+                );
+                with_ceo(db, &at, 110, 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut cursor = None;
+        let mut steps = 0;
+        loop {
+            let step = archive.step(cursor.clone(), NOW).await.unwrap();
+            steps += 1;
+            let live = count(
+                &store,
+                "SELECT count(*) FROM harness_turns WHERE chat_id='ceo'",
+            )
+            .await;
+            let moved = count(
+                &store,
+                "SELECT COALESCE(sum(json_array_length(turn_ids)),0) FROM archive_index_v1 WHERE kind='turns' AND state IN ('purging','archived')",
+            )
+            .await;
+            assert_eq!(live + moved, 111, "after step {steps}");
+            let ordinals = ceo_ordinals(&store).await;
+            assert!(
+                ordinals
+                    .iter()
+                    .enumerate()
+                    .all(|(index, (ordinal, _))| *ordinal == index as i64)
+            );
+            let chat_live = count(
+                &store,
+                "SELECT count(*) FROM harness_chats WHERE id='loose'",
+            )
+            .await;
+            let chat_moved = count(
+                &store,
+                "SELECT count(*) FROM archive_index_v1 WHERE kind='chat' AND state IN ('purging','archived')",
+            )
+            .await;
+            assert_eq!(chat_live + chat_moved, 1, "after step {steps}");
+            match step {
+                Step::Examined(next) => cursor = Some(next),
+                Step::Working => {}
+                Step::Finished => break,
+                Step::Held { why, .. } => panic!("{why}"),
+            }
+            drop(archive);
+            drop(store);
+            (store, archive) = opened(&root);
+        }
+
+        assert!(steps > 10, "{steps}");
+        assert_eq!(ceo_ordinals(&store).await.len(), 100);
+        assert_eq!(archive.read("chat", "loose").await.unwrap().turns.len(), 2);
+        assert_eq!(
+            archive
+                .read("turns", "ceo--turn-000")
+                .await
+                .unwrap()
+                .turns
+                .len(),
+            11
+        );
+        assert!(!root.join("chats/instance-loose").exists());
+        assert!(!root.join("chats/instance-ceo/turn-010").exists());
+        assert!(
+            root.join("chats/instance-ceo/turn-011/journal.jsonl")
+                .exists()
+        );
+    }
+
+    fn ceo_chat(db: &Connection, root: &Path, chat: &str, old: usize, recent: usize) {
+        let mut turns = vec![("ceo-startup-v1".to_owned(), "completed", SETTLED)];
+        turns.extend(ceo_turn_names(old, recent));
+        let borrowed: Vec<(&str, &str, i64)> = turns
+            .iter()
+            .map(|(id, state, at)| (id.as_str(), *state, *at))
+            .collect();
+        insert_chat(db, root, chat, &borrowed);
+        db.execute(
+            "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,'shop',?1)
+             ON CONFLICT(singleton) DO UPDATE SET chat_id=excluded.chat_id",
+            [chat],
+        )
+        .unwrap();
+    }
+
+    async fn turn_units(archive: &Archive) -> Vec<String> {
+        let mut units: Vec<String> = archive
+            .list("turns", None)
+            .await
+            .unwrap()
+            .units
+            .into_iter()
+            .map(|unit| unit.id)
+            .collect();
+        units.sort();
+        units
+    }
+
+    #[tokio::test]
+    async fn a_successor_ceo_chat_that_starts_with_the_same_turn_id_also_has_its_old_turns_archived()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                ceo_chat(db, &at, "ceo", 30, 90);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        archive_all(&archive).await;
+        assert_eq!(
+            turn_units(&archive).await,
+            ["ceo--ceo-startup-v1", "ceo--turn-015"]
+        );
+
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                ceo_chat(db, &at, "ceo-2", 30, 90);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(archive_collecting_held(&archive).await.is_empty());
+
+        assert_eq!(
+            turn_units(&archive).await,
+            [
+                "ceo--ceo-startup-v1",
+                "ceo--turn-015",
+                "ceo-2--ceo-startup-v1",
+                "ceo-2--turn-015"
+            ]
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM harness_turns WHERE chat_id='ceo-2'"
+            )
+            .await,
+            100
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM harness_turns WHERE chat_id='ceo-2' AND id='ceo-startup-v1'"
+            )
+            .await,
+            0
+        );
+        let successor = archive
+            .read("turns", "ceo-2--ceo-startup-v1")
+            .await
+            .unwrap();
+        assert_eq!(successor.chats, ["ceo-2"]);
+        assert_eq!(successor.turns[0]["id"], "ceo-startup-v1");
+        assert_eq!(successor.turns.len(), 16);
+        assert!(!root.join("chats/instance-ceo-2/ceo-startup-v1").exists());
+
+        let reused = store
+            .call(|db, _| Ok(turns_unit_id(db, "ceo", "ceo-startup-v1")?))
+            .await
+            .unwrap();
+        assert_eq!(reused, "ceo--ceo-startup-v1--2");
+        let long = "x".repeat(100);
+        let named = store
+            .call(move |db, _| Ok(turns_unit_id(db, &long, "ceo-startup-v1")?))
+            .await
+            .unwrap();
+        assert!(named.starts_with("turns-") && validate_id(&named).is_ok());
+    }
+
+    fn upload(db: &Connection, root: &Path, chat: &str, id: &str) {
+        db.execute(
+            "INSERT INTO chat_attachments_v1(chat_id,operation_id,project_id,id,name,kind,bytes,created_at_ms)
+             VALUES(?1,?2,'shop',?3,?4,'text',5,?5)",
+            params![chat, format!("upload-{id}"), id, format!("{id}.txt"), SETTLED],
+        )
+        .unwrap();
+        let folder = root.join("attachments/shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        for private in [root.join("attachments"), folder.clone()] {
+            std::fs::set_permissions(
+                &private,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
+        }
+        std::fs::write(folder.join(id), "notes").unwrap();
+    }
+
+    fn attach(db: &Connection, chat: &str, message: &str, id: &str) {
+        db.execute(
+            "INSERT INTO chat_attachment_uses_v1(project_id,id,chat_id,message_id) VALUES('shop',?1,?2,?3)",
+            params![id, chat, message],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn attachments_of_archived_ceo_turns_still_reach_the_ceo_and_are_never_reclaimed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let (early, waiting) = ("a".repeat(64), "b".repeat(64));
+        let (at, early_id, waiting_id) = (root.clone(), early.clone(), waiting.clone());
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                with_ceo(db, &at, 120, 3);
+                upload(db, &at, "ceo", &early_id);
+                attach(db, "ceo", "turn-000", &early_id);
+                upload(db, &at, "ceo", &waiting_id);
+                attach(db, "ceo", "waiting", &waiting_id);
+                db.execute(
+                    "INSERT INTO harness_message_queue_v1(chat_id,id,ordinal,stored) VALUES('ceo','waiting',0,?1)",
+                    [json!({"record": {"state": "pending", "updated_at_ms": NOW}}).to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        archive_all(&archive).await;
+        let attachments = crate::attachments::AttachmentService::open(store.clone(), &root)
+            .await
+            .unwrap();
+        attachments.sweep(NOW).await.unwrap();
+
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM harness_turns WHERE chat_id='ceo' AND id='turn-000'"
+            )
+            .await,
+            0
+        );
+        let sent =
+            crate::attachments::sent_files(&store, &root, "ceo", Some("shop".into()), Vec::new())
+                .await
+                .unwrap();
+        assert_eq!(
+            sent.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(),
+            [early.as_str()]
+        );
+        assert!(!sent[0].is_current);
+        assert!(root.join("attachments/shop").join(&early).is_file());
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM chat_attachment_uses_v1 WHERE chat_id='ceo'"
+            )
+            .await,
+            2
+        );
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM chat_attachments_v1").await,
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn attachments_of_an_archived_chat_move_with_it_and_their_files_are_reclaimed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let file = "c".repeat(64);
+        let (at, file_id) = (root.clone(), file.clone());
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                insert_chat(db, &at, "loose", &[("first", "completed", SETTLED)]);
+                upload(db, &at, "loose", &file_id);
+                attach(db, "loose", "first", &file_id);
+                anchor(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        archive_all(&archive).await;
+
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM chat_attachment_uses_v1").await,
+            0
+        );
+        let archived = open_month(&root, &month_of(SETTLED)).unwrap();
+        let body: Vec<u8> = archived
+            .query_row(
+                "SELECT body FROM archived_parts_v1 WHERE kind='chat' AND id='loose' AND part=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let rows: Value =
+            serde_json::from_slice(&decompressed(&body, u64::MAX >> 1).unwrap()).unwrap();
+        let uses = archived_table(&rows, "chat_attachment_uses_v1");
+        assert_eq!(column_values(&uses, "message_id"), [&json!("first")]);
+        assert_eq!(column_values(&uses, "id"), [&json!(file)]);
+
+        let attachments = crate::attachments::AttachmentService::open(store.clone(), &root)
+            .await
+            .unwrap();
+        attachments.sweep(NOW).await.unwrap();
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM chat_attachments_v1").await,
+            0
+        );
+        assert!(!root.join("attachments/shop").join(&file).exists());
+    }
+
+    #[tokio::test]
+    async fn a_ceo_turn_whose_files_cannot_be_copied_stays_live_and_newer_turns_still_move() {
+        use std::os::unix::ffi::OsStrExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                with_ceo(db, &at, 120, 3);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let linked = root.join("chats/instance-ceo/turn-005");
+        std::fs::remove_dir_all(&linked).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::fs::write(root.join("elsewhere/journal.jsonl"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), &linked).unwrap();
+        let unnamed = root
+            .join("chats/instance-ceo/turn-007")
+            .join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        std::fs::write(&unnamed, "x").unwrap();
+
+        let held = archive_collecting_held(&archive).await;
+
+        assert_eq!(held, ["ceo_turns/ceo/turn-005", "ceo_turns/ceo/turn-007"]);
+        let live = ceo_ordinals(&store).await;
+        assert_eq!(live.len(), 102);
+        assert_eq!(live[0], (0, "turn-005".to_owned()));
+        assert_eq!(live[1], (1, "turn-007".to_owned()));
+        assert_eq!(live[2], (2, "turn-023".to_owned()));
+        assert!(
+            live.iter()
+                .enumerate()
+                .all(|(index, (ordinal, _))| *ordinal == index as i64)
+        );
+        assert!(!root.join("chats/instance-ceo/turn-022").exists());
+        assert!(linked.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(root.join("elsewhere/journal.jsonl").exists());
+        assert!(unnamed.exists());
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM archive_kept_turns_v1 WHERE chat_id='ceo'"
+            )
+            .await,
+            2
+        );
+
+        assert!(archive_collecting_held(&archive).await.is_empty());
+        assert_eq!(ceo_ordinals(&store).await.len(), 102);
+    }
+
+    #[tokio::test]
+    async fn a_chat_a_quest_still_names_is_found_without_reading_every_settled_quest() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, _archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                insert_chat(db, &at, "loose", &[("first", "completed", SETTLED)]);
+                insert_chat(db, &at, "named", &[("first", "completed", SETTLED)]);
+                db.execute(
+                    "INSERT INTO autonomous_tasks_v1(id,stored) VALUES('stopped',?1)",
+                    [json!({"record": {"project_id": "shop", "state": "cancelled", "cleanup": "retained",
+                        "updated_at_ms": SETTLED, "follow_up_of": "named"}, "held": ["named"]})
+                    .to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let steps_with_settled = |settled: usize| {
+            let store = store.clone();
+            async move {
+                store
+                    .call(move |db, _| {
+                        db.execute(
+                            "DELETE FROM autonomous_tasks_v1 WHERE id LIKE 'settled-%'",
+                            [],
+                        )?;
+                        for number in 0..settled {
+                            db.execute(
+                                "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+                                params![
+                                    format!("settled-{number}"),
+                                    json!({"record": {"project_id": "shop", "state": "ready", "cleanup": "removed",
+                                        "updated_at_ms": SETTLED, "notes": "x".repeat(200)}})
+                                    .to_string()
+                                ],
+                            )?;
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                let before = store.steps();
+                let found = store
+                    .call(|db, _| {
+                        Ok((
+                            belongs_to_a_quest(db, "named")?,
+                            belongs_to_a_quest(db, "loose")?,
+                        ))
+                    })
+                    .await
+                    .unwrap();
+                (found, store.steps() - before)
+            }
+        };
+
+        let (few_found, few) = steps_with_settled(20).await;
+        let (many_found, many) = steps_with_settled(3_000).await;
+
+        assert_eq!(few_found, (true, false));
+        assert_eq!(many_found, (true, false));
+        assert!(
+            many <= few + 64,
+            "steps with 20 and 3000 settled quests: {few}, {many}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_next_chat_is_found_by_the_chat_update_index_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        let plan: Vec<String> = store
+            .call(move |db, _| {
+                insert_project(db);
+                for chat in ["tied-b", "tied-a", "tied-c"] {
+                    insert_chat(db, &at, chat, &[("first", "completed", SETTLED)]);
+                }
+                anchor(db);
+                Ok(db
+                    .prepare(&format!("EXPLAIN QUERY PLAN {NEXT_CHAT}"))?
+                    .query_map(params![0, 0, 0], |row| row.get::<_, String>(3))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+
+        assert!(plan[0].contains("harness_chats_by_update_v1"), "{plan:?}");
+        assert!(
+            !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM sqlite_master WHERE name='archive_chat_candidates_v1'"
+            )
+            .await,
+            0
+        );
+        archive_all(&archive).await;
+        let mut units: Vec<String> = archive
+            .list("chat", None)
+            .await
+            .unwrap()
+            .units
+            .into_iter()
+            .map(|unit| unit.id)
+            .collect();
+        units.sort();
+        assert_eq!(units, ["tied-a", "tied-b", "tied-c"]);
+    }
+
+    #[tokio::test]
+    async fn the_migration_to_new_kinds_keeps_every_archived_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_task(db, &at, "quest", SETTLED, true);
+                anchor(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        archive_all(&archive).await;
+        let before = archive.read("task", "quest").await.unwrap();
+        store
+            .call(|db, _| {
+                db.execute_batch(
+                    "DROP TRIGGER archive_keeps_turns_in_order;
+                     DROP INDEX archive_unsettled_tasks_v1;
+                     DROP TABLE archive_kept_turns_v1;
+                     CREATE TABLE archive_index_older(
+                        kind TEXT NOT NULL CHECK(kind IN ('task')),
+                        id TEXT NOT NULL,
+                        project_id TEXT NOT NULL,
+                        settled_at_ms INTEGER NOT NULL,
+                        month TEXT NOT NULL,
+                        bytes INTEGER NOT NULL CHECK(bytes>=0),
+                        sha256 TEXT NOT NULL,
+                        state TEXT NOT NULL CHECK(state IN ('copying','verifying','removing','purging','archived')),
+                        next_part INTEGER NOT NULL,
+                        parts INTEGER NOT NULL,
+                        PRIMARY KEY(kind,id));
+                     INSERT INTO archive_index_older SELECT kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts FROM archive_index_v1;
+                     DROP TABLE archive_index_v1;
+                     ALTER TABLE archive_index_older RENAME TO archive_index_v1;
+                     CREATE INDEX archive_index_in_progress_v1 ON archive_index_v1(kind,id) WHERE state<>'archived';
+                     CREATE INDEX archive_index_by_month_v1 ON archive_index_v1(month);
+                     UPDATE archive_schema SET version=3;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(archive);
+        drop(store);
+
+        let (store, archive) = opened(&root);
+
+        assert_eq!(
+            count(&store, "SELECT version FROM archive_schema").await,
+            SCHEMA.migrations.len() as i64
+        );
+        let after = archive.read("task", "quest").await.unwrap();
+        assert_eq!(after.archived.sha256, before.archived.sha256);
+        assert_eq!(after.archived.bytes, before.archived.bytes);
+        assert_eq!(after.record, before.record);
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM archive_index_v1 WHERE kind='task' AND state='archived'"
+            )
+            .await,
+            1
+        );
+        assert!(
+            store
+                .call(|db, _| Ok(db.execute(
+                    "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
+                     VALUES('chat','probe','',0,'2025-01',0,'','archived',0,0)",
+                    [],
+                )?))
+                .await
+                .is_ok()
+        );
     }
 }
