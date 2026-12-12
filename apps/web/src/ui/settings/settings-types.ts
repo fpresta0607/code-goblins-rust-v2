@@ -1,5 +1,6 @@
 import type {
   Account,
+  Archived,
   AgentModels,
   AgentOverview,
   CeoChoice,
@@ -16,6 +17,7 @@ import type {
   StorageReport,
   UpdatesReport,
 } from "../../settings-api";
+import type { ArchiveListing, ArchiveRef } from "../archive-rules";
 import type { Loadable } from "../loadable";
 
 /** The variables a scope shows, a project's laid over the ones for all projects. */
@@ -39,6 +41,8 @@ export type SettingsData = {
   connectors: Loadable<readonly Connector[]>;
   playbooks: Loadable<readonly Playbook[]>;
   storage: Loadable<StorageReport>;
+  archive: Loadable<ArchiveListing>;
+  archivedItem: Loadable<Archived>;
   diagnostics: Loadable<DoctorReport>;
 };
 
@@ -47,7 +51,7 @@ export type SettingsSection = keyof SettingsData;
 /** What the last failed press said, under the section it was made in. */
 export type SettingsFailures = Partial<Record<SettingsSection, string>>;
 
-export type SettingsView = { openAccountId: string | null; isMoreAgentsOpen: boolean; scope: EnvironmentScope };
+export type SettingsView = { openAccountId: string | null; isMoreAgentsOpen: boolean; scope: EnvironmentScope; openArchived: ArchiveRef | null };
 
 export type SettingsActions = {
   onRetry: (section: SettingsSection) => void;
@@ -68,4 +72,7 @@ export type SettingsActions = {
   onRemoveVariable: (name: string) => void;
   onSetStorageLimit: (bytes: number) => void;
   onClearStorage: () => void;
+  onOpenArchived: (ref: ArchiveRef | null) => void;
+  onMoreArchive: () => void;
+  onDeleteArchive: (throughMonth: string) => void;
 };

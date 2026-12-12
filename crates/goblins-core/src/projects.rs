@@ -2132,7 +2132,9 @@ impl ProjectService {
         let ancestry =
             git_read(source, &["merge-base", "--is-ancestor", tip, "HEAD"], 4096).await?;
         if ancestry.status == 1 {
-            if !self.has_completed_merge(&record.path, tip).await? {
+            if !self.has_completed_merge(&record.path, tip).await?
+                && !squash_landed(source, tip, "HEAD").await.unwrap_or(false)
+            {
                 return Ok(Some(WorktreeHold::Unlanded));
             }
         } else {
@@ -2191,8 +2193,6 @@ impl ProjectService {
         })))
     }
 
-    /// A squash merge leaves the task tip outside the source history, so the
-    /// engine's own completed merge receipt for exactly that head proves it landed.
     async fn has_completed_merge(&self, worktree: &Path, head: &str) -> Result<bool> {
         let (path, head) = (worktree.to_string_lossy().into_owned(), head.to_owned());
         Ok(self
@@ -2220,6 +2220,61 @@ impl ProjectService {
         self.store.call(move|db,_|{db.execute("INSERT INTO managed_worktrees_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![record.project_id,record.id,data])?;Ok(())}).await?;
         Ok(())
     }
+}
+
+async fn squash_landed(source: &Repo, tip: &str, target: &str) -> Result<bool> {
+    let commit = |name: &str| format!("{name}^{{commit}}");
+    let target = git_read(source, &["rev-parse", "--verify", &commit(target)], 4096)
+        .await?
+        .checked()?;
+    let target = String::from_utf8(target)?.trim().to_owned();
+    let bases = git_read(source, &["merge-base", "--all", tip, &target], 4096).await?;
+    let bases = String::from_utf8(bases.checked()?)?;
+    let [base] = bases.split_whitespace().collect::<Vec<_>>()[..] else {
+        return Ok(false);
+    };
+    let tree = |name: &str| format!("{name}^{{tree}}");
+    let trees = git_read(
+        source,
+        &["rev-parse", &tree(base), &tree(tip), &tree(&target)],
+        4096,
+    )
+    .await?
+    .checked()?;
+    let trees = String::from_utf8(trees)?;
+    let [base_tree, tip_tree, target_tree] = trees.split_whitespace().collect::<Vec<_>>()[..]
+    else {
+        return Ok(false);
+    };
+    if base_tree == tip_tree {
+        return Ok(false);
+    }
+    let format = git_read(source, &["rev-parse", "--show-object-format"], 4096)
+        .await?
+        .checked()?;
+    let no_attributes = match String::from_utf8(format)?.trim() {
+        "sha1" => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "sha256" => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+        _ => return Ok(false),
+    };
+    let mut merge = Command::from(source.git_command());
+    merge
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "merge.renormalize=false",
+            "-c",
+            "rerere.enabled=false",
+            "-c",
+            "submodule.recurse=false",
+        ])
+        .arg(format!("--attr-source={no_attributes}"))
+        .args(["merge-tree", "--write-tree", "--no-messages", &target, tip]);
+    let merged = run_read(&mut merge, 64 * 1024, Duration::from_secs(30)).await?;
+    Ok(merged.status == 0
+        && String::from_utf8_lossy(&merged.stdout).lines().next() == Some(target_tree))
 }
 
 fn over_cap(
@@ -2339,8 +2394,6 @@ fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
     Ok(())
 }
 
-/// `main` and `master` are always protected; the remote's own default branch
-/// is protected too when `origin/HEAD` is known.
 async fn administrative_directory(source: &Path, worktree: &Path) -> Result<PathBuf> {
     let common = git_read(
         &Repo::checkout(source),
@@ -2372,21 +2425,64 @@ async fn administrative_directory(source: &Path, worktree: &Path) -> Result<Path
 }
 
 pub(crate) async fn is_default_branch(repo: &Repo, branch: &str) -> Result<bool> {
-    if ["main", "master"].contains(&branch) {
-        return Ok(true);
+    Ok(default_branches(repo)
+        .await?
+        .iter()
+        .any(|name| name == branch))
+}
+
+async fn default_branches(repo: &Repo) -> Result<Vec<String>> {
+    let conventional = || vec!["main".to_owned(), "master".to_owned()];
+    let remotes = git_read(repo, &["remote"], 64 * 1024).await?.checked()?;
+    if !String::from_utf8_lossy(&remotes)
+        .lines()
+        .any(|name| name == "origin")
+    {
+        return Ok(conventional());
     }
-    let remote_head = git_read(
+    let mut listing = Command::from(repo.git_command());
+    listing.args(["ls-remote", "--symref", "origin", "HEAD"]);
+    let answered = run_read(&mut listing, 64 * 1024, REMOTE_TIMEOUT)
+        .await
+        .ok()
+        .filter(|listed| listed.status == 0);
+    if let Some(branch) = answered.as_ref().and_then(|listed| {
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("ref: refs/heads/")?
+                    .strip_suffix("\tHEAD")
+                    .map(str::to_owned)
+            })
+    }) {
+        return Ok(vec![branch]);
+    }
+    let cached = git_read(
         repo,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
         4096,
     )
     .await?;
-    Ok(remote_head.status == 0
-        && String::from_utf8_lossy(&remote_head.stdout)
-            .trim()
-            .strip_prefix("origin/")
-            == Some(branch))
+    let cached = (cached.status == 0)
+        .then(|| {
+            String::from_utf8_lossy(&cached.stdout)
+                .trim()
+                .strip_prefix("refs/remotes/origin/")
+                .map(str::to_owned)
+        })
+        .flatten();
+    if answered.is_none() {
+        let mut guarded = conventional();
+        guarded.extend(cached.filter(|branch| !guarded.contains(branch)));
+        return Ok(guarded);
+    }
+    if let Some(branch) = cached {
+        return Ok(vec![branch]);
+    }
+    Ok(conventional())
 }
+
+const REMOTE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct CommandOutput {
     pub status: i32,
@@ -2472,6 +2568,134 @@ pub(crate) async fn run_with_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn git_in(directory: &Path, args: &[&str]) -> String {
+        let identity = [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let all: Vec<&str> = identity.iter().chain(args).copied().collect();
+        let output = git_read(&Repo::checkout(directory), &all, 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            output.status,
+            0,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn folder(root: &Path, name: &str) -> PathBuf {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    async fn clone_of_a_trunk_remote(root: &Path) -> PathBuf {
+        let remote = folder(root, "remote.git");
+        git_in(&remote, &["init", "-q", "--bare", "--initial-branch=trunk"]).await;
+        let seed = folder(root, "seed");
+        git_in(&seed, &["init", "-q", "--initial-branch=trunk"]).await;
+        git_in(&seed, &["commit", "-q", "--allow-empty", "-m", "base"]).await;
+        let url = remote.to_str().unwrap();
+        for target in ["trunk", "main", "master"] {
+            git_in(
+                &seed,
+                &["push", "-q", url, &format!("HEAD:refs/heads/{target}")],
+            )
+            .await;
+        }
+        git_in(root, &["clone", "-q", url, "work"]).await;
+        root.join("work")
+    }
+
+    async fn defaults(repository: &Path, names: &[&str]) -> Vec<bool> {
+        let repo = Repo::checkout(repository);
+        let mut found = Vec::new();
+        for name in names {
+            found.push(is_default_branch(&repo, name).await.unwrap());
+        }
+        found
+    }
+
+    #[tokio::test]
+    async fn the_remote_names_its_default_branch_over_main_master_and_a_stale_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let work = clone_of_a_trunk_remote(root.path()).await;
+        let names = ["trunk", "main", "master", "goblins/task"];
+        assert_eq!(defaults(&work, &names).await, [true, false, false, false]);
+
+        git_in(
+            &work,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        )
+        .await;
+        assert_eq!(defaults(&work, &names).await, [true, false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn a_repository_without_a_remote_protects_main_and_master() {
+        let root = tempfile::tempdir().unwrap();
+        let local = folder(root.path(), "local");
+        git_in(&local, &["init", "-q", "--initial-branch=trunk"]).await;
+        assert_eq!(
+            defaults(&local, &["main", "master", "trunk"]).await,
+            [true, true, false]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_origin_that_names_no_default_falls_back_to_its_cached_head() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = folder(root.path(), "empty.git");
+        git_in(&remote, &["init", "-q", "--bare"]).await;
+        let local = folder(root.path(), "local");
+        git_in(&local, &["init", "-q", "--initial-branch=trunk"]).await;
+        git_in(
+            &local,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .await;
+        let names = ["main", "master", "trunk"];
+        assert_eq!(defaults(&local, &names).await, [true, true, false]);
+
+        git_in(
+            &local,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        )
+        .await;
+        assert_eq!(defaults(&local, &names).await, [false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_origin_guards_the_cached_default_and_main_and_master() {
+        let root = tempfile::tempdir().unwrap();
+        let work = clone_of_a_trunk_remote(root.path()).await;
+        let missing = root.path().join("missing.git");
+        git_in(
+            &work,
+            &["remote", "set-url", "origin", missing.to_str().unwrap()],
+        )
+        .await;
+        assert_eq!(
+            defaults(&work, &["goblins/task", "trunk", "main", "master"]).await,
+            [false, true, true, true]
+        );
+    }
 
     #[tokio::test]
     async fn note_heads_are_cut_in_bytes_at_a_character_boundary() {
