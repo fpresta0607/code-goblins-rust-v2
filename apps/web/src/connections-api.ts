@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { connectorSchema } from "./settings-api.ts";
 
@@ -19,7 +20,7 @@ const signInSchema = z.object({
 export type ConnectorSignIn = z.infer<typeof signInSchema>;
 
 const catalogSchema = z.object({
-  document: z.object({ mcp_servers: z.array(connectorDetailSchema), auth_profiles: z.array(signInSchema) }),
+  document: z.object({ mcp_servers: boundedArray(connectorDetailSchema, 512), auth_profiles: boundedArray(signInSchema, 512) }),
 });
 
 const callSchema = z.object({
@@ -46,7 +47,7 @@ export function createConnectionsClient(token: string) {
       return { connectors: document.mcp_servers, signIns: document.auth_profiles };
     },
     calls: async (projectId: string, signal?: AbortSignal) =>
-      checked(z.object({ operations: z.array(callSchema) }), await request(`/mcp/operations?project_id=${encodeURIComponent(projectId)}`, undefined, signal)).operations,
+      checked(z.object({ operations: boundedArray(callSchema, 200) }), await request(`/mcp/operations?project_id=${encodeURIComponent(projectId)}`, undefined, signal)).operations,
   };
 }
 export type ConnectionsClient = ReturnType<typeof createConnectionsClient>;

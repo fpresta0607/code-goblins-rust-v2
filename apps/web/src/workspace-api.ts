@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import {
   ApiError,
   createClient,
@@ -6,10 +7,10 @@ import {
   object,
   type ResourceRequest,
   type Session,
-} from "./client";
-import { fileNameHeader, type StoredAttachment } from "./chat-attachments";
-import { observeJournal } from "./agui-observation";
-import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes";
+} from "./client.ts";
+import { fileNameHeader, type StoredAttachment } from "./chat-attachments.ts";
+import { observeJournal } from "./agui-observation.ts";
+import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes.ts";
 
 export interface SshProfile {
   id: string; label: string; hostname: string; username: string; port: number;
@@ -145,7 +146,7 @@ const proposalSummarySchema = z.object({
   plan_id: z.string(),
   title: z.string(),
   node_count: z.number(),
-  project_ids: z.array(z.string()),
+  project_ids: boundedArray(z.string(), 32),
   revision: z.number().int().positive().optional(),
   ...proposalAnswerFields,
 });
@@ -560,7 +561,7 @@ export function createWorkspaceClient(token: string) {
     accountQuotas: async (signal?: AbortSignal) =>
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
-      checked(z.object({ proposals: z.array(proposalSummarySchema) }), await request("/portfolio/proposals", undefined, signal)).proposals,
+      checked(z.object({ proposals: boundedArray(proposalSummarySchema, 128) }), await request("/portfolio/proposals", undefined, signal)).proposals,
     approveProposal: async (id: string) =>
       checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/approve`, {})).proposal,
     declineProposal: async (id: string, note: string | null) =>

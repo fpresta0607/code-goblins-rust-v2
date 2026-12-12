@@ -63,7 +63,7 @@ const REFUSED: readonly (readonly [string, unknown])[] = [
   ["a site id with a slash", withSite({ id: "a/b" })],
   ["a goblin named by nothing", withSite({ goblins: [""] })],
   ["a negative check time", withSite({ checked_at_ms: -1 })],
-  ["more than 1024 sites", { ...LIST, sites: Array.from({ length: 1025 }, (_, index) => ({ ...SITE, id: `site-${index}` })) }],
+  ["more than 24 sites", { ...LIST, sites: Array.from({ length: 25 }, (_, index) => ({ ...SITE, id: `site-${index}` })) }],
 ];
 
 for (const [name, value] of REFUSED) {

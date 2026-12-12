@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { isPlainLine } from "./overlap-api.ts";
 
@@ -47,7 +48,7 @@ const issueSchema = z
     url: webAddress,
     author: line.nullable(),
     updated_at: moment,
-    labels: z.array(line).max(10),
+    labels: boundedArray(line, 10),
     comments: count,
     whose,
   })
@@ -56,10 +57,10 @@ export type Issue = z.infer<typeof issueSchema>;
 
 export type Listed<Row> = { rows: Row[]; fetchedAtMs: number | null; error: string | null };
 
-const pullRequestsSchema = z.object({ pull_requests: z.array(pullRequestSchema).max(MAX_ROWS), fetched_at_ms: fetchedAt, error: line.nullable() }).strict();
-const issuesSchema = z.object({ issues: z.array(issueSchema).max(MAX_ROWS), fetched_at_ms: fetchedAt, error: line.nullable() }).strict();
+const pullRequestsSchema = z.object({ pull_requests: boundedArray(pullRequestSchema, MAX_ROWS), fetched_at_ms: fetchedAt, error: line.nullable() }).strict();
+const issuesSchema = z.object({ issues: boundedArray(issueSchema, MAX_ROWS), fetched_at_ms: fetchedAt, error: line.nullable() }).strict();
 const listingSchema = z
-  .object({ pull_requests: z.array(pullRequestSchema).max(MAX_ROWS), issues: z.array(issueSchema).max(MAX_ROWS), fetched_at_ms: fetchedAt, error: line.nullable() })
+  .object({ pull_requests: boundedArray(pullRequestSchema, MAX_ROWS), issues: boundedArray(issueSchema, MAX_ROWS), fetched_at_ms: fetchedAt, error: line.nullable() })
   .strict();
 
 const checkLineSchema = z.object({ name: line, result: checks, url: webAddress.nullable() }).strict();
@@ -71,8 +72,8 @@ const pageSchema = z
     row: pullRequestSchema,
     body: z.string().max(MAX_TEXT_CHARS),
     head: z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/),
-    checks: z.array(checkLineSchema).max(50),
-    comments: z.array(commentSchema).max(30),
+    checks: boundedArray(checkLineSchema, 50),
+    comments: boundedArray(commentSchema, 30),
     diff: z.string().max(MAX_DIFF_CHARS).nullable(),
   })
   .strict();
