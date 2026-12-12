@@ -1,10 +1,10 @@
 {
   "id": "design-work",
   "title": "Design work",
-  "when_to_use": "A new or reworked screen, flow or component where the look and feel matter and the owner should approve a direction before the build.",
+  "when_to_use": "A new or reworked screen, flow or component where the look and feel matter.",
   "default_tier": "deep",
   "rules": [
-    "The project's DESIGN.md and design tokens come first; the rules below apply wherever they are silent.",
+    "Read the project's DESIGN.md from the verified base when present. Follow its design tokens and use the plain-interface rules below for gaps.",
     "Structure follows the real products studied in research, not a template.",
     "No decorative carets or dropdown arrows; a row that folds is clickable as a whole and shows its count.",
     "No pills or badges; a state is one plain word.",
@@ -51,7 +51,7 @@
         "frontend-design"
       ],
       "connectors": [],
-      "instruction": "Project {project}. From the research notes, propose two or three distinct design directions for: {objective}\n\nShow each direction as pictures the owner can compare, with a short rationale and a recommendation. The owner approves one direction before any build starts. Do not change application code."
+      "instruction": "Project {project}. From the research notes, propose two or three distinct design directions for: {objective}\n\nShow each direction as pictures the owner can compare, with a short rationale and a recommendation. Record the recommended direction in the handoff so the build can proceed. Do not change application code."
     },
     {
       "id": "build",
@@ -81,7 +81,7 @@
           "fallback": "build from the project's own components"
         }
       ],
-      "instruction": "Project {project}. Build the approved direction for: {objective}\n\nUse the project's design tokens and existing components. Add no raw colours, sizes or fonts that the tokens already cover, and support both themes."
+      "instruction": "Project {project}. Build the recommended direction for: {objective}\n\nUse the project's design tokens and existing components. Add no raw colours, sizes or fonts that the tokens already cover, and support both themes."
     },
     {
       "id": "critique",
@@ -108,7 +108,7 @@
       "task_class": "build",
       "skills": [],
       "connectors": [],
-      "instruction": "Project {project}. Run the built work for: {objective} in a real browser. Walk the main flow in both themes and at a narrow and a wide viewport, attach screenshots as evidence, and report anything broken or inconsistent with the approved direction."
+      "instruction": "Project {project}. Run the built work for: {objective} in a real browser. Walk the main flow in both themes and at a narrow and a wide viewport, attach screenshots as evidence, and report anything broken or inconsistent with the recommended direction."
     }
   ]
 }

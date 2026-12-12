@@ -6539,3 +6539,71 @@ async fn a_reclaimed_stage_refuses_when_its_predecessor_changed_since_its_start(
     assert_ne!(nodes["first"].verified_head.as_deref(), Some(base.as_str()));
     assert!(fixture.tasks.get(&second.task_id).await.is_err());
 }
+
+#[tokio::test]
+async fn non_writing_graph_stages_preserve_the_base_and_run_the_gate_and_review() {
+    for (role, expected) in [
+        (TaskStepKind::Plan, "read-only handoff"),
+        (TaskStepKind::Review, "independent reviewer"),
+        (TaskStepKind::Verify, "read-only verification"),
+    ] {
+        let fixture = Fixture::new().await;
+        let mut task = fixture.request();
+        task.stage = Some(goblins_core::playbooks::StageIntent {
+            role,
+            requested_lane: goblins_core::delivery_policy::TaskClass::Build,
+            connectors: Vec::new(),
+        });
+        fixture.tasks.create(task).await.unwrap();
+        fixture.wait_running(TaskStepKind::Plan).await;
+        let stored = fixture.stored_task();
+        let prompt = stored["actions"][0]["turn"]["text"].as_str().unwrap();
+        assert!(prompt.contains(expected), "{prompt}");
+        let findings = "An example flow at https://example.org/settings uses the project tokens.";
+        fixture
+            .finish_chat(TaskStepKind::Plan, Some(findings))
+            .await;
+        assert_eq!(
+            fixture.active().await.steps.last().unwrap().kind,
+            TaskStepKind::Verify
+        );
+        fixture.finish_gate(0).await;
+        fixture
+            .finish_chat(TaskStepKind::Review, Some(APPROVED))
+            .await;
+
+        let fixture = fixture.restart().await;
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+        assert_eq!(task.steps.len(), 3);
+        assert_eq!(task.repairs_used, 0);
+        let notes = fixture.projects.context("source").await.unwrap();
+        assert_eq!(
+            notes.iter().any(|note| note.body == findings),
+            role == TaskStepKind::Plan
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_read_only_gate_never_launches_a_writer() {
+    let fixture = Fixture::new().await;
+    let mut task = fixture.request();
+    task.stage = Some(goblins_core::playbooks::StageIntent {
+        role: TaskStepKind::Review,
+        requested_lane: goblins_core::delivery_policy::TaskClass::Build,
+        connectors: Vec::new(),
+    });
+    fixture.tasks.create(task).await.unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Inspect the verified files."))
+        .await;
+
+    fixture.finish_gate(1).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::NeedsAttention);
+    assert!(task.last_error.unwrap().contains("read-only"));
+    assert_eq!(task.repairs_used, 0);
+    assert_eq!(task.steps.len(), 2);
+}
