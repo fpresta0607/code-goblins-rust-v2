@@ -222,6 +222,16 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("POST", "/v2/projects/{id}/file", Reach::Denied),
     ("GET", "/v2/projects/{id}/history", Reach::Denied),
     ("GET", "/v2/projects/{id}/history/{commit}", Reach::Denied),
+    (
+        "GET",
+        "/v2/projects/{id}/history/{commit}/file",
+        Reach::Denied,
+    ),
+    (
+        "GET",
+        "/v2/git/pull-requests/{project}/{number}/file",
+        Reach::Phone,
+    ),
     ("GET", "/v2/projects/{id}/notes", Reach::Denied),
     ("POST", "/v2/projects/{id}/notes", Reach::Denied),
     ("GET", "/v2/projects/{id}/permissions", Reach::Denied),

@@ -166,6 +166,14 @@ impl Engine {
         }
     }
 
+    pub fn project_root(&self, page: &Url, project_id: &str) -> Option<PathBuf> {
+        let engine = record::connect(&self.state).ok()?;
+        if !record::serves(&engine, page) {
+            return None;
+        }
+        record::project_root(&engine, project_id)
+    }
+
     pub fn proves(&self, page: &Url) -> bool {
         record::connect(&self.state).is_ok_and(|engine| record::serves(&engine, page))
     }

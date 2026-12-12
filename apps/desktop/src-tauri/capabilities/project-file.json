@@ -1,0 +1,7 @@
+{
+  "identifier": "project-file",
+  "windows": ["workshop"],
+  "local": false,
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": ["allow-open-project-file"]
+}

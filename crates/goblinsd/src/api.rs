@@ -176,6 +176,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/changes", get(changes))
         .route("/v2/projects/{id}/history", get(history))
         .route("/v2/projects/{id}/history/{commit}", get(commit_diff))
+        .route("/v2/projects/{id}/history/{commit}/file", get(commit_file))
         .route(
             "/v2/projects/{id}/notes",
             get(project_notes).post(add_project_note),
@@ -1135,6 +1136,15 @@ async fn commit_diff(
     Ok(Json(serde_json::to_value(
         c.app.projects.commit_diff(&id, &commit).await?,
     )?))
+}
+async fn commit_file(
+    State(c): State<Control>,
+    Path((id, commit)): Path<(String, String)>,
+    Query(q): Query<FileQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"content":c.app.projects.commit_file(&id, &commit, &q.path).await?}),
+    ))
 }
 async fn project_notes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"notes": c.app.projects.notes(&id).await?})))

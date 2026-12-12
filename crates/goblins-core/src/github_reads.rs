@@ -1,6 +1,6 @@
 use crate::{
     decision_model::{Gh, GhReader},
-    projects::{ProjectService, git_read},
+    projects::{MAX_TEXT, ProjectService, git_read, validate_relative},
     shows::visible,
     state::StateStore,
     tasks::shipped_quests,
@@ -32,7 +32,9 @@ const GOBLINS_BRANCH: &str = "goblins/";
 const ROW_FRAGMENTS: &str = "fragment PullRequestRow on PullRequest { number title state isDraft url updatedAt additions deletions headRefName author { login } repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }
 fragment IssueRow on Issue { number title state url updatedAt author { login } repository { nameWithOwner } labels(first: 10) { nodes { name } } comments { totalCount } }";
 
-const DETAIL_QUERY: &str = "query PullRequestPage($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { number title body state isDraft url updatedAt additions deletions headRefName headRefOid author { login } repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 50) { nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } } comments(last: 30) { nodes { author { login } body createdAt url } } } } }";
+const FILE_QUERY: &str = "query ReviewFile($owner: String!, $name: String!, $number: Int!, $path: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { commits(last: 1) { nodes { commit { oid file(path: $path) { object { ... on Blob { isTruncated isBinary text } } } } } } } } }";
+
+const DETAIL_QUERY: &str = "query PullRequestPage($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { number title body state isDraft url updatedAt additions deletions headRefName headRefOid author { login } repository { nameWithOwner } commits(last: 1) { nodes { commit { deployments(last: 10) { nodes { latestStatus { environmentUrl } } } statusCheckRollup { state contexts(first: 50) { nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } } comments(last: 30) { nodes { author { login } body createdAt url } } } } }";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,6 +123,7 @@ pub struct PullRequestPage {
     pub body: String,
     pub head: String,
     pub checks: Vec<CheckLine>,
+    pub deploy_url: Option<String>,
     pub comments: Vec<Comment>,
     pub diff: Option<String>,
 }
@@ -239,6 +242,61 @@ impl GitHubReads {
             }
         }
         Ok(read)
+    }
+
+    pub async fn pull_request_file(
+        &self,
+        project_id: &str,
+        number: u64,
+        head: &str,
+        path: &str,
+    ) -> Result<String> {
+        ensure!(number >= 1, "a pull request number counts from 1");
+        validate_relative(path, false)?;
+        let project = self.projects.get(project_id).await?;
+        let repository = self
+            .repository_of(&project.cwd)
+            .await
+            .context("this project's remote is not on GitHub")?;
+        let (owner, name) = repository
+            .split_once('/')
+            .context("a GitHub repository is named owner/name")?;
+        let bytes = self
+            .gh(
+                &project.cwd,
+                vec![
+                    "api".into(),
+                    "graphql".into(),
+                    "-f".into(),
+                    format!("query={FILE_QUERY}"),
+                    "-f".into(),
+                    format!("owner={owner}"),
+                    "-f".into(),
+                    format!("name={name}"),
+                    "-F".into(),
+                    format!("number={number}"),
+                    "-f".into(),
+                    format!("path={path}"),
+                ],
+            )
+            .await?;
+        let reply: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let commit = &reply["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"];
+        ensure!(
+            commit["oid"] == head,
+            "the pull request changed since it was opened"
+        );
+        let blob = &commit["file"]["object"];
+        ensure!(
+            blob["isTruncated"] == false && blob["isBinary"] == false,
+            "whole file unavailable"
+        );
+        let text = blob["text"].as_str().context("whole file unavailable")?;
+        ensure!(
+            text.len() <= MAX_TEXT,
+            "file exceeds the preview size limit"
+        );
+        Ok(text.to_owned())
     }
 
     fn reader(&self) -> Arc<dyn GhReader> {
@@ -409,6 +467,24 @@ impl GitHubReads {
                 ],
             )
             .await;
+        let deploy_url = node
+            .row
+            .commits
+            .nodes
+            .iter()
+            .flatten()
+            .filter_map(|commit| commit.commit.deployments.as_ref())
+            .flat_map(|deployments| deployments.nodes.iter().rev().flatten())
+            .filter_map(|deployment| deployment.latest_status.as_ref()?.environment_url.as_ref())
+            .find(|address| {
+                address.len() <= 2048
+                    && address.starts_with("https://")
+                    && !address.chars().any(char::is_control)
+                    && url::Url::parse(address).is_ok_and(|url| {
+                        url.has_host() && url.username().is_empty() && url.password().is_none()
+                    })
+            })
+            .cloned();
         let checks = node
             .row
             .commits
@@ -440,6 +516,7 @@ impl GitHubReads {
             body: bounded(&node.body, MAX_BODY_CHARS),
             head: node.head_ref_oid,
             checks,
+            deploy_url,
             comments,
             diff: diff
                 .ok()
@@ -744,6 +821,24 @@ enum CheckContext {
 #[serde(rename_all = "camelCase")]
 struct RollupHolder {
     status_check_rollup: Option<Rollup>,
+    deployments: Option<Deployments>,
+}
+
+#[derive(Deserialize)]
+struct Deployments {
+    nodes: Vec<Option<Deployment>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Deployment {
+    latest_status: Option<DeploymentStatus>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeploymentStatus {
+    environment_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1309,6 +1404,11 @@ mod tests {
             { "__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": null },
             { "__typename": "StatusContext", "context": "deploy", "state": "PENDING", "targetUrl": null }
         ] } } } }] });
+        node["commits"]["nodes"][0]["commit"]["deployments"] = json!({"nodes":[
+            {"latestStatus":{"environmentUrl":"https://preview.example.org/7"}},
+            {"latestStatus":{"environmentUrl":"file:///outside"}},
+            {"latestStatus":null}
+        ]});
         node["comments"] = json!({ "nodes": [{ "author": { "login": "someone" }, "body": "Looks right.", "createdAt": "2026-12-09T11:00:00Z", "url": "https://github.com/acme/atlas/pull/7#issuecomment-1" }] });
         json!({ "data": { "viewer": { "login": "owner" }, "repository": { "pullRequest": node } } })
     }
@@ -1328,6 +1428,10 @@ mod tests {
         assert_eq!(page.body, "Streams the export.");
         assert_eq!(page.row.quest.as_deref(), Some("export"));
         assert_eq!(page.row.checks, Some(Checks::Failed));
+        assert_eq!(
+            page.deploy_url.as_deref(),
+            Some("https://preview.example.org/7")
+        );
         let checks: Vec<(&str, Checks)> = page
             .checks
             .iter()

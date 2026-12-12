@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { GitHostingClient, PullRequestPage as Page } from "../git-hosting-api";
 import { formatAgo } from "../ui/figure-format";
 import type { NoteControls } from "../ui/git/diff-lines";
-import type { NoteView } from "../ui/git/git-types";
+import type { LineRange, NoteView } from "../ui/git/git-types";
 import { PullRequestPage, type PullRequestPageView } from "../ui/git/pull-request-page";
 import { ready, type Loadable } from "../ui/loadable";
 import { useLoadable } from "../ui/use-loadable";
@@ -20,7 +20,7 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
   const read = useLoadable((signal) => client.pullRequest(projectId, number, signal), `pull-request:${projectId}:${number}`);
   const sending = useOperationPress<"note">();
   const [sent, setSent] = useState<readonly SentNote[]>([]);
-  const [open, setOpen] = useState<{ path: string; line: number } | null>(null);
+  const [open, setOpen] = useState<LineRange & { path: string } | null>(null);
   const [draft, setDraft] = useState("");
   const now = Date.now();
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? id;
@@ -28,6 +28,7 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
   const view = (page: Page): PullRequestPageView => ({
     row: pullRequestRow(page.row, projectName, now),
     url: page.row.url,
+    deployUrl: page.deploy_url ?? null,
     branch: page.row.head_branch,
     author: page.row.author,
     description: page.body.trim() === "" ? null : <MarkdownText text={page.body} />,
@@ -46,14 +47,19 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
   const shown: Loadable<PullRequestPageView> =
     state.status !== "ready" ? state : state.data.page === null ? { status: "error", message: state.data.error ?? "GitHub could not be read" } : ready(view(state.data.page));
 
-  const send = (shownPage: Page, at: { path: string; line: number }, text: string) => {
-    const message = `Note on ${shownPage.row.repository}#${shownPage.row.number} at ${shownPage.head.slice(0, 7)}, ${at.path} line ${at.line}: ${text}`;
-    void sending.press({ key: `note:${projectId}:${number}:${at.path}:${at.line}:${text}`, scope: "note" }, async (operationId) => {
+  const clearNote = () => {
+    setOpen(null);
+    setDraft("");
+  };
+
+  const send = (shownPage: Page, at: LineRange & { path: string }, text: string) => {
+    const location = at.end_line ? `lines ${at.line}-${at.end_line}` : `line ${at.line}`;
+    const message = `Note on ${shownPage.row.repository}#${shownPage.row.number} at ${shownPage.head.slice(0, 7)}, ${at.path} ${location}: ${text}`;
+    void sending.press({ key: `note:${projectId}:${number}:${shownPage.head}:${at.path}:${location}:${text}`, scope: "note" }, async (operationId) => {
       if (!ceoChat) throw new Error("The CEO is not running.");
       await api.enqueueMessage(ceoChat.id, { id: operationId, text: message });
-      setSent((current) => [...current, { ...at, note: { id: operationId, text } }]);
-      setOpen(null);
-      setDraft("");
+      setSent((current) => [...current, { ...at, note: { id: operationId, text, end_line: at.end_line } }]);
+      clearNote();
       refresh();
     });
   };
@@ -64,14 +70,15 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
     for (const { line, note } of sent.filter((entry) => entry.path === path)) byLine.set(line, [...(byLine.get(line) ?? []), note]);
     return {
       byLine,
-      openLine: open?.path === path ? open.line : null,
+      selection: open?.path === path ? open : null,
       draft,
       isBusy: sending.busy !== null,
-      onOpen: (line) => {
-        setOpen({ path, line });
-        setDraft("");
+      onOpen: (range) => {
+        if (open?.path !== path) setDraft("");
+        setOpen({ path, ...range });
       },
       onDraftChange: setDraft,
+      onCancel: clearNote,
       onSend: () => {
         if (open !== null && draft.trim() !== "") send(page, open, draft.trim());
       },
@@ -80,7 +87,9 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
 
   return (
     <PullRequestPage
+      key={page?.head}
       page={shown}
+      readFile={page ? (path, signal) => client.pullRequestFile(projectId, number, page.head, path, signal) : undefined}
       staleLine={found && page !== null ? staleLine(found, now) : null}
       notes={notes}
       noteFailure={sending.failure?.message}

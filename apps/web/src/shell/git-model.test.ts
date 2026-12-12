@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addedLines,
+  diffRows,
+  wholeFileLines,
   changeNote,
   changeRow,
   changeViews,
@@ -273,4 +275,22 @@ test("notes gather under the line they were left on, for one file only", () => {
     [2, ["a", "b"]],
     [4, ["c"]],
   ]);
+});
+
+test("split rows align replacements, gaps, unmatched lines and context", () => {
+  const rows = diffRows(parseDiff(DIFF)[0].lines, true);
+  assert.deepEqual(rows.map(({ before, after, skipped }) => [before?.oldLine, after?.newLine, skipped]), [
+    [1, 1, undefined], [2, 2, undefined], [undefined, 3, undefined], [3, 4, undefined],
+    [undefined, undefined, 6], [10, 11, undefined], [11, 12, undefined],
+  ]);
+  assert.deepEqual(diffRows(parseDiff(DIFF)[3].lines, true).map((row) => row.after), [undefined]);
+});
+
+test("whole files include unchanged ends and mark only matching new lines", () => {
+  const diff = parseDiff("diff --git a/x b/x\n@@ -2 +2 @@\n-old\n+new\n")[0].lines;
+  const lines = wholeFileLines("first\r\nnew\r\nlast", diff);
+  assert.deepEqual(lines.map((line) => line.tone), ["context", "add", "context"]);
+  assert.deepEqual(wholeFileLines("", []), []);
+  assert.throws(() => wholeFileLines("first\nother", diff), /File changed/);
+  assert.throws(() => wholeFileLines("first", diff), /File changed/);
 });

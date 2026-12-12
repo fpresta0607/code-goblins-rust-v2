@@ -674,6 +674,55 @@ impl Engine {
         }
     }
 
+    pub fn project_root(&self, page: &Url, project_id: &str) -> Option<PathBuf> {
+        if !self.proves(page) {
+            return None;
+        }
+        let target = self.reached.lock().ok()?.clone()?;
+        const LIST: &str = r#"import json, pathlib, subprocess, sys
+root, state = map(pathlib.Path, sys.argv[1:])
+commit = json.loads((root / "selection.json").read_text())["selected"]
+if len(commit) not in (40, 64) or any(c not in "0123456789abcdef" for c in commit):
+    sys.exit(1)
+binary = root / "versions" / commit / "bin/goblinsd"
+subprocess.run([binary, "--state-dir", state, "project", "list"], check=True)"#;
+        let Outcome::Exited { code: 0, stdout } = run(
+            &[
+                "--distribution",
+                &target.distribution,
+                "--user",
+                &target.user,
+                "--cd",
+                "~",
+                "--exec",
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                LIST,
+                self.layout.root,
+                self.layout.state,
+            ],
+            None,
+            PROOF,
+        ) else {
+            return None;
+        };
+        let listed: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
+        let project = listed["projects"]
+            .as_array()?
+            .iter()
+            .find(|item| item["id"] == project_id)?;
+        let root = project["cwd"].as_str()?;
+        if !root.starts_with('/') || root.contains(['\\', ':']) {
+            return None;
+        }
+        Some(PathBuf::from(format!(
+            r"\\wsl.localhost\{}{}",
+            target.distribution,
+            root.replace('/', "\\")
+        )))
+    }
+
     pub fn proves(&self, page: &Url) -> bool {
         let Some(target) = self
             .reached

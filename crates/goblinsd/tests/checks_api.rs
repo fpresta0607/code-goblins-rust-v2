@@ -2066,6 +2066,23 @@ async fn test_commit_diff_returns_diff() {
 }
 
 #[tokio::test]
+async fn test_history_file_is_read_from_the_commit_and_rejects_parent_paths() {
+    let f = Fixture::new().await;
+    let history = f.call("GET", "/v2/projects/project/history", None).await.1;
+    let commit = history["commits"][1]["id"].as_str().unwrap();
+    let route = format!("/v2/projects/project/history/{commit}/file?path=");
+
+    let (status, file) = f
+        .call("GET", &format!("{route}.goblins/rules.json"), None)
+        .await;
+    let (invalid, _) = f.call("GET", &format!("{route}../outside"), None).await;
+
+    assert_eq!(status, StatusCode::OK, "{file}");
+    assert!(file["content"].as_str().unwrap().contains("rules"));
+    assert_eq!(invalid, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn test_commit_diff_refuses_option_shaped_id() {
     let f = Fixture::new().await;
     let too_long = "a".repeat(65);

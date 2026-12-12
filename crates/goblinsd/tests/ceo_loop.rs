@@ -1702,9 +1702,39 @@ impl Fixture {
     }
 }
 
+fn review_file(f: &Fixture) {
+    let source = f.root.path().join("project/src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("main.rs"), "line\n".repeat(201)).unwrap();
+}
+
+#[tokio::test]
+async fn test_note_range_must_be_ordered_bounded_and_inside_the_file() {
+    let f = Fixture::new().await;
+    review_file(&f);
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+
+    for (start, end) in [(0, 3), (4, 3), (201, 202), (202, 202), (1, 201)] {
+        let mut note = review_note("invalid", &head, "Here.");
+        note["line"] = json!(start);
+        note["end_line"] = json!(end);
+        let (status, refused) = f.add_note(note).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{start}-{end}: {refused}");
+    }
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+
+    let mut note = review_note("limit", &head, "Here.");
+    note["line"] = json!(2);
+    note["end_line"] = json!(201);
+    let (status, added) = f.add_note(note).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(f.notes().await["notes"][0]["end_line"], 201);
+}
+
 #[tokio::test]
 async fn test_notes_list_only_current_head() {
     let f = Fixture::new().await;
+    review_file(&f);
     let first = project_git(&f, &["rev-parse", "HEAD"]);
 
     let (status, added) = f
@@ -1807,23 +1837,36 @@ async fn test_note_refuses_a_path_that_is_not_plain_and_inside_the_project() {
 #[tokio::test]
 async fn test_note_refuses_moved_head() {
     let f = Fixture::new().await;
+    review_file(&f);
     let shown = project_git(&f, &["rev-parse", "HEAD"]);
     project_git(&f, &["commit", "-q", "--allow-empty", "-m", "moved"]);
 
-    let (status, refused) = f
-        .add_note(review_note("note-1", &shown, "Name this plainly."))
-        .await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let mut note = review_note("note-1", &shown, "Name this plainly.");
+    for end in [Value::Null, json!(8)] {
+        note["end_line"] = end;
+        let (status, refused) = f.add_note(note.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    }
     assert_eq!(f.notes().await, json!({"notes":[]}));
 }
 
 #[tokio::test]
 async fn test_note_reaches_ceo_once() {
+    check_note_delivery(None, "line 3").await;
+}
+
+#[tokio::test]
+async fn test_range_reaches_ceo_once() {
+    check_note_delivery(Some(8), "lines 3-8").await;
+}
+
+async fn check_note_delivery(end: Option<u32>, location: &str) {
     let f = Fixture::new().await;
+    review_file(&f);
     f.start_ceo().await;
     let head = project_git(&f, &["rev-parse", "HEAD"]);
-    let note = review_note("note-1", &head, "Name this plainly.");
+    let mut note = review_note("note-1", &head, "Name this plainly.");
+    note["end_line"] = json!(end);
     let told = |wakes: Vec<String>| {
         wakes
             .iter()
@@ -1831,20 +1874,22 @@ async fn test_note_reaches_ceo_once() {
             .count()
     };
 
-    let (_, first) = f.add_note(note.clone()).await;
+    let (status, first) = f.add_note(note.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
     f.tick().await;
     f.tick().await;
     let after_note = f.wakes().await;
     f.handle_wake().await;
+    fs::remove_file(f.root.path().join("project/src/main.rs")).unwrap();
     let (_, repeated) = f.add_note(note).await;
     f.tick().await;
     f.tick().await;
 
     assert_eq!(told(after_note.clone()), 1, "{after_note:?}");
     assert!(
-        after_note
-            .iter()
-            .any(|wake| wake.contains("review note on \"src/main.rs\" line 3 in project project")),
+        after_note.iter().any(|wake| wake.contains(&format!(
+            "review note on \"src/main.rs\" {location} in project project"
+        ))),
         "{after_note:?}"
     );
     assert_eq!(repeated, first);

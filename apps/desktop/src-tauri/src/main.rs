@@ -14,6 +14,7 @@ mod link;
 #[cfg(windows)]
 mod native_windows;
 mod permission;
+mod project_file;
 #[cfg(unix)]
 mod record;
 #[cfg(any(windows, test))]
@@ -206,6 +207,7 @@ fn main() {
         serve_page(context.app_handle(), request.uri().path())
     });
     builder
+        .invoke_handler(tauri::generate_handler![project_file::open_project_file])
         .setup(|app| {
             let resources = app.path().resource_dir()?;
             let local_data = app.path().app_local_data_dir()?;

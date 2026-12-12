@@ -6,7 +6,9 @@ export type ChangeRowView = { path: string; name: string; folder: string; letter
 
 export type HistoryRowView = { id: string; subject: string; shortId: string; author: string; age: string };
 
-export type NoteView = { id: string; text: string };
+export type NoteView = { id: string; text: string; end_line?: number };
+export type LineRange = { line: number; end_line?: number };
+export type ReviewFile = (path: string, signal: AbortSignal) => Promise<string>;
 
 export type DeliveryView = { kind: "commit"; branch: string | null } | { kind: "ship"; branch: string } | { kind: "merge" };
 

@@ -42,7 +42,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
 
   const selected = selection?.kind === "change" ? (views.find((view) => view.path === selection.path) ?? null) : null;
   const isNewFile = selected?.status === "untracked" && !selected.path.endsWith("/");
-  const newFile = useLoadable(isNewFile ? (signal) => client.file(project.id, selected.path, signal) : null, `new:${selected?.path ?? ""}`);
+  const newFile = useLoadable(isNewFile ? (signal) => client.file(project.id, selected.path, signal) : null, `new:${project.id}:${head}:${selected?.path ?? ""}`);
   const commits = history.state.status === "ready" ? history.state.data.commits : [];
   const commit = selection?.kind === "commit" ? (commits.find((candidate) => candidate.id === selection.id) ?? null) : null;
   const commitDiff = useLoadable(commit ? (signal) => client.commitDiff(project.id, commit.id, signal) : null, `commit:${commit?.id ?? ""}`);
@@ -106,6 +106,11 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
         detail={
           selected ? (
             <ChangeDetail
+              key={selected.path}
+              projectId={project.id}
+              folder={project.cwd}
+              readFile={isNewFile ? undefined : async (path, signal) => (await client.file(project.id, path, signal)).content}
+              revision={`${head}:${diff}`}
               row={changeRow(selected)}
               note={refusal ?? changeNote(selected)}
               lines={lines}
@@ -117,7 +122,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
               onRetry={isNewFile ? newFile.reload : work.refresh}
             />
           ) : commit ? (
-            <CommitDetail row={historyRow(commit, Date.now(), chats)} files={mapLoadable(commitDiff.state, (found) => fileDiffViews(parseDiff(found.diff)))} onRetry={commitDiff.reload} />
+            <CommitDetail key={commit.id} readFile={(path, signal) => client.commitFile(project.id, commit.id, path, signal)} row={historyRow(commit, Date.now(), chats)} files={mapLoadable(commitDiff.state, (found) => fileDiffViews(parseDiff(found.diff)))} onRetry={commitDiff.reload} />
           ) : (
             <EmptyState {...emptyPanel(changes && views.length === 0 ? "no-changes" : "nothing-open")} />
           )

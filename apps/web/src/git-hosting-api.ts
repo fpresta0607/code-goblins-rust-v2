@@ -71,6 +71,7 @@ const pageSchema = z
     row: pullRequestSchema,
     body: z.string().max(MAX_TEXT_CHARS),
     head: z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/),
+    deploy_url: webAddress.nullish(),
     checks: z.array(checkLineSchema).max(50),
     comments: z.array(commentSchema).max(30),
     diff: z.string().max(MAX_DIFF_CHARS).nullable(),
@@ -109,6 +110,10 @@ export function createGitHostingClient(token: string) {
     issues: async (signal?: AbortSignal) => readIssues(await request("/git/issues", undefined, signal)),
     pullRequest: async (projectId: string, number: number, signal?: AbortSignal) =>
       readPageRead(await request(`/git/pull-requests/${encodeURIComponent(projectId)}/${number}`, undefined, signal), projectId, number),
+    pullRequestFile: async (projectId: string, number: number, head: string, path: string, signal: AbortSignal) => {
+      const url = `/git/pull-requests/${encodeURIComponent(projectId)}/${number}/file?${new URLSearchParams({ head, path })}`;
+      return parsed(z.object({ content: z.string() }), await request(url, undefined, signal), "a review file").content;
+    },
     refresh: async () => parsed(listingSchema, await request("/git/refresh", {}), "a refresh"),
   };
 }
