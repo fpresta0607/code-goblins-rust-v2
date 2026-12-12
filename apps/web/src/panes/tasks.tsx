@@ -10,6 +10,7 @@ import {
   useWorkspace,
 } from "../workspace-state";
 import { ErrorText, Status, type PaneProps } from "./shared";
+import { TaskRecovery } from "./task-recovery";
 
 const selection = (id: string): RouteSelection =>
   id ? { mode: "explicit", profile_id: id } : { mode: "auto" };
@@ -494,6 +495,7 @@ export function TaskBoard({ view, project }: PaneProps) {
               </div>
             ))}
           </details>
+          <TaskRecovery key={task.steps.at(-1)?.id} task={task} profiles={profiles} refresh={tasks.refresh} />
           {task.state === "needs_attention" && task.cleanup !== "removed" && (
             <ResumeTask
               task={task}

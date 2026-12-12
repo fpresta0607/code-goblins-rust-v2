@@ -360,6 +360,18 @@ try {
   assert.equal(submittedTask.worker.executable, undefined);
   assert.equal(submittedTask.reviewer.sandbox, undefined);
   await shot("goblins-home-task.png");
+  tasks[0].state = "implementing";
+  tasks[0].steps = [{ id: "original", kind: "implement", state: "running" }];
+  await page.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByRole("button", { name: "Pause task" }).click();
+  const transfer = board.getByRole("button", { name: "Transfer task" });
+  await expect(transfer).toBeDisabled();
+  await board.getByLabel("Replacement agent").selectOption("codex");
+  await transfer.click();
+  await expect(transfer).toHaveCount(0);
+  assert.deepEqual(requests.filter((request) => request.path.endsWith("/transfer")).map((request) => request.body), [{
+    step_id: "original", fingerprint: "retained", operation_id: "original", agent: { selection: { mode: "explicit", profile_id: "codex" } },
+  }]);
   tasks[0].state = "needs_attention";
   await page
     .getByRole("button", { name: "Refresh board", exact: true })

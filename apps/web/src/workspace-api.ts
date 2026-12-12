@@ -31,6 +31,7 @@ export interface Project {
   created_at_ms: number;
 }
 export interface TaskRecord {
+  pause?: { step_id: string; fingerprint: string | null };
   id: string;
   project_id: string;
   title: string;
@@ -603,6 +604,15 @@ export function createWorkspaceClient(token: string) {
         await request(`/tasks/${segment(id)}/${action}`, {}),
         "task",
       ),
+    pauseTask: async (id: string, step: string) =>
+      record<TaskRecord>(await request(`/tasks/${segment(id)}/pause`, { step_id: step }), "task"),
+    transferTask: async (id: string, step: string, fingerprint: string, profile: string) =>
+      record<TaskRecord>(await request(`/tasks/${segment(id)}/transfer`, {
+        step_id: step,
+        fingerprint,
+        operation_id: step,
+        agent: { selection: { mode: "explicit", profile_id: profile } },
+      }), "task"),
     resumeTask: async (
       id: string,
       input: { instruction?: string; reset_repair_budget: boolean },

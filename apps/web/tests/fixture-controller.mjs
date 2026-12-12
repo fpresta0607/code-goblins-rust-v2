@@ -1391,6 +1391,20 @@ export function createFixtureController() {
           };
           tasks.push(task);
           value = { task };
+        } else if (parts[2] === "tasks" && parts[4] === "pause") {
+          const task = tasks.find((entry) => entry.id === parts[3]);
+          assert.equal(task.steps.at(-1).id, body.step_id);
+          task.pause = { step_id: body.step_id, fingerprint: "retained" };
+          task.state = "needs_attention";
+          task.steps.at(-1).state = "cancelled";
+          value = { task };
+        } else if (parts[2] === "tasks" && parts[4] === "transfer") {
+          const task = tasks.find((entry) => entry.id === parts[3]);
+          assert.equal(task.pause.fingerprint, body.fingerprint);
+          task.steps.push({ id: "replacement", kind: "implement", state: "running" });
+          delete task.pause;
+          task.state = "implementing";
+          value = { task };
         } else if (parts[2] === "tasks" && parts[4] === "cancel") {
           const task = tasks.find((t) => t.id === parts[3]);
           task.state = "cancelled";
