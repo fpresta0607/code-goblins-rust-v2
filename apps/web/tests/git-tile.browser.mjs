@@ -33,6 +33,12 @@ fixture.trains.get("atlas").hold = { reason: TRAIN_HOLD_REASON, held_at_ms: Date
 addGitHosting(fixture);
 const hosting = fixture.gitHosting;
 const pinned = structuredClone(hosting.listing);
+const hostedPage = hosting.pages.get("atlas/48").page;
+hostedPage.deploy_url = "https://preview.example.org/48";
+fixture.fileContents.set("src/export.rs", [
+  "use std::fs::File;", ...Array(8).fill(""), "    let mut out = File::create(path)?;",
+  "    for chunk in rows.chunks(CHUNK_ROWS) {", "        out.write_all(&render(chunk))?;", "    }", "    Ok(())", "}",
+].join("\n"));
 
 const errors = [];
 const gitCalls = [];
@@ -230,6 +236,8 @@ try {
   await pullRequest.getByText("Tried it on the 2 GB sample and it finishes.", { exact: true }).waitFor();
   await expect(pullRequest.getByRole("link", { name: "Open on GitHub", exact: true })).toHaveAttribute("href", "https://github.com/acme/atlas/pull/48");
 
+  await expect(pullRequest.getByRole("link", { name: "Open test" })).toHaveAttribute("href", hostedPage.checks[0].url);
+  await expect(pullRequest.getByRole("link", { name: "Open deploy" })).toHaveAttribute("href", hostedPage.deploy_url);
   await diff.getByRole("button", { name: "Add a note on line 11", exact: true }).click();
   const note = pullRequest.getByRole("textbox", { name: "Note on line 11", exact: true });
   await note.fill("Keep the chunk size in one constant");
@@ -244,9 +252,67 @@ try {
     "reading a pull request and noting a line writes nothing to GitHub",
   );
   await review("git-pull-request", "Pull requests", () => pullRequest);
+  await pullRequest.getByRole("button", { name: "Whole file", exact: true }).click();
+  await diff.getByText("use std::fs::File;").waitFor();
+  await diff.getByRole("button", { name: "Add a note on line 11", exact: true }).click();
+  await diff.getByRole("button", { name: "End note on line 13", exact: true }).click();
+  const range = diff.getByRole("textbox", { name: "Note on lines 11-13" });
+  await range.fill("Check the last chunk");
+  await range.press("Enter");
+  await diff.getByText("Check the last chunk").waitFor();
+  const queued = requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue");
+  assert.equal(queued.length, 2);
+  assert.equal(queued[1].body.text, "Note on acme/atlas#48 at 4f4f4f4, src/export.rs lines 11-13: Check the last chunk");
+  const fileReads = () => gitCalls.filter((call) => call.endsWith("/file")).length;
 
   await page.setViewportSize(PHONE);
   await expect(pullRequests, "on a phone the page covers the list").toBeHidden();
+  await page.getByRole("button", { name: /^Pull requests/ }).first().click();
+  await pullRequests.waitFor();
+  await page.setViewportSize(DESKTOP);
+
+  hostedPage.deploy_url = null;
+  const hostedRead = hosting.pages.get("atlas/48");
+  hostedRead.error = "GitHub could not be reached";
+  hostedPage.diff = [
+    "diff --git a/src/export.rs b/src/export.rs", "--- a/src/export.rs", "+++ b/src/export.rs", "@@ -0,0 +2,99 @@",
+    ...Array(99).fill("+export"),
+    "diff --git a/src/next.rs b/src/next.rs", "--- a/src/next.rs", "+++ b/src/next.rs", "@@ -1 +1 @@", "-before", "+after", "",
+  ].join("\n");
+  fixture.fileContents.set("src/export.rs", ["first file", ...Array(99).fill("export")].join("\n"));
+  fixture.fileContents.set("src/next.rs", "after\nsecond file");
+  const initialReads = fileReads();
+  await first.click();
+  await expect(pullRequest.getByText("Deploy unavailable", { exact: true })).toBeVisible();
+  await expect(pullRequest.getByRole("link", { name: "Open deploy" })).toHaveCount(0);
+  await diff.getByText("first file", { exact: true }).waitFor();
+  const next = pullRequest.getByText("src/next.rs", { exact: true });
+  await expect(next).not.toBeInViewport();
+  assert.equal(fileReads() - initialReads, 1, "only the visible file is fetched");
+  await next.scrollIntoViewIfNeeded();
+  await pullRequest.getByText("second file", { exact: true }).waitFor();
+  assert.equal(fileReads() - initialReads, 2);
+  await pullRequest.getByRole("button", { name: "Unified", exact: true }).first().click();
+  await diff.getByRole("button", { name: "Add a note on line 11", exact: true }).click();
+  await diff.getByRole("button", { name: "End note on line 13", exact: true }).click();
+  await range.fill("Draft from the old revision");
+  hostedRead.error = null;
+  hostedPage.head = "ab".repeat(20);
+  await pullRequest.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(pullRequest.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+  await expect(pullRequest.getByRole("button", { name: "Send note" })).toHaveCount(0);
+  await expect(pullRequest.getByText("Note closed because the pull request changed")).toBeVisible();
+  assert.equal(requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue").length, 2);
+  await diff.getByRole("button", { name: "Add a note on line 11", exact: true }).click();
+  await diff.getByRole("button", { name: "End note on line 13", exact: true }).click();
+  await expect(range).toHaveValue("");
+  await range.fill("Check this revision");
+  hostedPage.head = "cd".repeat(20);
+  await range.press("Enter");
+  await expect(pullRequest.getByText("Note closed because the pull request changed")).toBeVisible();
+  await expect(range).toHaveCount(0);
+  assert.equal(requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue").length, 2);
+  await page.setViewportSize(PHONE);
   await page.getByRole("button", { name: /^Pull requests/ }).first().click();
   await pullRequests.waitFor();
   await page.setViewportSize(DESKTOP);
