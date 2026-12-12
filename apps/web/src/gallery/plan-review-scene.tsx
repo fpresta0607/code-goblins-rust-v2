@@ -20,16 +20,20 @@ export function PlanReviewScene() {
   const [declineNote, setDeclineNote] = useState<string | null>(null);
   return (
     <AppWindow title="Review a plan" isCollapsed>
-      <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
-      <div className="relative isolate grid grid-work-tiled min-h-0 min-w-0">
+      <div className="hidden lg:contents">
+        <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
+      </div>
+      <div className="relative isolate grid min-h-0 min-w-0 grid-cols-1 lg:grid-work-tiled">
         <Wall scene="working" isVeiled />
-        <WorkChat
-          prompt="Plan the checkout retry before anyone builds it."
-          reply="I wrote the plan. It changes how failed charges are handled, so I want your eyes on it first."
-        >
-          <CommandCenterKeycap />
-        </WorkChat>
-        <div className="grid min-h-0 min-w-0 border-l border-divider">
+        <div className="hidden min-h-0 min-w-0 lg:grid">
+          <WorkChat
+            prompt="Plan the checkout retry before anyone builds it."
+            reply="I wrote the plan. It changes how failed charges are handled, so I want your eyes on it first."
+          >
+            <CommandCenterKeycap />
+          </WorkChat>
+        </div>
+        <div className="grid min-h-0 min-w-0 lg:border-l lg:border-divider">
           <Tile lead={<Icon name="inbox" />} name="Command Center" detail="plan review" onNewTile={noop} onClose={noop}>
             <PlanReview
               persona="ceo"

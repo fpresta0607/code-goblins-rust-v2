@@ -19,16 +19,20 @@ export function PlanProposalScene() {
   const routing = STAGE_ROUTING[stage.id];
   return (
     <AppWindow title="The CEO proposes a graph" isCollapsed>
-      <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
-      <div className="relative isolate grid grid-work-tiled min-h-0 min-w-0">
+      <div className="hidden lg:contents">
+        <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
+      </div>
+      <div className="relative isolate grid min-h-0 min-w-0 grid-cols-1 lg:grid-work-tiled">
         <Wall scene="working" isVeiled />
-        <WorkChat
-          prompt="Redesign the checkout page."
-          reply="This is design work, so I picked the Design work playbook: five stages, with Iris on the design itself."
-        >
-          <CommandCenterKeycap />
-        </WorkChat>
-        <div className="grid min-h-0 min-w-0 border-l border-divider">
+        <div className="hidden min-h-0 min-w-0 lg:grid">
+          <WorkChat
+            prompt="Redesign the checkout page."
+            reply="This is design work, so I picked the Design work playbook: five stages, with Iris on the design itself."
+          >
+            <CommandCenterKeycap />
+          </WorkChat>
+        </div>
+        <div className="@container grid min-h-0 min-w-0 lg:border-l lg:border-divider">
           <Tile lead={<Icon name="inbox" />} name="Command Center" detail="plan" onNewTile={noop} onClose={noop}>
             <PlanProposal
               asker="The CEO proposes Checkout redesign"

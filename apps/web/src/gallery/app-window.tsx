@@ -10,7 +10,7 @@ export function AppWindow({ title, isTall = false, isCollapsed = false, children
       <div
         className={joinClasses(
           "grid overflow-hidden rounded-surface bg-canvas ring-1 ring-divider",
-          isCollapsed ? "grid-app-collapsed" : "grid-app",
+          isCollapsed ? "grid-cols-1 lg:grid-app-collapsed" : "grid-app",
           isTall ? "h-scene-tall" : "h-scene",
         )}
       >

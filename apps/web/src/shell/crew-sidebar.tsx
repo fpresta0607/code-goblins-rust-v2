@@ -27,7 +27,7 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
   const { crew, waitingCount, tiles, openGoblin, openCommandCenter, openSettings } = useShell();
   const openChatIds = tiles.tiles.flatMap((tile) => (tile.content.kind === "goblin" ? [tile.content.chatId] : []));
   return (
-    <aside aria-label="Crew" data-feature="crew-sidebar" className={joinClasses("flex h-full min-h-0 min-w-0 flex-col gap-1 border-r border-divider bg-sunk", isCollapsed ? "items-center px-1 py-3" : "p-3")}>
+    <aside aria-label="Crew" data-feature="crew-sidebar" className={joinClasses("flex h-full min-h-0 min-w-0 flex-col gap-1 border-r border-divider bg-sunk", isCollapsed ? "items-center py-3" : "p-3")}>
       {window.goblinsDesktop ? (
         <IconButton icon="sidebar" label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!isCollapsed} onClick={onToggleCollapsed} />
       ) : (
@@ -36,7 +36,7 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
       <NavRow icon="plus" label="New quest" isCollapsed={isCollapsed} data-feature="sidebar-new-quest" onClick={onNewQuest} />
       <NavRow icon="search" label="Search" hint="Ctrl K" isCollapsed={isCollapsed} data-feature="sidebar-search" onClick={() => tiles.openLauncher(null)} />
       <CommandCenterButton count={waitingCount} isCollapsed={isCollapsed} data-feature="sidebar-command-center" onClick={openCommandCenter} />
-      <div className="mt-4 grid min-h-0 grid-cols-1 content-start gap-1 overflow-auto">
+      <div className="mt-4 grid min-h-0 grid-cols-1 content-start gap-1 self-stretch overflow-auto">
         <CrewRow persona="ceo" state={ceoState} title="CEO" detail={ceoDetail} isOpen={isCeoOpen} isCollapsed={isCollapsed} data-feature="sidebar-ceo" onSelect={onOpenCeo} />
         {crew.map((member) => {
           const { chatId, questId } = member;
