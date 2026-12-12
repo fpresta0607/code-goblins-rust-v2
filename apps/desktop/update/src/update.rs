@@ -168,7 +168,7 @@ pub enum Update {
         upgrade: Upgrade,
     },
     Switched {
-        running: Version,
+        upgrade: Upgrade,
     },
     Returned {
         upgrade: Upgrade,
@@ -214,7 +214,9 @@ pub fn transition(update: &Update, event: Event) -> Update {
     match (update, event) {
         (
             Update::Idle { running }
-            | Update::Switched { running }
+            | Update::Switched {
+                upgrade: Upgrade { to: running, .. },
+            }
             | Update::Returned {
                 upgrade: Upgrade { from: running, .. },
                 ..
@@ -320,7 +322,9 @@ pub fn transition(update: &Update, event: Event) -> Update {
         (Update::Switching { upgrade }, Event::EngineAnswered { version })
             if version == upgrade.to =>
         {
-            Update::Switched { running: version }
+            Update::Switched {
+                upgrade: upgrade.clone(),
+            }
         }
         (Update::Switching { upgrade }, Event::EngineFailed { reason }) => Update::Returned {
             upgrade: upgrade.clone(),
@@ -363,8 +367,8 @@ impl fmt::Display for Unreadable {
 impl Update {
     pub fn selected(&self) -> &Version {
         match self {
-            Update::Idle { running } | Update::Switched { running } => running,
-            Update::Switching { upgrade } => &upgrade.to,
+            Update::Idle { running } => running,
+            Update::Switching { upgrade } | Update::Switched { upgrade } => &upgrade.to,
             Update::Pending { upgrade, .. }
             | Update::WaitingForQuiet { upgrade }
             | Update::Returned { upgrade, .. }
@@ -601,7 +605,7 @@ mod tests {
                 || *selected(&after.update) == upgrade.from;
             let is_switched = after.update
                 == Update::Switched {
-                    running: upgrade.to.clone(),
+                    upgrade: upgrade.clone(),
                 };
             assert!(
                 is_kept || is_switched,
@@ -840,7 +844,7 @@ mod tests {
             (
                 "an ask after a finished update starts the next one",
                 Update::Switched {
-                    running: version(SECOND),
+                    upgrade: self::upgrade(FIRST, SECOND),
                 },
                 asked(),
                 pending(Preparing::Download),
@@ -1004,7 +1008,7 @@ mod tests {
                     version: version(THIRD),
                 },
                 Update::Switched {
-                    running: version(THIRD),
+                    upgrade: upgrade.clone(),
                 },
             ),
             (
@@ -1089,7 +1093,7 @@ mod tests {
                     upgrade: upgrade.clone()
                 },
                 Update::Switched {
-                    running: version(THIRD)
+                    upgrade: upgrade.clone()
                 },
             ]
         );
@@ -1183,7 +1187,7 @@ mod tests {
                 running: version(SECOND),
             },
             Update::Switched {
-                running: version(SECOND),
+                upgrade: upgrade(FIRST, SECOND),
             },
             Update::RolledBack {
                 upgrade: upgrade(SECOND, THIRD),
