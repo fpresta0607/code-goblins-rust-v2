@@ -109,6 +109,15 @@ jobs:
         run: |
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Guard against the raw X11 key listener surviving shell shutdown
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop/src-tauri
+        run: |
+          tao_features="$(cargo tree --locked --features tauri/custom-protocol --edges normal --invert tao --depth 0 --format '{f}')"
+          if [[ ",$tao_features," == *,x11,* ]]; then
+            echo 'Tao can read the Alt+F4 release after XFreeThreads. Keep keyboard input on GTK.' >&2
+            exit 1
+          fi
       - name: Bundle development desktop
         working-directory: apps/desktop
         run: cargo tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
