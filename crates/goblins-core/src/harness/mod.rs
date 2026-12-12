@@ -4,6 +4,7 @@
 //! bridge: private stdin, bounded JSONL decoding, and an immutable receipt.
 //! A missing receipt is uncertainty, never permission to repeat an agent turn.
 
+mod agent_context;
 mod goblin_names;
 mod launcher;
 pub use goblin_names::{choose_goblin_name, goblin_names};

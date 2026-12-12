@@ -104,6 +104,16 @@ mod bubblewrap {
                 }
                 args.extend(["--setenv".into(), (*name).into(), (*value).into()]);
             }
+            let mut files = Vec::new();
+            for (target, text) in &self.context_files {
+                let file = memory_file(text.as_bytes())?;
+                args.extend([
+                    "--ro-bind-data".into(),
+                    file.as_raw_fd().to_string(),
+                    target.to_string_lossy().into_owned(),
+                ]);
+                files.push(file);
+            }
             let filter = self
                 .is_terminal
                 .then(|| memory_file(&terminal_filter()?))
@@ -123,7 +133,7 @@ mod bubblewrap {
                 .arg(listed.as_raw_fd().to_string())
                 .args(&self.args[self.options_end..]);
             let is_terminal = self.is_terminal;
-            let handed: Vec<OwnedFd> = std::iter::once(listed).chain(filter).collect();
+            let handed: Vec<OwnedFd> = std::iter::once(listed).chain(filter).chain(files).collect();
             // SAFETY: between fork and exec the hook only calls the async-signal-safe fcntl() and signal() on descriptors it owns.
             unsafe {
                 command.pre_exec(move || {

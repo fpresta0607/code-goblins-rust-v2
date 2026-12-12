@@ -1677,6 +1677,19 @@ send(id=session['id'], result={'sessionId': str(Path.cwd()) + sys.argv[1]})
 request = receive('session/prompt')
 text = '\n'.join(block['text'] for block in request['params']['prompt'] if block['type'] == 'text')
 assert text.count('one bounded step of a Goblins task') == 1
+skills = Path('/run/goblins/skills')
+expected = 'project-check' if 'Planning only:' in text else 'implementation-hygiene' if 'Implement the requested work' in text else 'independent-review'
+assert [entry.name for entry in skills.iterdir()] == [expected]
+file = skills / expected / 'SKILL.md'
+assert str(file) in text and file.read_text() not in text
+try:
+    file.write_text('changed')
+except PermissionError:
+    pass
+except OSError as error:
+    assert error.errno == errno.EROFS
+else:
+    raise AssertionError('skill must be read-only')
 assert Path('README.md').read_text() == 'original\n'
 if 'Implement the requested work in this worktree.' in text:
     Path('output.txt').write_text('fixture implementation\n')
@@ -1710,6 +1723,7 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
     }
     request.worker.model = None;
     request.reviewer.model = None;
+    request.skills = goblins_core::delivery_policy::freeze_skills(None, "source", &[]).unwrap();
     request.gate.argv = vec![
         "/usr/bin/python3".into(),
         "-c".into(),

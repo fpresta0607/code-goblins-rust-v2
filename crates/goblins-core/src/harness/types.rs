@@ -479,6 +479,8 @@ pub const CEO_ROLE: &str = "You are the Goblins CEO, the portfolio coordinator a
 pub(super) struct AcpInstructions {
     pub role: String,
     pub owner_rules: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<crate::delivery_policy::FrozenSkill>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

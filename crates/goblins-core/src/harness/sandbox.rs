@@ -356,6 +356,8 @@ fn said(printed: &[u8]) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SandboxedCommand {
+    #[serde(skip)]
+    pub(super) context_files: BTreeMap<PathBuf, String>,
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub is_contained: bool,
@@ -373,6 +375,7 @@ impl SandboxedCommand {
         Self {
             executable: executable.to_owned(),
             args,
+            context_files: BTreeMap::new(),
             is_contained: false,
             is_terminal: false,
             options_end: 0,
@@ -395,6 +398,7 @@ impl SandboxedCommand {
         Self {
             executable,
             args: options,
+            context_files: BTreeMap::new(),
             is_contained: true,
             is_terminal,
             options_end,
@@ -1003,12 +1007,11 @@ pub(super) fn prepare(
     let program = std::iter::once(d.executable.to_string_lossy().into_owned())
         .chain(provider_args)
         .collect();
-    Ok(SandboxedCommand::contained(
-        executable,
-        args,
-        program,
-        d.interactive,
-    ))
+    let mut launch = SandboxedCommand::contained(executable, args, program, d.interactive);
+    if let Some(instructions) = &d.instructions {
+        super::agent_context::mount(&mut launch, agent_home.as_deref(), instructions)?;
+    }
+    Ok(launch)
 }
 
 fn project_arguments(args: &mut Vec<String>, cwd: &Path, policy: &SandboxPolicy) -> Result<()> {

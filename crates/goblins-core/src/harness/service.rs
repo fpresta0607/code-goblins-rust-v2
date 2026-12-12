@@ -70,41 +70,9 @@ pub(crate) fn chat_executable(
     Ok(executable.flatten().map(PathBuf::from))
 }
 
-fn owner_rules(state: &Path) -> Result<Option<String>> {
-    use std::io::{ErrorKind, Read};
-    const MAX_RULE_BYTES: u64 = 16 * 1024;
-    let Some((directory, name)) = crate::housekeeping::parent_of(state, "shared/AGENTS.md")? else {
-        return Ok(None);
-    };
-    let mut options = cap_std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = match directory.open_with(Path::new(name), &options) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > MAX_RULE_BYTES {
-        return Err(HarnessError::Invalid(
-            "shared rules must be a regular file of at most 16 KiB".into(),
-        ));
-    }
-    let mut rules = String::new();
-    file.take(MAX_RULE_BYTES + 1).read_to_string(&mut rules)?;
-    if rules.len() as u64 > MAX_RULE_BYTES || rules.contains('\0') {
-        return Err(HarnessError::Invalid("invalid shared rules".into()));
-    }
-    Ok((!rules.trim().is_empty()).then_some(rules))
-}
-
 enum ChatRole {
     Goblin,
-    Stage(&'static str),
+    Stage(&'static str, Vec<crate::delivery_policy::FrozenSkill>),
     Ceo { project_to_bind: Option<String> },
 }
 
@@ -436,9 +404,16 @@ impl ChatService {
     pub(crate) async fn create_stage(
         &self,
         request: ChatCreateRequest,
-        stage: &'static str,
+        stage: crate::tasks::TaskStepKind,
+        skills: &[crate::delivery_policy::FrozenSkill],
     ) -> Result<ChatRecord> {
-        self.create_inner(request, ChatRole::Stage(stage)).await
+        let selected = skills
+            .iter()
+            .filter(|skill| skill.stages.contains(&stage))
+            .cloned()
+            .collect();
+        self.create_inner(request, ChatRole::Stage(stage.name(), selected))
+            .await
     }
 
     pub async fn create_ceo_successor(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
@@ -503,14 +478,31 @@ impl ChatService {
         private_dir(&directory)?;
         private_dir(&directory.join("pi-state"))?;
         let instructions = if request.kind == HarnessKind::Acp {
-            let role = match &role {
+            let role_text = match &role {
                 ChatRole::Ceo { .. } => CEO_ROLE.to_owned(),
                 ChatRole::Goblin => "You are a Goblins worker. Work within this conversation's project and permissions.".to_owned(),
-                ChatRole::Stage(stage) => format!("You are the Goblins worker for the {stage} stage. {}", crate::tasks::TASK_ROLE),
+                ChatRole::Stage(stage, _) => format!("You are the Goblins worker for the {stage} stage. {}", crate::tasks::TASK_ROLE),
             };
             Some(AcpInstructions {
-                role,
-                owner_rules: owner_rules(&self.sessions.state_dir)?,
+                role: role_text,
+                owner_rules: super::agent_context::shared_text(
+                    &self.sessions.state_dir,
+                    "shared/AGENTS.md",
+                )?,
+                skills: match &role {
+                    ChatRole::Stage(_, skills) => {
+                        crate::delivery_policy::validate_skills(skills)?;
+                        if !skills.is_empty()
+                            && request.options.sandbox.mode == SandboxMode::FullAccess
+                        {
+                            return Err(HarnessError::Invalid(
+                                "stage skills require a contained ACP turn".into(),
+                            ));
+                        }
+                        skills.clone()
+                    }
+                    _ => Vec::new(),
+                },
             })
         } else {
             None

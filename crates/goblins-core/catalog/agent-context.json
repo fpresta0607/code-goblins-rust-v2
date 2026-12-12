@@ -1,0 +1,20 @@
+{
+  "claude-acp": {
+    "rules": ".claude/CLAUDE.md",
+    "skills": ".claude/skills",
+    "empty_directories": [".claude/hooks", ".claude/plugins"],
+    "empty_files": [".claude/settings.json", ".claude/settings.local.json", ".claude.json"]
+  },
+  "codex-acp": {
+    "rules": ".codex/AGENTS.md",
+    "skills": ".agents/skills",
+    "empty_directories": [".codex/skills", ".codex/hooks", ".codex/plugins"],
+    "empty_files": [".codex/config.toml", ".codex/hooks.json", ".codex/AGENTS.override.md"]
+  },
+  "pi-acp": {
+    "rules": ".pi/agent/AGENTS.md",
+    "skills": ".pi/agent/skills",
+    "empty_directories": [".pi/agent/extensions", ".agents/skills"],
+    "empty_files": [".pi/agent/settings.json", ".pi/agent/mcp.json", ".pi/agent/SYSTEM.md", ".pi/agent/APPEND_SYSTEM.md"]
+  }
+}
