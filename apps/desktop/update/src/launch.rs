@@ -63,6 +63,13 @@ pub fn prepare(
     update
 }
 
+pub fn engine_to_stop<'a>(update: &'a Update, shell: &Version) -> Option<&'a Version> {
+    match update {
+        Update::WaitingForQuiet { upgrade } if upgrade.to() == shell => Some(upgrade.from()),
+        _ => None,
+    }
+}
+
 pub fn runtime(
     update: &Update,
     shell: &Version,
@@ -296,12 +303,7 @@ mod tests {
 
         let (update, started) = first_launch(&mut machine, &installed);
 
-        assert_eq!(
-            update,
-            Update::Switched {
-                running: version(NEW)
-            }
-        );
+        assert_eq!(update, Update::Switched { upgrade: upgrade() });
         assert_eq!(started, Ok(installed.bundled.clone()));
         assert_eq!(machine.backed_up, std::slice::from_ref(&installed.previous));
         assert!(machine.restored.is_empty());
@@ -387,6 +389,28 @@ mod tests {
         let prepared = prepare(&restarted, &version(NEW), true, || Ok(version(NEW)));
 
         assert_eq!(prepared, Update::WaitingForQuiet { upgrade: upgrade() });
+    }
+
+    #[test]
+    fn only_the_new_shell_waiting_for_quiet_asks_the_previous_engine_to_stop() {
+        let waiting = Update::WaitingForQuiet { upgrade: upgrade() };
+        let others = [
+            Update::Pending {
+                upgrade: upgrade(),
+                preparing: Preparing::Engine,
+            },
+            Update::Switching { upgrade: upgrade() },
+            Update::Switched { upgrade: upgrade() },
+            Update::Idle {
+                running: version(NEW),
+            },
+        ];
+
+        assert_eq!(engine_to_stop(&waiting, &version(NEW)), Some(&version(OLD)));
+        assert_eq!(engine_to_stop(&waiting, &version(OLD)), None);
+        for update in others {
+            assert_eq!(engine_to_stop(&update, &version(NEW)), None, "{update:?}");
+        }
     }
 
     #[test]

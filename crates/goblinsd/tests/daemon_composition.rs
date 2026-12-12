@@ -372,6 +372,7 @@ async fn compiled_daemon_native_and_interactive_mcp_sessions_survive_restart_wit
         (Method::GET, "/v2/ui-state"),
         (Method::GET, "/v2/engine/work"),
         (Method::PUT, "/v2/ui-state"),
+        (Method::POST, "/v2/engine/stop-if-quiet"),
         (Method::POST, "/v2/engine/stop-when-quiet"),
     ] {
         let wrong_authority = daemon
@@ -599,7 +600,7 @@ async fn the_compiled_daemon_stops_when_quiet_and_its_next_start_keeps_home_stat
     let stopped = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
         .arg("--state-dir")
         .arg(daemon.root.path().join("state"))
-        .args(["stop", "--when-quiet"])
+        .args(["stop", "--if-quiet"])
         .output()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -659,7 +660,7 @@ async fn desktop_shutdown_finishes_an_in_flight_write_and_bounds_a_stalled_one()
     }
 
     let stopped = daemon
-        .request(Method::POST, "/v2/engine/stop-when-quiet", None)
+        .request(Method::POST, "/v2/engine/stop-if-quiet", None)
         .await;
     writing.write_all(body.as_bytes()).await.unwrap();
     let mut reply = String::new();

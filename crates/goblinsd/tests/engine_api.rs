@@ -300,9 +300,7 @@ async fn an_engine_with_queued_work_keeps_running_and_says_what_it_waits_for() {
         .await;
     assert!(queued.is_success(), "{session}");
 
-    let (status, answer) = engine
-        .call("POST", "/v2/engine/stop-when-quiet", None)
-        .await;
+    let (status, answer) = engine.call("POST", "/v2/engine/stop-if-quiet", None).await;
     let (after, _) = engine
         .call(
             "PUT",
@@ -329,14 +327,14 @@ async fn only_the_owner_stops_the_engine() {
     let engine = Engine::start(root.path()).await;
 
     let (status, _) = engine
-        .send("POST", "/v2/engine/stop-when-quiet", None, None)
+        .send("POST", "/v2/engine/stop-if-quiet", None, None)
         .await;
 
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!engine.is_asked_to_stop().await);
 }
 
-const STOP: &str = "/v2/engine/stop-when-quiet";
+const STOP: &str = "/v2/engine/stop-if-quiet";
 
 fn keep_draft() -> Option<Value> {
     Some(json!({"key": "goblins-drafts", "value": "[]"}))

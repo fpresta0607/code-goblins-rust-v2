@@ -16,7 +16,7 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/ui-state", get(ui_state).put(keep_ui_state))
         .route("/v2/engine/work", get(engine_work))
-        .route("/v2/engine/stop-when-quiet", post(stop_when_quiet))
+        .route("/v2/engine/stop-if-quiet", post(stop_if_quiet))
 }
 
 #[derive(Clone, Default)]
@@ -84,7 +84,7 @@ async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<Change>
     }
 }
 
-async fn stop_when_quiet(State(control): State<Control>) -> Response {
+async fn stop_if_quiet(State(control): State<Control>) -> Response {
     let stop = &control.app.engine_stop;
     if stop.token.is_cancelled() {
         return Json(json!({ "stopping": stop.id })).into_response();

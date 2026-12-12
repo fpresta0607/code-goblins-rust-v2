@@ -92,6 +92,8 @@ pub struct Application {
     pub decision_model: Arc<DecisionService>,
     pub update_checks: goblins_core::auto_update::CheckSchedule,
     pub automatic_refusals: goblins_core::updates::AutomaticRefusals,
+    pub last_app_update: goblins_core::updates::LastAppUpdate,
+    pub stop_when_quiet: goblins_core::engine_stop::StopWhenQuiet,
     pub github: GitHubReads,
 }
 
@@ -547,6 +549,8 @@ impl Application {
             tickets: Mutex::new(BTreeMap::new()),
             update_checks: goblins_core::auto_update::CheckSchedule::default(),
             automatic_refusals: goblins_core::updates::AutomaticRefusals::default(),
+            last_app_update: goblins_core::updates::LastAppUpdate::default(),
+            stop_when_quiet: goblins_core::engine_stop::StopWhenQuiet::default(),
             screen_tickets: crate::frame_socket::Tickets::default(),
             screen_viewers: crate::frame_socket::Viewers::new(
                 crate::frame_socket::VIEWERS_PER_TARGET,

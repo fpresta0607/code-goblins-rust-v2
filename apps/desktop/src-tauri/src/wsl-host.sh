@@ -215,7 +215,7 @@ quiet_stop() {
     echo "quiet=not-owned"
     return
   fi
-  answer=$(timeout 40 "$binary" --state-dir "$state" stop --when-quiet 2>/dev/null </dev/null)
+  answer=$(timeout 40 "$binary" --state-dir "$state" stop --if-quiet 2>/dev/null </dev/null)
   code=$?
   if [ "$code" -eq 0 ]; then
     echo "quiet=stopped"

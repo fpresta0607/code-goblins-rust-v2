@@ -1500,7 +1500,7 @@ async fn phone_and_legacy_mobile_requests_in_flight_finish_during_shutdown() {
         requests.push((stream, body, gateway));
     }
 
-    let (stopped, answer) = f.owner("POST", "/v2/engine/stop-when-quiet", None).await;
+    let (stopped, answer) = f.owner("POST", "/v2/engine/stop-if-quiet", None).await;
     f.application.phone.stop().await;
 
     assert_eq!(stopped, StatusCode::OK, "{answer}");
@@ -1561,7 +1561,7 @@ async fn a_phone_request_that_never_sends_its_body_does_not_delay_a_quiet_stop()
 
     let stopped = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        f.owner("POST", "/v2/engine/stop-when-quiet", None),
+        f.owner("POST", "/v2/engine/stop-if-quiet", None),
     )
     .await;
 

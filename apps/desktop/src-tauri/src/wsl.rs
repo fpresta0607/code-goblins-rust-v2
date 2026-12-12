@@ -1871,7 +1871,7 @@ mod tests {
                 r#"{}
 locate() {{ engine=found; owner={owner}; pid=99999999; binary=client; }}
 timeout() {{
-    [ "$5 $6" = "stop --when-quiet" ] || exit 1
+    [ "$5 $6" = "stop --if-quiet" ] || exit 1
     echo '{{"turns":0,"queued_messages":1,"active_jobs":0,"queued_jobs":0}}'
     return 75
 }}

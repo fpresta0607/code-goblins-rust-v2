@@ -109,6 +109,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::storage_api::routes())
         .merge(crate::engine_api::routes())
         .merge(crate::updates_api::routes())
+        .merge(crate::engine_stop_api::routes())
 }
 
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
@@ -532,6 +533,7 @@ pub async fn tick(control: &Control) {
         eprintln!("agents: {error:#}");
     }
     crate::updates_api::tick(control);
+    crate::engine_stop_api::tick(control);
 }
 
 pub async fn serve(
@@ -626,6 +628,7 @@ pub async fn serve(
             tick(&scheduled).await;
         }
     });
+    let quiet = &control.app.stop_when_quiet;
     let shutdown = async {
         #[cfg(unix)]
         {
@@ -636,12 +639,14 @@ pub async fn serve(
                 _ = tokio::signal::ctrl_c() => {},
                 _ = term.recv() => {},
                 () = stop.requested() => {},
+                () = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
             }
         }
         #[cfg(not(unix))]
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {},
             () = stop.requested() => {},
+            () = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
         }
     };
     let served = tokio::select! {

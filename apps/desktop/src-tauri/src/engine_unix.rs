@@ -7,9 +7,11 @@ use goblins_desktop_update::{
     Update, Version,
     launch::{self as first_launch, Stopped},
     recorded::Recorded,
+    report::{self, Report},
 };
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, OpenOptions},
     io::{self, Read},
     os::unix::{
@@ -18,7 +20,11 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -33,6 +39,7 @@ pub struct Engine {
     state: PathBuf,
     resources: PathBuf,
     update: Arc<Recorded>,
+    watching: Arc<AtomicBool>,
 }
 
 fn home_dir() -> connection::Result<PathBuf> {
@@ -90,6 +97,7 @@ impl Engine {
             state,
             resources,
             update,
+            watching: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -106,9 +114,12 @@ impl Engine {
         let connected = record::connect(state);
         let prepared = self.prepare(&bundled, connected.is_ok());
         if let Ok(engine) = connected {
-            if matches!(prepared, Some(Update::Switching { .. })) {
-                self.answered();
+            match &prepared {
+                Some(Update::Switching { .. }) => self.answered(),
+                Some(update) => self.stop_previous_when_quiet(update, &bundled),
+                None => {}
             }
+            self.report(&engine);
             return record::home(&engine).map_err(|_| Problem::launch_refused());
         }
         record::private_state(state, true).map_err(|_| Problem::start_failed())?;
@@ -122,7 +133,7 @@ impl Engine {
             progress,
         };
         let Some(update) = prepared else {
-            return start_from(&machine, &bundled);
+            return start_from(&machine, &bundled).inspect(|_| self.report_started());
         };
         let (after, started) = first_launch::start(
             &mut machine,
@@ -132,6 +143,9 @@ impl Engine {
             self.update.builds(),
         );
         self.record(after);
+        if started.is_ok() {
+            self.report_started();
+        }
         started.map_err(|stopped| match stopped {
             Stopped::Launch(problem) => problem,
             Stopped::Unavailable(why) => Problem::new(
@@ -167,6 +181,63 @@ impl Engine {
                 self.record(update);
             }
             Err(problem) => eprintln!("app update: {problem}"),
+        }
+    }
+
+    fn stop_previous_when_quiet(&self, update: &Update, bundled: &Path) {
+        let Some(previous) = first_launch::engine_to_stop(update, self.update.shell()) else {
+            return;
+        };
+        let words = ["stop".as_ref(), "--when-quiet".as_ref()];
+        match engine_command(bundled, &self.state, &words) {
+            Ok(answer) => eprintln!(
+                "app update: the engine of {previous} was asked to stop once quiet: {}",
+                answer.trim()
+            ),
+            Err(why) => eprintln!(
+                "app update: the engine of {previous} could not be asked to stop once quiet: {why}"
+            ),
+        }
+    }
+
+    pub fn when_previous_stops(&self, then: impl FnOnce() + Send + 'static) {
+        let is_waiting = self.update.update().is_ok_and(|update| {
+            first_launch::engine_to_stop(&update, self.update.shell()).is_some()
+        });
+        if !is_waiting || self.watching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let record = self.state.join("connection.json");
+        let watching = self.watching.clone();
+        thread::spawn(move || {
+            while fs::symlink_metadata(&record).is_ok() {
+                thread::sleep(Duration::from_secs(2));
+            }
+            watching.store(false, Ordering::Release);
+            then();
+        });
+    }
+
+    fn report(&self, engine: &record::Connection) {
+        let Ok(update) = self.update.update() else {
+            return;
+        };
+        let Some(outcome) = Report::of(&update, self.update.shell()) else {
+            return;
+        };
+        if let Err(problem) = record::post(engine, report::PATH, &outcome.body()) {
+            eprintln!("app update: the engine was not told how the last update went: {problem}");
+        }
+    }
+
+    fn report_started(&self) {
+        match record::connect(&self.state) {
+            Ok(engine) => self.report(&engine),
+            Err(problem) => {
+                eprintln!(
+                    "app update: the started engine could not be reached to report the update: {problem}"
+                )
+            }
         }
     }
 
@@ -218,7 +289,7 @@ impl Engine {
             .arg(&self.state)
             .arg(command)
             .args(if command == "stop" {
-                &["--when-quiet"][..]
+                &["--if-quiet"][..]
             } else {
                 &[]
             })
@@ -284,11 +355,13 @@ impl first_launch::Host for Machine<'_> {
     }
 
     fn back_up_state(&mut self, previous: &Path, copy: &Path) -> Result<(), String> {
-        state_command(previous, self.state, ["backup", "--to"], copy)
+        let words = ["backup".as_ref(), "--to".as_ref(), copy.as_os_str()];
+        engine_command(previous, self.state, &words).map(drop)
     }
 
     fn restore_state(&mut self, previous: &Path, copy: &Path) -> Result<(), String> {
-        state_command(previous, self.state, ["restore", "--from"], copy)
+        let words = ["restore".as_ref(), "--from".as_ref(), copy.as_os_str()];
+        engine_command(previous, self.state, &words).map(drop)
     }
 }
 
@@ -351,23 +424,17 @@ fn probe(runtime: &Path) -> Result<Version, String> {
     Version::try_from(version.to_string())
 }
 
-fn state_command(
-    previous: &Path,
-    state: &Path,
-    words: [&str; 2],
-    copy: &Path,
-) -> Result<(), String> {
-    let binary = executable(&previous.join("goblinsd")).map_err(|error| error.to_string())?;
+fn engine_command(runtime: &Path, state: &Path, words: &[&OsStr]) -> Result<String, String> {
+    let binary = executable(&runtime.join("goblinsd")).map_err(|error| error.to_string())?;
     let output = Command::new(binary)
         .arg("--state-dir")
         .arg(state)
         .args(words)
-        .arg(copy)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
     }
@@ -470,6 +537,7 @@ mod tests {
                 state,
                 resources,
                 update,
+                watching: Default::default(),
             }
         };
         let cases = [

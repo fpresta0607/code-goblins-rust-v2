@@ -902,7 +902,7 @@ async fn a_quiet_stop_waits_for_the_periodic_check_the_tick_started() {
     let agents = &fixture.control.app.agents;
 
     tick(&fixture.control).await;
-    let (stopped, answer) = fixture.post("/v2/engine/stop-when-quiet", json!({})).await;
+    let (stopped, answer) = fixture.post("/v2/engine/stop-if-quiet", json!({})).await;
     tokio::time::timeout(
         Duration::from_secs(10),
         fixture.control.app.engine_stop.drain(),
@@ -940,7 +940,7 @@ async fn an_abandoned_manual_update_stays_tracked_through_shutdown() {
     .unwrap();
     drop(request);
 
-    let (status, _) = fixture.post("/v2/engine/stop-when-quiet", json!({})).await;
+    let (status, _) = fixture.post("/v2/engine/stop-if-quiet", json!({})).await;
     let mut draining = Box::pin(fixture.control.app.engine_stop.drain());
     let is_waiting = futures_util::poll!(&mut draining).is_pending();
     finish.send(()).unwrap();
@@ -958,4 +958,236 @@ async fn an_abandoned_manual_update_stays_tracked_through_shutdown() {
         .await
         .unwrap();
     assert_eq!(current.version.as_deref(), Some("1.1.0"));
+}
+
+const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn app_row(report: &Value) -> Option<&Value> {
+    report["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "app")
+}
+
+fn app_part(report: &Value) -> Option<&Value> {
+    report["unchecked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["kind"] == "app")
+}
+
+#[tokio::test]
+async fn the_shells_report_of_a_return_shows_on_the_app_row_with_its_reason() {
+    let fixture = Fixture::new(json!([])).await;
+    let returned = json!({
+        "version": "9.0.0", "previous_version": ENGINE_VERSION, "outcome": "returned",
+        "reason": "the new engine did not start: it exited before it answered"
+    });
+
+    let (status, recorded) = fixture.post("/v2/updates/app/report", returned).await;
+    let (_, report) = fixture.get("/v2/updates").await;
+
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert_eq!(recorded["recorded"]["outcome"], "returned");
+    let row = app_row(&report).unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(row["state"], "failed");
+    assert_eq!(row["installed_version"], ENGINE_VERSION);
+    assert_eq!(row["available_version"], "9.0.0");
+    let reason = row["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("returned to") && reason.contains("exited before it answered"),
+        "{reason}"
+    );
+    assert!(app_part(&report).is_none(), "{report}");
+}
+
+#[tokio::test]
+async fn a_switch_and_then_a_refusal_each_replace_the_last_app_outcome() {
+    let fixture = Fixture::new(json!([])).await;
+    let switched =
+        json!({"version": ENGINE_VERSION, "previous_version": "1.9.0", "outcome": "switched"});
+    let refused = json!({
+        "version": "9.0.0", "previous_version": ENGINE_VERSION, "outcome": "refused",
+        "reason": "the package's signature was refused"
+    });
+
+    let (switched_status, _) = fixture.post("/v2/updates/app/report", switched).await;
+    let (_, after_switch) = fixture.get("/v2/updates").await;
+    let (refused_status, _) = fixture.post("/v2/updates/app/report", refused).await;
+    let (_, after_refusal) = fixture.get("/v2/updates").await;
+
+    assert_eq!(switched_status, StatusCode::OK);
+    assert!(app_row(&after_switch).is_none(), "{after_switch}");
+    let part = app_part(&after_switch).unwrap();
+    assert!(
+        part["reason"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("from 1.9.0 to {ENGINE_VERSION}")),
+        "{part}"
+    );
+    assert_eq!(refused_status, StatusCode::OK);
+    let row = app_row(&after_refusal).unwrap();
+    assert_eq!(row["state"], "failed");
+    assert!(
+        row["reason"]
+            .as_str()
+            .unwrap()
+            .contains("signature was refused")
+    );
+}
+
+#[tokio::test]
+async fn an_app_report_is_checked_strictly_and_needs_the_owner_token() {
+    let fixture = Fixture::new(json!([])).await;
+    let switched =
+        json!({"version": ENGINE_VERSION, "previous_version": "1.9.0", "outcome": "switched"});
+    let mut extra = switched.clone();
+    extra["installed_by"] = json!("someone");
+    let cases = [
+        (extra, StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            json!({"version": ENGINE_VERSION, "previous_version": "1.9.0"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"version": ENGINE_VERSION, "previous_version": "1.9.0", "outcome": "switched", "reason": "why"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"version": "9.0.0", "previous_version": ENGINE_VERSION, "outcome": "refused", "reason": "a\nb"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"version": "1.9.0", "previous_version": ENGINE_VERSION, "outcome": "refused", "reason": "older"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"version": "9.0.0", "previous_version": "8.0.0", "outcome": "switched"}),
+            StatusCode::CONFLICT,
+        ),
+    ];
+
+    for (body, expected) in cases {
+        let (status, answer) = fixture.post("/v2/updates/app/report", body.clone()).await;
+
+        assert_eq!(status, expected, "{body}: {answer}");
+    }
+    let (unowned, _) = fixture
+        .call("POST", "/v2/updates/app/report", None, Some(switched))
+        .await;
+    let (_, report) = fixture.get("/v2/updates").await;
+
+    assert_eq!(unowned, StatusCode::FORBIDDEN);
+    assert!(app_row(&report).is_none(), "{report}");
+    assert!(
+        !app_part(&report).unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("last app update"),
+        "{report}"
+    );
+}
+
+const STOP: &str = "/v2/engine/stop-when-quiet";
+
+impl Fixture {
+    fn state_database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.path().join("state/state.sqlite3")).unwrap()
+    }
+
+    fn start_operation(&self) {
+        self.state_database()
+            .execute(
+                "INSERT INTO agent_operations(operation_id,agent_id,kind,request,state,outcome,created_at_ms,updated_at_ms)
+                 VALUES('busy-1','fixture-agent','update','{}','running','null',1,1)",
+                [],
+            )
+            .unwrap();
+    }
+
+    fn finish_operation(&self) {
+        self.state_database()
+            .execute(
+                "UPDATE agent_operations SET state='succeeded' WHERE operation_id='busy-1'",
+                [],
+            )
+            .unwrap();
+    }
+
+    async fn ticked_until_stopping(&self) -> bool {
+        let stop = &self.control.app.stop_when_quiet;
+        for _ in 0..200 {
+            tick(&self.control).await;
+            if stop.is_stopping() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_engine_asked_to_stop_when_quiet_stops_at_once() {
+    let fixture = Fixture::new(json!([])).await;
+    let stop = fixture.control.app.stop_when_quiet.clone();
+
+    let before = stop.is_stopping();
+    let (status, answer) = fixture.post(STOP, json!({})).await;
+    let stopped = tokio::time::timeout(Duration::from_secs(5), stop.stopped()).await;
+
+    assert!(!before);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({"state": "stopping"}));
+    assert!(stopped.is_ok());
+}
+
+#[tokio::test]
+async fn a_busy_engine_waits_refusing_nothing_and_stops_once_the_work_ends() {
+    let fixture = Fixture::new(json!([])).await;
+    let stop = fixture.control.app.stop_when_quiet.clone();
+    fixture.start_operation();
+
+    let (status, first) = fixture.post(STOP, json!({})).await;
+    let (again, second) = fixture.post(STOP, json!({})).await;
+    let (still_open, report) = fixture.get("/v2/updates").await;
+    let early = fixture.ticked_until_stopping().await;
+    fixture.finish_operation();
+    let later = fixture.ticked_until_stopping().await;
+    let (after, last) = fixture.post(STOP, json!({})).await;
+
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["state"], "waiting");
+    assert_eq!(
+        first["waiting_for"],
+        json!(["the update of agent fixture-agent is under way"])
+    );
+    assert_eq!((again, &second), (StatusCode::OK, &first));
+    assert_eq!(still_open, StatusCode::OK, "{report}");
+    assert!(!early, "the engine stopped while an update was under way");
+    assert!(later, "the engine did not stop once the update ended");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), stop.stopped())
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        (after, last),
+        (StatusCode::OK, json!({"state": "stopping"}))
+    );
+}
+
+#[tokio::test]
+async fn the_engine_tick_never_stops_an_engine_no_one_asked_to_stop() {
+    let fixture = Fixture::new(json!([])).await;
+
+    let stopped = fixture.ticked_until_stopping().await;
+    let (unowned, _) = fixture.call("POST", STOP, None, None).await;
+
+    assert!(!stopped);
+    assert_eq!(unowned, StatusCode::FORBIDDEN);
+    assert!(!fixture.control.app.stop_when_quiet.is_asked());
 }

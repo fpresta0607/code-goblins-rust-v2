@@ -546,7 +546,7 @@ async fn test_releasing_or_closing_lets_go_of_every_held_key_and_button() {
         match action {
             "shutdown" => {
                 let (status, reply) = f
-                    .owner(reqwest::Method::POST, "/v2/engine/stop-when-quiet", true)
+                    .owner(reqwest::Method::POST, "/v2/engine/stop-if-quiet", true)
                     .await;
                 assert_eq!(status, 200, "{reply}");
                 tokio::time::timeout(WAIT, f.application.engine_stop.drain())

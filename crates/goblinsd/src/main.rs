@@ -96,13 +96,6 @@ enum Command {
         about = "Show the turns, queued messages and jobs the engine is running or has queued"
     )]
     Work,
-    #[command(
-        about = "Stop the engine when no turn or job is running or queued; otherwise print what it waits for, leave it running and exit with 75"
-    )]
-    Stop {
-        #[arg(long, required = true)]
-        when_quiet: bool,
-    },
     /// List agent distributions from the official ACP registry.
     AcpRegistry,
     /// Install agents from the ACP registry and inspect them.
@@ -234,6 +227,20 @@ enum Command {
         backup: Option<PathBuf>,
         #[arg(long, help = "Remove what is listed; without this nothing is removed")]
         confirm: bool,
+    },
+    #[command(about = "Stop the engine now if quiet or ask it to stop once quiet")]
+    Stop {
+        #[arg(
+            long,
+            help = "Stop once quiet; the engine checks every second and answers what it still waits for"
+        )]
+        when_quiet: bool,
+        #[arg(
+            long,
+            conflicts_with = "when_quiet",
+            help = "Stop only if no work is running or queued, otherwise report the work and exit with 75"
+        )]
+        if_quiet: bool,
     },
     #[command(about = "Measure the decision model against a labelled set within a money budget")]
     Decide {
@@ -594,9 +601,13 @@ async fn run() -> Result<()> {
         } => show(
             state_commands::uninstall(state_dir, install_dir, remove_data, backup, confirm).await?,
         )?,
+        Command::Stop { if_quiet: true, .. } => stop_if_quiet(&state_dir).await?,
+        Command::Stop { when_quiet, .. } => {
+            ensure!(when_quiet, "choose --when-quiet or --if-quiet");
+            show(call(&state_dir, "POST", goblinsd::engine_stop_api::PATH, None).await?)?
+        }
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Work => show(call(&state_dir, "GET", "/v2/engine/work", None).await?)?,
-        Command::Stop { .. } => stop_when_quiet(&state_dir).await?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
         Command::Open { print } => {
@@ -854,12 +865,12 @@ async fn connection(state_dir: &Path) -> Result<ProvenEngine> {
         .context(NO_ENGINE)
 }
 
-async fn stop_when_quiet(state_dir: &Path) -> Result<()> {
+async fn stop_if_quiet(state_dir: &Path) -> Result<()> {
     let response = connection(state_dir)
         .await?
         .request(
             "POST".parse()?,
-            "/v2/engine/stop-when-quiet",
+            "/v2/engine/stop-if-quiet",
             Duration::from_secs(30),
         )?
         .send()
