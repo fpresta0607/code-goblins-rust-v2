@@ -143,6 +143,7 @@ pub fn leftover_unit(relative: &str) -> Option<String> {
         ["agents", registry] if registry.starts_with(".registry-") => Some(relative.to_owned()),
         ["shipping", note] if note.ends_with(".md") => Some(relative.to_owned()),
         ["speech-tmp", scratch, ..] => Some(format!("speech-tmp/{scratch}")),
+        ["gates", _, "products" | "product-builds", ..] => None,
         ["worktrees" | "secrets" | "worker-client" | ".trash", ..] | ["agents", _, _, _, ..] => {
             None
         }
@@ -1004,6 +1005,17 @@ mod tests {
             programs.contains(&PathBuf::from("/agents/a/1/agent")),
             "{programs:?}"
         );
+    }
+
+    #[test]
+    fn a_product_file_is_never_a_leftover_under_disk_pressure() {
+        for tree in ["products", "product-builds"] {
+            let path = format!("gates/project/{tree}/session/dist/.write-data");
+
+            let unit = unit_of(&path, &BTreeSet::new());
+
+            assert!(unit.is_none(), "{path}");
+        }
     }
 
     #[test]

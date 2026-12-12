@@ -2,6 +2,7 @@
 //! A zero exit is accepted only while the actual worktree fingerprint is fresh.
 
 mod delivery;
+mod product;
 mod train;
 pub(crate) use delivery::SCHEMA as DELIVERY_SCHEMA;
 pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest, SaveFile};
@@ -15,6 +16,12 @@ pub(crate) const SCHEMA: Schema = Schema {
           CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
           INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);
           CREATE INDEX IF NOT EXISTS gates_unsettled_v1 ON gates_v1(project_id,id) WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling');",
+        "CREATE TABLE product_runs_v1(
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, chat_id TEXT NOT NULL, gate_id TEXT NOT NULL,
+            product_digest TEXT NOT NULL, command TEXT NOT NULL, exit_code INTEGER,
+            output_digest TEXT, stdout_digest TEXT, stderr_digest TEXT, finished_at_ms INTEGER NOT NULL
+        );",
+        "ALTER TABLE product_runs_v1 ADD COLUMN is_memory_capped INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 
@@ -50,11 +57,12 @@ pub struct MergeHeld {
 struct PushRejected(String);
 
 use crate::{
-    harness::ChatService,
+    harness::{ChatService, run_product_command},
     projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
     session::{SessionError, SessionService, SessionStartRequest},
     state::{Schema, StateError, StateStore, now_ms},
+    tasks::MAX_PRODUCT_STREAM,
     workspace::{self, Repo, WorkspaceFingerprint},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -100,6 +108,8 @@ pub struct GateRecord {
     pub error: Option<String>,
     pub input: WorkspaceFingerprint,
     pub environment_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_digest: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredGate {
@@ -108,6 +118,8 @@ struct StoredGate {
     digest: String,
     #[serde(default)]
     cancel_operation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    product_folders: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +161,26 @@ pub struct GateService {
     chats: Arc<ChatService>,
     mutations: Mutex<()>,
     shipping: Mutex<()>,
+    product_runs: product::Runs,
+}
+
+fn has_finished_build(status: &str) -> bool {
+    matches!(
+        status,
+        "passed" | "failed" | "cancelled" | "stale" | "product_unavailable"
+    )
+}
+
+fn remove_build(state: &Path, project: &str, session: &str) -> Result<()> {
+    validate_id(project)?;
+    validate_id(session)?;
+    let build = product::location(state, project)
+        .join("product-builds")
+        .join(session);
+    match std::fs::remove_dir_all(build) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(Into::into),
+    }
 }
 
 impl GateService {
@@ -171,6 +203,28 @@ impl GateService {
             }
             Ok(())
         }).await?;
+        let builds = store.call(|db, _| {
+            let mut statement = db.prepare(
+                "SELECT project_id,json_extract(data,'$.record.session_id'),json_extract(data,'$.record.status')
+                 FROM gates_v1 WHERE json_array_length(data,'$.product_folders')>0",
+            )?;
+            let mut builds = Vec::new();
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                if has_finished_build(&row.get::<_, String>(2)?) {
+                    builds.push((row.get::<_, String>(0)?, row.get::<_, String>(1)?));
+                }
+            }
+            Ok(builds)
+        }).await?;
+        let state = sessions.state_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            for (project, session) in builds {
+                remove_build(&state, &project, &session)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
         delivery::initialize(&store, &projects).await?;
         Ok(Arc::new(Self {
             store,
@@ -179,6 +233,7 @@ impl GateService {
             chats,
             mutations: Mutex::new(()),
             shipping: Mutex::new(()),
+            product_runs: product::Runs::default(),
         }))
     }
     pub async fn list(&self, project_id: &str) -> Result<Vec<GateRecord>> {
@@ -213,12 +268,26 @@ impl GateService {
             .record)
     }
     pub async fn run(&self, project_id: &str, request: RunGate) -> Result<GateRecord> {
+        self.run_with_product(project_id, request, Vec::new()).await
+    }
+
+    pub(crate) async fn run_with_product(
+        &self,
+        project_id: &str,
+        request: RunGate,
+        product_folders: Vec<String>,
+    ) -> Result<GateRecord> {
         validate_id(&request.id)?;
         bounded_text(&request.environment_digest, 512, false)?;
         ensure!(!request.argv.is_empty(), "verification command is required");
         request.resources.validate()?;
         let project = self.projects.get(project_id).await?;
-        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let request_bytes = if product_folders.is_empty() {
+            serde_json::to_vec(&request)?
+        } else {
+            serde_json::to_vec(&(&request, &product_folders))?
+        };
+        let digest = hex::encode(Sha256::digest(request_bytes));
         let _guard = self.mutations.lock().await;
         if let Some(old) = self.stored(project_id, &request.id).await? {
             ensure!(
@@ -231,6 +300,13 @@ impl GateService {
         let repo = self.projects.repo(&project.cwd).await?;
         let input = tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
         let session_id = format!("gate-{}", Uuid::new_v4());
+        let mounts = product::prepare(
+            &self.sessions.state_dir,
+            project_id,
+            &session_id,
+            &project.cwd,
+            &product_folders,
+        )?;
         let now = now_ms();
         let mut command = request.argv.clone();
         if command[0].contains('/') {
@@ -255,10 +331,15 @@ impl GateService {
         let session = SessionStartRequest {
             id: session_id.clone(),
             cwd: project.cwd.clone(),
-            argv: self
-                .chats
-                .gate_launch(project_id, &project.cwd, &command)
-                .await?,
+            argv: product::bounded_build(
+                &product::location(&self.sessions.state_dir, project_id),
+                &session_id,
+                &project.cwd,
+                &product_folders,
+                self.chats
+                    .gate_launch(project_id, &project.cwd, &command, &mounts)
+                    .await?,
+            )?,
             resources,
             priority: request.priority,
         };
@@ -276,12 +357,14 @@ impl GateService {
             error: None,
             input,
             environment_digest: request.environment_digest,
+            product_digest: None,
         };
         let mut stored = StoredGate {
             record,
             request: normalized,
             digest,
             cancel_operation: None,
+            product_folders,
         };
         {
             let _admission = self.sessions.hold_admission().await;
@@ -365,10 +448,34 @@ impl GateService {
                     .await?;
                     match scanned {
                         Ok((current, info)) if current == gate.record.input => {
-                            gate.record.status = "passed".into();
-                            gate.record.verified_fingerprint = Some(current.digest);
-                            gate.record.head = info.head;
-                            gate.record.error = None;
+                            let captured = if gate.product_folders.is_empty() {
+                                Ok(None)
+                            } else {
+                                let root = product::location(
+                                    &self.sessions.state_dir,
+                                    &gate.record.project_id,
+                                );
+                                let session = gate.record.session_id.clone();
+                                let folders = gate.product_folders.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    product::seal(&root, &session, &folders)
+                                })
+                                .await?
+                                .map(Some)
+                            };
+                            match captured {
+                                Ok(digest) => {
+                                    gate.record.status = "passed".into();
+                                    gate.record.verified_fingerprint = Some(current.digest);
+                                    gate.record.head = info.head;
+                                    gate.record.error = None;
+                                    gate.record.product_digest = digest;
+                                }
+                                Err(error) => {
+                                    gate.record.status = "product_unavailable".into();
+                                    gate.record.error = Some(error.to_string());
+                                }
+                            }
                         }
                         Ok(_) => {
                             gate.record.status = "stale".into();
@@ -420,8 +527,15 @@ impl GateService {
                 "gate cancellation already has another operation identity"
             );
         }
-        if ["passed", "failed", "stale", "cancelled", "uncertain"]
-            .contains(&gate.record.status.as_str())
+        if [
+            "passed",
+            "failed",
+            "stale",
+            "cancelled",
+            "uncertain",
+            "product_unavailable",
+        ]
+        .contains(&gate.record.status.as_str())
         {
             return Ok(gate.record);
         }
@@ -496,6 +610,107 @@ impl GateService {
         );
         Ok(gate)
     }
+    pub(crate) async fn run_product(
+        &self,
+        project_id: &str,
+        gate_id: &str,
+        chat_id: &str,
+        path: &str,
+        arguments: &[String],
+    ) -> Result<Value> {
+        let run = self.product_runs.begin(chat_id)?;
+        let gate = self.get(project_id, gate_id).await?;
+        ensure!(gate.status == "passed", "gate has not passed");
+        let digest = gate
+            .product_digest
+            .as_ref()
+            .context("this gate has no built product")?;
+        let snapshot = product::location(&self.sessions.state_dir, project_id)
+            .join("products")
+            .join(&gate.session_id);
+        let checked = snapshot.clone();
+        let expected = digest.clone();
+        let (_run, ()) = run
+            .through(move || product::verify(&checked, &expected))
+            .await?;
+        let launch = product::command(&snapshot, path, arguments)?;
+        let sandbox = self.chats.sandbox().product_launch(&snapshot, launch)?;
+        let ran = run_product_command(sandbox, MAX_PRODUCT_STREAM, Duration::from_secs(30)).await;
+        let is_memory_capped = ran.is_ok() && self.chats.sandbox().caps_product_memory();
+        let result = ran.and_then(|ran| {
+            for stream in [&ran.stdout, &ran.stderr] {
+                let text = String::from_utf8_lossy(stream);
+                if !text.is_empty() {
+                    bounded_text(&text, MAX_PRODUCT_STREAM, false)?;
+                    ensure!(
+                        serde_json::to_vec(&text)?.len() <= MAX_PRODUCT_STREAM + 2,
+                        "product output cannot fit in a text attachment after JSON encoding"
+                    );
+                }
+            }
+            Ok(ran)
+        });
+        let receipt = Uuid::new_v4().to_string();
+        let id = receipt.clone();
+        let project = project_id.to_owned();
+        let chat = chat_id.to_owned();
+        let gate = gate_id.to_owned();
+        let product = digest.clone();
+        let argv = serde_json::to_string(
+            &std::iter::once(path)
+                .chain(arguments.iter().map(String::as_str))
+                .collect::<Vec<_>>(),
+        )?;
+        let (status, output, stdout, stderr) = match &result {
+            Ok(ran) => {
+                let mut hash = Sha256::new();
+                workspace::framed(&mut hash, &ran.stdout);
+                workspace::framed(&mut hash, &ran.stderr);
+                let stream = |bytes: &[u8]| {
+                    hex::encode(Sha256::digest(String::from_utf8_lossy(bytes).as_bytes()))
+                };
+                (
+                    Some(ran.status),
+                    Some(hex::encode(hash.finalize())),
+                    Some(stream(&ran.stdout)),
+                    Some(stream(&ran.stderr)),
+                )
+            }
+            Err(_) => (None, None, None, None),
+        };
+        self.store
+            .call(move |db, clock| {
+                db.execute(
+                    "INSERT INTO product_runs_v1 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                    params![
+                        id,
+                        project,
+                        chat,
+                        gate,
+                        product,
+                        argv,
+                        status,
+                        output,
+                        stdout,
+                        stderr,
+                        clock.now_ms(),
+                        is_memory_capped
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        let result = result?;
+        Ok(serde_json::json!({
+            "receipt_id": receipt,
+            "product_digest": digest,
+            "exit_code": result.status,
+            "output": String::from_utf8_lossy(&result.stdout),
+            "stderr": String::from_utf8_lossy(&result.stderr),
+            "memory_capped": is_memory_capped,
+        }))
+    }
+
     pub async fn ship(&self, project_id: &str, request: ShipRequest) -> Result<ShipRecord> {
         validate_id(&request.operation_id)?;
         bounded_text(&request.title, 256, false)?;
@@ -571,6 +786,7 @@ impl GateService {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
+                crate::tasks::authorize_delivery(&tx, &to_save.project_id, &to_save.gate_id, None)?;
                 crate::away::record_act(
                     &tx,
                     &crate::away::Act::Delivery {
@@ -847,8 +1063,14 @@ impl GateService {
             .await?)
     }
     async fn save(&self, gate: &StoredGate) -> Result<()> {
-        let gate = gate.clone();
-        self.store.call(move|db,_|{db.execute("INSERT INTO gates_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![gate.record.project_id,gate.record.id,serde_json::to_string(&gate)?])?;Ok(())}).await?;
+        let saved = gate.clone();
+        self.store.call(move|db,_|{db.execute("INSERT INTO gates_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![saved.record.project_id,saved.record.id,serde_json::to_string(&saved)?])?;Ok(())}).await?;
+        if !gate.product_folders.is_empty() && has_finished_build(&gate.record.status) {
+            let state = self.sessions.state_dir.clone();
+            let project = gate.record.project_id.clone();
+            let session = gate.record.session_id.clone();
+            tokio::task::spawn_blocking(move || remove_build(&state, &project, &session)).await??;
+        }
         Ok(())
     }
 }

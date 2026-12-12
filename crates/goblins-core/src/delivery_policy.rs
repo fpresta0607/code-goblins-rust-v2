@@ -3,6 +3,7 @@
 //! Policy never probes a provider, grants a tool, or retries an accepted turn.
 pub use crate::classification::{Assessment, TaskClass, assess, classify, task_ask};
 use crate::{
+    checking::{CheckingTier, MAX_ACCEPTANCE_CHECKS},
     integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
     tasks::TaskStepKind,
 };
@@ -14,10 +15,93 @@ use std::{
     fs::OpenOptions,
     io::Read,
     path::Path,
+    sync::OnceLock,
 };
 
 const MAX_POLICY: u64 = 512 * 1024;
 const MAX_SKILL_TEXT: usize = 48 * 1024;
+const TIER_DOCUMENT: &str = include_str!("../policy/tiers.json");
+pub const MAX_REPAIRS: u32 = 3;
+const MAX_CONTRACT_BYTES: usize = 2048;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TierPolicy {
+    pub max_changed_lines: Option<u32>,
+    pub allows_uncountable_changes: bool,
+    pub repairs: u32,
+    pub acceptance_checks: Option<CheckCount>,
+    pub contract: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckCount {
+    pub min: usize,
+    pub max: usize,
+}
+
+fn parse_tiers(document: &str) -> Result<BTreeMap<CheckingTier, TierPolicy>> {
+    let tiers: BTreeMap<CheckingTier, TierPolicy> = serde_json::from_str(document)?;
+    ensure!(
+        CheckingTier::ALL
+            .iter()
+            .all(|tier| tiers.contains_key(tier)),
+        "the tier policy must describe every tier"
+    );
+    for (tier, policy) in &tiers {
+        ensure!(
+            (1..=MAX_REPAIRS).contains(&policy.repairs),
+            "the {} tier needs 1 to {MAX_REPAIRS} repairs",
+            tier.name()
+        );
+        ensure!(
+            policy.acceptance_checks.as_ref().is_none_or(|count| {
+                1 <= count.min && count.min <= count.max && count.max <= MAX_ACCEPTANCE_CHECKS
+            }),
+            "the {} tier asks for 1 to {MAX_ACCEPTANCE_CHECKS} acceptance checks, the fewest first",
+            tier.name()
+        );
+        ensure!(
+            policy.acceptance_checks.is_some() == policy.contract.is_some()
+                && policy.contract.as_ref().is_none_or(|text| {
+                    !text.trim().is_empty() && text.len() <= MAX_CONTRACT_BYTES
+                }),
+            "the {} tier writes a contract of at most {MAX_CONTRACT_BYTES} bytes exactly when it asks for acceptance checks",
+            tier.name()
+        );
+    }
+    ensure!(
+        tiers[&CheckingTier::Critical].allows_uncountable_changes,
+        "critical checking must accept uncountable changes"
+    );
+    for pair in CheckingTier::ALL.windows(2) {
+        let (lower, higher) = (&tiers[&pair[0]], &tiers[&pair[1]]);
+        ensure!(
+            !lower.allows_uncountable_changes || higher.allows_uncountable_changes,
+            "a higher tier must still accept uncountable changes"
+        );
+        ensure!(
+            higher.repairs >= lower.repairs,
+            "a higher tier never gets fewer repairs"
+        );
+        ensure!(
+            match (lower.max_changed_lines, higher.max_changed_lines) {
+                (Some(lower), Some(higher)) => lower < higher,
+                (_, None) => true,
+                (None, Some(_)) => false,
+            },
+            "a higher tier holds a larger change"
+        );
+    }
+    Ok(tiers)
+}
+
+pub fn tier_policy(tier: CheckingTier) -> &'static TierPolicy {
+    static TIERS: OnceLock<BTreeMap<CheckingTier, TierPolicy>> = OnceLock::new();
+    &TIERS.get_or_init(|| parse_tiers(TIER_DOCUMENT).expect("the embedded tier policy parses"))
+        [&tier]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -685,4 +769,85 @@ pub fn validate_skills(skills: &[FrozenSkill]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn document() -> Value {
+        serde_json::from_str(TIER_DOCUMENT).unwrap()
+    }
+
+    #[test]
+    fn the_embedded_tier_policy_gives_each_tier_the_budget_of_the_acceptance_table() {
+        let budgets = CheckingTier::ALL.map(|tier| tier_policy(tier).repairs);
+
+        assert_eq!(budgets, [1, 2, 3, 3]);
+    }
+
+    #[test]
+    fn a_tier_policy_that_breaks_the_tier_order_or_bounds_is_refused() {
+        let cases: [(&str, Value, &str); 8] = [
+            ("/deep", Value::Null, "every tier"),
+            ("/standard/repairs", json!(0), "1 to 3 repairs"),
+            ("/critical/repairs", json!(4), "1 to 3 repairs"),
+            (
+                "/standard/acceptance_checks",
+                json!({"min": 6, "max": 5}),
+                "acceptance checks",
+            ),
+            (
+                "/deep/acceptance_checks",
+                json!({"min": 3, "max": MAX_ACCEPTANCE_CHECKS + 1}),
+                "acceptance checks",
+            ),
+            ("/mechanical/contract", json!("Write it."), "contract"),
+            ("/deep/repairs", json!(1), "fewer repairs"),
+            ("/standard/max_changed_lines", json!(50), "larger change"),
+        ];
+        for (pointer, value, reason) in cases {
+            let mut changed = document();
+            match value {
+                Value::Null => {
+                    changed.as_object_mut().unwrap().remove("deep");
+                }
+                value => *changed.pointer_mut(pointer).unwrap() = value,
+            }
+
+            let refused = parse_tiers(&changed.to_string()).unwrap_err().to_string();
+
+            assert!(refused.contains(reason), "{pointer}: {refused}");
+        }
+    }
+
+    #[test]
+    fn uncountable_changes_stay_eligible_through_critical() {
+        for eligibility in [
+            [false, false, false, false],
+            [true, false, true, true],
+            [false, true, false, true],
+            [false, false, true, false],
+        ] {
+            let mut changed = document();
+            for (tier, allowed) in CheckingTier::ALL.into_iter().zip(eligibility) {
+                changed[tier.name()]["allows_uncountable_changes"] = json!(allowed);
+            }
+
+            let result = parse_tiers(&changed.to_string());
+
+            assert!(result.is_err(), "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_lower_tier_without_a_size_limit_under_one_with_a_limit_is_refused() {
+        let mut changed = document();
+        changed["mechanical"]["max_changed_lines"] = Value::Null;
+
+        let refused = parse_tiers(&changed.to_string()).unwrap_err().to_string();
+
+        assert!(refused.contains("larger change"), "{refused}");
+    }
 }
