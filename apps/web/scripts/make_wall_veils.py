@@ -10,7 +10,7 @@ WEB = Path(__file__).resolve().parents[1]
 BACKGROUNDS = WEB / "src" / "assets" / "roster" / "backgrounds"
 TOKENS = WEB / "src" / "styles" / "tokens.css"
 RECORD = BACKGROUNDS / "walls.json"
-NIGHT_SCENES = ("workshop-regular", "workshop-working", "workshop-afk")
+SCENES = ("workshop-regular", "workshop-working", "workshop-afk")
 CELL_PX = 16
 REACH_CELLS = 2
 TEXT_CONTRAST = 4.6
@@ -82,9 +82,22 @@ def spread(cells: np.ndarray) -> np.ndarray:
     return np.max(shifted, axis=0)
 
 
+def daylight(source: Path, scene: Path, values: dict[str, str]) -> None:
+    pixels = np.asarray(Image.open(source).convert("RGB"), dtype=float)
+    canvas = np.array(token_color(values, "--color-canvas"))
+    # Lift the night sky to cream while keeping the original hues in the foliage and lamplight.
+    sky = np.median(pixels[400:500, 780:880], axis=(0, 1))
+    distance = np.linalg.norm(pixels - sky, axis=2, keepdims=True)
+    lift = np.exp(-(distance / 47) ** 2)
+    colors = pixels + (canvas - sky) * lift
+    Image.fromarray(np.clip(colors, 0, 255).astype(np.uint8)).save(scene, quality=82, method=6)
+
+
 def extra_veil(scene: Path, values: dict[str, str]) -> np.ndarray:
-    pixels = np.asarray(Image.open(scene).convert("RGB")).astype(float)
-    needed = cell_maximum(needed_strength(pixels, token_color(values, "--color-canvas"), token_color(values, "--color-text")))
+    pixels = np.asarray(Image.open(scene).convert("RGB"))
+    palette, indices = np.unique(pixels.reshape(-1, 3), axis=0, return_inverse=True)
+    strengths = needed_strength(palette, token_color(values, "--color-canvas"), token_color(values, "--color-muted"))
+    needed = cell_maximum(strengths[indices].reshape(pixels.shape[:2]))
     top, foot = token_share(values, "--wall-veil-top"), token_share(values, "--wall-veil-foot")
     base = top + (foot - top) * ((np.arange(needed.shape[0])[:, None] + 0.5) / needed.shape[0])
     return spread(np.clip((needed - base) / (1 - base), 0, 1))
@@ -97,19 +110,24 @@ def digest(path: Path) -> str:
 def main() -> None:
     tokens = TOKENS.read_text(encoding="utf-8")
     record = {}
-    for name, theme in [(name, "night") for name in NIGHT_SCENES]:
+    for theme in ("night", "light"):
         values = token_values(tokens, theme)
-        scene = BACKGROUNDS / f"{name}.webp"
-        alpha = np.round(extra_veil(scene, values) * 255).astype(np.uint8)
-        veil = BACKGROUNDS / f"{name}-veil.png"
-        Image.fromarray(np.stack([np.zeros_like(alpha), alpha], axis=-1)).save(veil, optimize=True)
-        record[scene.name] = {
-            "theme": theme,
-            "scene_sha256": digest(scene),
-            "veil": veil.name,
-            "veil_sha256": digest(veil),
-            "tokens": {name: resolved(values, name) for name in ("--color-canvas", "--color-text", "--wall-veil-top", "--wall-veil-foot")},
-        }
+        for name in SCENES:
+            source = BACKGROUNDS / f"{name}.webp"
+            scene = source
+            if theme == "light":
+                scene = BACKGROUNDS / f"{name}-light.webp"
+                daylight(source, scene, values)
+            alpha = np.round(extra_veil(scene, values) * 255).astype(np.uint8)
+            veil = BACKGROUNDS / f"{scene.stem}-veil.png"
+            Image.fromarray(np.stack([np.zeros_like(alpha), alpha], axis=-1)).save(veil, optimize=True)
+            record[scene.name] = {
+                "theme": theme,
+                "scene_sha256": digest(scene),
+                "veil": veil.name,
+                "veil_sha256": digest(veil),
+                "tokens": {name: resolved(values, name) for name in ("--color-canvas", "--color-muted", "--wall-veil-top", "--wall-veil-foot")},
+            }
     RECORD.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 

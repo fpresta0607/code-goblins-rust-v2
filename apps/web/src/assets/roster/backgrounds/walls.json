@@ -3,10 +3,10 @@
     "theme": "night",
     "scene_sha256": "340254f8a3bcf02dec2c77418fd5af5fad07c79b4decfdfd77036442272980dc",
     "veil": "workshop-regular-veil.png",
-    "veil_sha256": "9b1745fcaad19df8dc0e72f73a16b2a556536e93c724943b32f80f240698ddf5",
+    "veil_sha256": "a074acf9938a24be80034cd3ac3b7208cbfba2756ea3103bb2d60dbb81650e16",
     "tokens": {
       "--color-canvas": "#100b36",
-      "--color-text": "#f3f1ff",
+      "--color-muted": "#b8b2e0",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
@@ -15,10 +15,10 @@
     "theme": "night",
     "scene_sha256": "793e5e7e94f3778dfa829a531e1284a615bdec9f93afd99d6b6ec5871a673198",
     "veil": "workshop-working-veil.png",
-    "veil_sha256": "61de946fe8cf7aca1505ccb6a0674773a47b5beb983837fd4bf875c848caeda5",
+    "veil_sha256": "9011080fc15833df2d5dc7fefd9f803e8c906b1a7f21cfbc6e105c41f1d7de32",
     "tokens": {
       "--color-canvas": "#100b36",
-      "--color-text": "#f3f1ff",
+      "--color-muted": "#b8b2e0",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
@@ -27,10 +27,46 @@
     "theme": "night",
     "scene_sha256": "d634baae2237b361dfa0b1817eca93e839de6146b56a1ab983a93347ccc92e20",
     "veil": "workshop-afk-veil.png",
-    "veil_sha256": "a3eb44982755a019bf587e6d7b1bbaf0979aecbfdae8ea944f1164f73c4ec6f6",
+    "veil_sha256": "064b0791f16f5f6936a21f21e728c960f8b90cc874109cf2e134fbdf1c0acee6",
     "tokens": {
       "--color-canvas": "#100b36",
-      "--color-text": "#f3f1ff",
+      "--color-muted": "#b8b2e0",
+      "--wall-veil-top": "70%",
+      "--wall-veil-foot": "30%"
+    }
+  },
+  "workshop-regular-light.webp": {
+    "theme": "light",
+    "scene_sha256": "f9b97fbc19fb7174d388f2e5203f325d46cdabf3b0b5dfd6ebf5e802f2d5e666",
+    "veil": "workshop-regular-light-veil.png",
+    "veil_sha256": "a39effb74ef7e0d2771005ff5f9a5b588e4ea920ebd0e3b540ab9a54e55ca82a",
+    "tokens": {
+      "--color-canvas": "#fff8ea",
+      "--color-muted": "#615d7c",
+      "--wall-veil-top": "70%",
+      "--wall-veil-foot": "30%"
+    }
+  },
+  "workshop-working-light.webp": {
+    "theme": "light",
+    "scene_sha256": "433d596779bd0b7ebd2a893649fcbfc2997955e47a9a107a2cf63023ccf58def",
+    "veil": "workshop-working-light-veil.png",
+    "veil_sha256": "3e8a1ce1dc19b4afe0b1c3f45989300a1c1d094a6f25c19c67d8f66a1a9a1c8a",
+    "tokens": {
+      "--color-canvas": "#fff8ea",
+      "--color-muted": "#615d7c",
+      "--wall-veil-top": "70%",
+      "--wall-veil-foot": "30%"
+    }
+  },
+  "workshop-afk-light.webp": {
+    "theme": "light",
+    "scene_sha256": "a9afc4e18ecbb324131481bdbe40c7e8ecc23faf512260db675faaaba5ab6bf9",
+    "veil": "workshop-afk-light-veil.png",
+    "veil_sha256": "f79109171fef94e113c043700adbb88cbf9c4ef516a7398347b273a2b0bece7d",
+    "tokens": {
+      "--color-canvas": "#fff8ea",
+      "--color-muted": "#615d7c",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }

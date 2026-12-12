@@ -31,9 +31,17 @@ function resolved(values: Map<string, string>, name: string): string {
   return value;
 }
 
-test("the styles draw at least one scene", () => {
-  assert.ok(referencedScenes.length > 0);
-});
+for (const mode of ["regular", "working", "afk"]) {
+  test(`the ${mode} wall has the original scene and its daylight palette`, () => {
+    const original = `workshop-${mode}.webp`;
+    const daylight = `workshop-${mode}-light.webp`;
+    assert.ok(referencedScenes.includes(original));
+    assert.ok(referencedScenes.includes(daylight));
+    assert.equal(RECORD[original].theme, "night");
+    assert.equal(RECORD[daylight].theme, "light");
+    assert.notEqual(digest(daylight), digest(original));
+  });
+}
 
 for (const name of readdirSync(BACKGROUNDS).filter((file) => file.endsWith(".webp"))) {
   test(`${name} is at most 200 KB`, () => {
@@ -55,7 +63,10 @@ for (const name of new Set(referencedScenes)) {
     assert.equal(digest(name), record.scene_sha256, `${name} changed after its veil map was made; run python apps/web/scripts/make_wall_veils.py`);
     assert.equal(digest(record.veil), record.veil_sha256, `${record.veil} is the map the script wrote`);
     assert.ok(referenced.includes(record.veil), `the styles lay ${record.veil} over ${name}`);
+    const veil = readFileSync(new URL(record.veil, BACKGROUNDS));
+    assert.deepEqual([veil.readUInt32BE(16), veil.readUInt32BE(20)], [105, 59], "one mask cell per 16 pixels of the wall");
     const values = tokenValues(record.theme);
+    assert.equal(record.tokens["--color-muted"], resolved(values, "--color-muted"), "the veil protects muted labels too");
     for (const [token, value] of Object.entries(record.tokens)) assert.equal(resolved(values, token), value, `${token} changed after the veil map was made`);
   });
 }
