@@ -10,7 +10,10 @@ use goblins_core::{
     auto_update::UpdatePreferences,
     herdr::{HerdrError, PINNED_VERSION},
     state::now_ms,
-    updates::{self, AutomaticPass, Kind, Sources, TerminalService, UpdatesReport},
+    updates::{
+        self, AppReport, AppReportRefused, AutomaticPass, Kind, Sources, TerminalService,
+        UpdatesReport,
+    },
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -20,6 +23,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/updates", get(report))
         .route("/v2/updates/apply", post(apply_all))
         .route("/v2/updates/{kind}/{id}/apply", post(apply))
+        .route("/v2/updates/app/report", post(app_report))
 }
 
 #[derive(Deserialize)]
@@ -101,19 +105,39 @@ pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass>
         .get()
         .await?;
     if !preference.is_automatic {
-        return Ok(AutomaticPass::default());
+        let pass = AutomaticPass::default();
+        control.app.automatic_refusals.record(&pass);
+        return Ok(pass);
     }
     control.app.away.owners_step(AUTOMATIC_STEP).await?;
-    Ok(
-        updates::apply_automatically(&control.app.agents, &report, preference, || {
-            may_update_by_itself(control)
-        })
-        .await,
-    )
+    let pass = updates::apply_automatically(&control.app.agents, &report, preference, || {
+        may_update_by_itself(control)
+    })
+    .await;
+    control.app.automatic_refusals.record(&pass);
+    Ok(pass)
 }
 
 async fn report(State(c): State<Control>) -> ApiResult<Json<UpdatesReport>> {
-    Ok(Json(check(&c).await?))
+    let mut report = check(&c).await?;
+    c.app.automatic_refusals.note(&mut report);
+    c.app.last_app_update.note(&mut report);
+    Ok(Json(report))
+}
+
+async fn app_report(State(c): State<Control>, Json(record): Json<AppReport>) -> Response {
+    match record.check(env!("CARGO_PKG_VERSION")) {
+        Ok(()) => {
+            c.app.last_app_update.record(record.clone());
+            Json(json!({ "recorded": record })).into_response()
+        }
+        Err(refusal @ AppReportRefused::Invalid(_)) => {
+            refused(StatusCode::UNPROCESSABLE_ENTITY, refusal.to_string())
+        }
+        Err(refusal @ AppReportRefused::OtherEngine(_)) => {
+            refused(StatusCode::CONFLICT, refusal.to_string())
+        }
+    }
 }
 
 async fn apply_all(
@@ -150,7 +174,7 @@ async fn apply(
         Kind::App => {
             return Ok(refused(
                 StatusCode::CONFLICT,
-                "the app's signed update is applied by the desktop updater, which this build does not run yet".into(),
+                "the app's signed update is applied from the desktop app's Update Code Goblins menu item".into(),
             ));
         }
         Kind::TerminalService => {
