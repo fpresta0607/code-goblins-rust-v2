@@ -1440,9 +1440,11 @@ impl SentMessage {
 }
 async fn turn(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Json(message): Json<SentMessage>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    c.check_chat_access(&id, &client).await?;
     let (request, attachments) = message.split();
     let turn = c
         .app
@@ -1453,9 +1455,11 @@ async fn turn(
 }
 async fn queue_message(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Json(message): Json<SentMessage>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    c.check_chat_access(&id, &client).await?;
     let (request, attachments) = message.split();
     let queued = c
         .app
@@ -1467,9 +1471,11 @@ async fn queue_message(
 
 async fn queue_action(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, message)): Path<(String, String)>,
     Json(action): Json<QueueAction>,
 ) -> ApiResult<Json<Value>> {
+    c.check_chat_access(&id, &client).await?;
     Ok(Json(
         json!({"message":c.app.chats.queue_action(&id,&message,action).await?}),
     ))
@@ -1488,9 +1494,11 @@ fn event_limit() -> usize {
 }
 async fn turn_events(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, turn)): Path<(String, String)>,
     Query(q): Query<EventsQuery>,
 ) -> ApiResult<Json<Value>> {
+    c.check_chat_access(&id, &client).await?;
     Ok(Json(
         json!({"events":c.app.chats.events(&id,&turn,q.after_seq,q.limit).await?}),
     ))
@@ -1502,9 +1510,11 @@ struct Operation {
 }
 async fn steer_turn(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, turn)): Path<(String, String)>,
     Json(request): Json<TurnRequest>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    c.check_chat_access(&id, &client).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"steer":c.app.chats.steer(&id, &turn, request).await?})),
@@ -2283,9 +2293,11 @@ async fn resume_task(
 
 async fn takeover(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Json(r): Json<TakeoverRequest>,
 ) -> ApiResult<Json<Value>> {
+    c.check_chat_access(&id, &client).await?;
     Ok(Json(json!({"takeover":c.app.chats.takeover(&id,r).await?})))
 }
 async fn takeovers(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

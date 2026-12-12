@@ -68,9 +68,10 @@ export function diffRows(oldText: string | null, newText: string): DiffRow[] {
   return alignLines(splitLines(oldText ?? ""), splitLines(newText));
 }
 
-export function permissionDiffRows(oldText: string | null, newText: string): DiffRow[] {
+export function permissionDiffRows(oldText: string | null, newText: string | null): DiffRow[] {
+  if (oldText === null && newText === "") return [{ tone: "add", text: "Create empty file" }];
   const literalLines = (text: string) => (text.match(/[^\n]*\n|[^\n]+$/g) ?? []).map((line) => JSON.stringify(line));
-  return alignLines(literalLines(oldText ?? ""), literalLines(newText));
+  return alignLines(literalLines(oldText ?? ""), literalLines(newText ?? ""));
 }
 
 function alignLines(before: string[], after: string[]): DiffRow[] {

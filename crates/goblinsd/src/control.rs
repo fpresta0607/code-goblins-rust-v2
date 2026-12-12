@@ -16,7 +16,9 @@ use axum::{
 };
 use goblins_core::{
     controller::write_json,
+    decided_by::Client,
     environment::EnvironmentError,
+    harness::{HarnessError, SandboxMode},
     secrets::{KeyringState, SecretError},
     session::{
         SessionActionRequest, SessionError, SessionSendRequest, SessionService, SessionStartRequest,
@@ -303,11 +305,39 @@ fn default_lines() -> usize {
     100
 }
 
+impl Control {
+    pub(crate) async fn check_chat_access(&self, id: &str, client: &Client) -> ApiResult<()> {
+        if matches!(client, Client::Phone { .. })
+            && self.app.chats.status(id).await?.sandbox == SandboxMode::OutsideSandbox
+        {
+            return Err(HarnessError::Forbidden(
+                "a phone can only use a chat that runs inside the sandbox".into(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    async fn check_session_access(&self, id: &str, client: &Client) -> ApiResult<()> {
+        if matches!(client, Client::Phone { .. })
+            && !self.app.chats.session_is_contained(id).await?
+        {
+            return Err(HarnessError::Forbidden(
+                "a phone can only use a session that runs inside the sandbox".into(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
 async fn read_session(
     State(control): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Query(query): Query<ReadQuery>,
 ) -> ApiResult<Json<Value>> {
+    control.check_session_access(&id, &client).await?;
     if query.lines > 10_000 {
         return Err(ApiError(anyhow::anyhow!(
             "read lines must be at most 10000"
@@ -321,17 +351,10 @@ async fn read_session(
 async fn send_session(
     State(control): State<Control>,
     Path(id): Path<String>,
-    Extension(client): Extension<goblins_core::decided_by::Client>,
+    Extension(client): Extension<Client>,
     Json(request): Json<SessionSendRequest>,
 ) -> ApiResult<Json<Value>> {
-    if matches!(client, goblins_core::decided_by::Client::Phone { .. })
-        && !control.app.chats.session_is_contained(&id).await?
-    {
-        return Err(goblins_core::harness::HarnessError::Forbidden(
-            "a phone can type only into a session that runs inside the sandbox".into(),
-        )
-        .into());
-    }
+    control.check_session_access(&id, &client).await?;
     Ok(Json(control.sessions.send(&id, request).await?))
 }
 
@@ -375,10 +398,12 @@ struct FreshEvents {}
 
 async fn session_stream(
     State(control): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Query(_): Query<FreshEvents>,
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    control.check_session_access(&id, &client).await?;
     if headers.contains_key("last-event-id") {
         return Err(ApiError(anyhow::anyhow!(
             "Herdr events begin with a fresh snapshot; Last-Event-ID replay is not supported"

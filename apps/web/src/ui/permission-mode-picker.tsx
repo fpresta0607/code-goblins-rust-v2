@@ -6,16 +6,18 @@ import { PickList } from "./pick-list";
 import { MENU_PANEL_CLASSES } from "./slash-menu";
 import { TextButton } from "./text-button";
 
-export type ComposerPermission = { mode: ApprovalMode; isBusy?: boolean; onChoose: (mode: ApprovalMode) => void };
+export type ComposerPermission = { mode: ApprovalMode; hasApprovals?: boolean; isBusy?: boolean; onChoose: (mode: ApprovalMode) => void };
+
+const FULL_ACCESS_DETAIL = "Approves all requests except mode changes and requests that can't be shown in full.";
 
 export const PERMISSION_MODES: readonly { id: ApprovalMode; name: string; detail: string; icon: IconName }[] = [
-  { id: "supervised", name: "Supervised", detail: "Asks before commands and file changes", icon: "shield" },
-  { id: "auto_accept_edits", name: "Auto-accept edits", detail: "Asks before commands only", icon: "edit" },
-  { id: "full_access", name: "Full access", detail: "Never asks", icon: "warning" },
+  { id: "supervised", name: "Supervised", detail: "Approves reads in this folder and remembered requests. Asks about everything else.", icon: "shield" },
+  { id: "auto_accept_edits", name: "Auto-accept edits", detail: "Also approves file changes in this folder outside .git. Asks before new commands.", icon: "edit" },
+  { id: "full_access", name: "Full access", detail: FULL_ACCESS_DETAIL, icon: "warning" },
 ];
 
-export function PermissionModePicker({ mode, isBusy = false, onChoose }: ComposerPermission) {
-  const [panel, setPanel] = useState<"closed" | "list" | "confirm">("closed");
+export function PermissionModePicker({ mode, hasApprovals = false, isBusy = false, onChoose }: ComposerPermission) {
+  const [panel, setPanel] = useState<"closed" | "list" | "confirm" | "clear">("closed");
   const ownRef = useRef<HTMLDivElement>(null);
   const current = PERMISSION_MODES.find((candidate) => candidate.id === mode) ?? PERMISSION_MODES[0];
   useEffect(() => {
@@ -27,6 +29,10 @@ export function PermissionModePicker({ mode, isBusy = false, onChoose }: Compose
     return () => document.removeEventListener("pointerdown", close);
   }, [panel]);
   const choose = (next: ApprovalMode) => {
+    if (next === mode && hasApprovals) {
+      setPanel("clear");
+      return;
+    }
     if (next === "full_access" && mode !== "full_access") {
       setPanel("confirm");
       return;
@@ -73,20 +79,22 @@ export function PermissionModePicker({ mode, isBusy = false, onChoose }: Compose
               />
             </div>
           ) : (
-            <div role="group" aria-label="Full access" className={joinClasses(MENU_PANEL_CLASSES, "grid gap-2 p-3")}>
-              <span className="flex items-center gap-2 font-semibold text-waiting">
-                <Icon name="warning" className="flex-none" />
-                Never asks before it acts
-              </span>
-              <div className="flex justify-end gap-1">
+            <div role="group" aria-label={panel === "clear" ? "Remembered approvals" : "Full access"} className={joinClasses(MENU_PANEL_CLASSES, "grid gap-2 p-3")}>
+              {panel === "confirm" && (
+                <span className="flex items-center gap-2 font-semibold text-waiting">
+                  <Icon name="warning" className="flex-none" />
+                  {FULL_ACCESS_DETAIL}
+                </span>
+              )}
+              <div className="flex flex-wrap justify-end gap-1">
                 <TextButton onClick={() => setPanel("list")}>Cancel</TextButton>
                 <TextButton
                   onClick={() => {
                     setPanel("closed");
-                    onChoose("full_access");
+                    onChoose(panel === "clear" ? mode : "full_access");
                   }}
                 >
-                  Turn on
+                  {panel === "clear" ? "Clear approvals in this chat" : "Turn on"}
                 </TextButton>
               </div>
             </div>

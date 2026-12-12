@@ -1221,6 +1221,9 @@ impl ChatService {
         mode: ApprovalMode,
         client: crate::decided_by::Client,
     ) -> Result<super::ChatPermissions> {
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let _guard = self.operations.lock().await;
         let chat = load_chat(&self.store, chat_id)
             .await?
@@ -1252,9 +1255,12 @@ impl ChatService {
             .store
             .call(move |connection, clock| {
                 let tx = connection.transaction()?;
-                if mode == ApprovalMode::FullAccess
-                    && let Some(refusal) =
-                        crate::away::owners_step_refusal(&tx, "Giving a chat full access")?
+                crate::away::require_readable(&tx)?;
+                if (mode == ApprovalMode::FullAccess || mode > current.mode)
+                    && let Some(refusal) = crate::away::owners_step_refusal(&tx, match mode {
+                        ApprovalMode::FullAccess => "Giving a chat full access",
+                        _ => "Letting a chat auto-accept edits",
+                    })?
                 {
                     return Ok(Some(refusal));
                 }

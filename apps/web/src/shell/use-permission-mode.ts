@@ -14,6 +14,7 @@ export function usePermissionMode(chat: Chat | undefined): { permission?: Compos
     error,
     permission: {
       mode: chat.permissions.mode,
+      hasApprovals: chat.permissions.allowed_in_chat.length > 0,
       isBusy,
       onChoose: (mode: ApprovalMode) => {
         setIsBusy(true);

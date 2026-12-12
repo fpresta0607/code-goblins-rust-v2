@@ -41,7 +41,7 @@ export function PermissionDecisionCard({ decision, pager }: PermissionDecisionCa
       command={command}
       rawInput={permission.raw_input}
       changes={permission.changes.map((change, index) => (
-        <DiffBlock key={index} label={`Changes to ${change.path}`} path={JSON.stringify(change.path)} rows={permissionDiffRows(change.old_text, change.new_text ?? "")} />
+        <DiffBlock key={index} label={`Changes to ${change.path}`} path={JSON.stringify(change.path)} rows={permissionDiffRows(change.old_text, change.new_text)} />
       ))}
       facts={facts}
       pager={pager.total > 1 ? pager : undefined}

@@ -180,8 +180,9 @@ Retain an operation ID when retrying a control request whose response was lost. 
 Each ACP conversation has one permission mode, named as in T3 Code, and the owner alone chooses it.
 Supervised, the default, asks before a command and before a file change.
 Auto-accept edits asks before a command, and before a file change unless every file it names lies inside the conversation's folder, outside its `.git`, after links are followed and with no `..`.
-Full access never asks.
-A read, a search or a thought never asks, and a Plan or review conversation declines everything else with the agent's own reject option, because it may only read.
+Full access approves requests automatically except for mode changes and requests that cannot be shown whole.
+A complete read, search or thought inside the conversation folder needs no answer.
+Plan and review conversations decline everything else.
 
 ```sh
 curl -X POST -H "X-Goblins-Token: $TOKEN" -H "Origin: http://127.0.0.1:PORT" \
@@ -189,9 +190,13 @@ curl -X POST -H "X-Goblins-Token: $TOKEN" -H "Origin: http://127.0.0.1:PORT" \
 ```
 
 The mode is `supervised`, `auto_accept_edits` or `full_access`, and choosing one also clears what was allowed for the rest of the chat.
+To revoke remembered approvals without changing modes, select the current mode and choose Clear approvals in this chat.
+That choice appears only when the chat has remembered approvals.
 A running turn takes the new mode at its next request.
 `full_access` is refused while Away is on and from a paired phone, and no agent bridge tool sets a mode, so an agent never chooses or widens its own.
-Away is checked inside the transaction that writes `full_access` or an outside-sandbox grant, so an Away switch turned on just after the route looked is still refused.
+Away also blocks widening Supervised to Auto-accept edits.
+The engine checks Away inside the transaction that changes the mode or grants work outside the sandbox.
+An unreadable Away switch blocks mode changes until the owner resets it.
 A paired phone can return a chat outside the sandbox to Supervised.
 Only the desktop can set Auto-accept edits for such a chat.
 A running turn's policy is narrowed before the database changes, so a failure in between leaves the turn asking more, never less.
@@ -204,7 +209,8 @@ An `execute` request that names no command, and a delete or move that names no p
 Every card includes the complete sorted JSON input when it can be shown safely within 8 KiB.
 Keys, exact numbers, string contents, nulls, array order and nested edits all matter.
 An absent input means an empty object.
-A duplicate key, a non-object input or an input too large to display makes the card decline-only.
+A duplicate key, a non-object input, raw input larger than 64 KiB or input too large to display makes the card decline-only.
+A path under an unrecognized key or more than 64 working folders also prevents approval.
 A command at any depth counts as execution, and change content anywhere requires a named file.
 Plan declines everything except a pure read inside the conversation folder.
 A request to change modes always needs an answer in a writable chat.
@@ -454,7 +460,8 @@ The check is the one the engine already uses for credential-shaped text: private
 It does not catch a secret in another shape.
 A paired phone can send a command only to a conversation that works inside the sandbox, and a stored command started outside the sandbox needs its grant to be live again when its ID is sent a second time.
 `POST /v2/sessions`, which takes a command and folder as given, is refused to a phone, so a phone cannot start a process of its own choosing.
-A phone can type into a session or attach a terminal only when the frozen session launch matches a sandboxed command or turn.
+A phone can send, queue or steer messages and read turn output only in sandboxed conversations.
+A phone can read or stream output, type into a session or attach a terminal only when the frozen session launch matches a sandboxed command or turn.
 A conflicting start with the same ID gives no access.
 
 `workflow submit --id checks --file examples/workflow.json` stores a dependency graph of sessions and explicit approvals.

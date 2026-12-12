@@ -15,7 +15,7 @@ const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 const fixture = fixtureFor("waiting-permission");
 const pipChat = fixture.chats.find((chat) => chat.id === "pip-chat");
-Object.assign(pipChat, { kind: "acp", sandbox: "project_write", permissions: { mode: "supervised", allowed_in_chat: [] } });
+Object.assign(pipChat, { kind: "acp", sandbox: "project_write", permissions: { mode: "supervised", allowed_in_chat: ["remembered"] } });
 const turnId = pipChat.turns[0].id;
 const now = Date.now();
 fixture.permissions = [
@@ -40,7 +40,9 @@ fixture.permissions = [
     folder: FOLDER,
     raw_input: JSON.stringify({ path: SESSION_FILE, replace_all: false }),
     paths: [SESSION_FILE, FOLDER + "/two  spaces\n.txt"],
-    changes: [{ path: SESSION_FILE, old_text: "refresh_at: expiry,\n", new_text: "refresh_at: expiry - REFRESH_MARGIN,\n", is_cut: false }],
+    changes: [{ path: SESSION_FILE, old_text: "refresh_at: expiry,\n", new_text: "refresh_at: expiry - REFRESH_MARGIN,\n", is_cut: false },
+      { path: "empty.txt", old_text: null, new_text: "", is_cut: false },
+    ],
     options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }],
     created_at_ms: now - 2000,
   },
@@ -93,17 +95,17 @@ const openPip = async () => {
 const review = async (name, show) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
-    const widths = name === "permission-command" || name === "permission-change" ? ["desktop", "narrow", "phone"] : ["desktop", "phone"];
+    const widths = name === "permission-command" || name === "permission-change" || name === "permission-mode" ? ["desktop", "narrow", "phone"] : ["desktop", "phone"];
     for (const width of widths) {
       await page.emulateMedia({ reducedMotion: width === "narrow" ? "reduce" : "no-preference" });
-      await page.setViewportSize(width === "narrow" ? { width: 1040, height: 900 } : VIEWPORTS[width]);
+      await page.setViewportSize(width === "narrow" ? { width: name === "permission-mode" ? 1280 : 1040, height: 900 } : VIEWPORTS[width]);
       await expect(crew).toHaveCount(width === "phone" ? 0 : 1);
       const shown = await show();
       await shown.waitFor();
       if (width === "narrow") {
-        const decline = card.getByRole("button", { name: "Decline", exact: true });
-        await decline.focus();
-        await expect(decline).toBeFocused();
+        const action = name === "permission-mode" ? modes.getByRole("option").first() : card.getByRole("button", { name: "Decline", exact: true });
+        await action.focus();
+        await expect(action).toBeFocused();
       }
       await shown.scrollIntoViewIfNeeded();
       await page.evaluate(async () => {
@@ -145,7 +147,9 @@ try {
   await expect(card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` })).toBeVisible();
   await expect(card).toContainText("refresh_at: expiry - REFRESH_MARGIN,");
   assert.ok((await card.locator('bdi[dir="ltr"]').allTextContents()).includes(JSON.stringify(FOLDER + "/two  spaces\n.txt")));
-  assert.ok((await card.locator("figure pre").textContent()).includes("REFRESH_MARGIN,\\n"));
+  assert.ok((await card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` }).locator("pre").textContent()).includes("REFRESH_MARGIN,\\n"));
+  const created = card.getByRole("figure", { name: "Changes to empty.txt" });
+  await expect(created).toContainText("Create empty file");
   await review("permission-change", async () => {
     await openCommandCenter();
     return card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` });
@@ -185,6 +189,29 @@ try {
     return modes;
   });
   if ((await modes.count()) === 0) await picker.click();
+  const fullDetail = "Approves all requests except mode changes and requests that can't be shown in full.";
+  await expect(modes.getByRole("option", { name: /^Supervised/ })).toContainText("Approves reads in this folder and remembered requests. Asks about everything else.");
+  await expect(modes.getByRole("option", { name: /^Auto-accept edits/ })).toContainText("Also approves file changes in this folder outside .git. Asks before new commands.");
+  await expect(modes.getByRole("option", { name: /^Full access/ })).toContainText(fullDetail);
+  await modes.getByRole("option", { name: /^Supervised/ }).click();
+  const clear = page.getByRole("button", { name: "Clear approvals in this chat", exact: true });
+  await expect(clear).toBeVisible();
+  if (output) await page.screenshot({ path: path.join(output, "permission-clear-night-desktop.png") });
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(fixture.modeChoices.length, 0);
+  await modes.getByRole("option", { name: /^Supervised/ }).click();
+  const cleared = page.waitForResponse((response) => response.url().endsWith("/permission-mode") && response.ok());
+  await clear.click();
+  await cleared;
+  await expect(picker).toBeEnabled();
+  assert.deepEqual(fixture.modeChoices, [{ chat_id: pipChat.id, mode: "supervised" }]);
+  assert.deepEqual(pipChat.permissions.allowed_in_chat, []);
+  await picker.click();
+  await modes.getByRole("option", { name: /^Supervised/ }).click();
+  await expect(modes).toHaveCount(0);
+  await expect(clear).toHaveCount(0);
+  assert.equal(fixture.modeChoices.length, 1);
+  await picker.click();
   await modes.getByRole("option", { name: /^Auto-accept edits/ }).click();
   await expect(picker).toHaveAccessibleName("Permission mode: Auto-accept edits");
   assert.deepEqual(fixture.modeChoices.at(-1), { chat_id: pipChat.id, mode: "auto_accept_edits" });
@@ -193,7 +220,7 @@ try {
   await picker.click();
   await modes.getByRole("option", { name: /^Full access/ }).click();
   const confirm = page.getByRole("group", { name: "Full access", exact: true });
-  await confirm.getByText("Never asks before it acts", { exact: true }).waitFor();
+  await expect(confirm).toContainText(fullDetail);
   await review("permission-full-access", async () => {
     await openPip();
     if ((await confirm.count()) === 0) {
@@ -238,7 +265,7 @@ try {
   assert.equal(fixture.requests.filter((request) => request.path.endsWith("/queue")).length, messagesBefore, "a command never reaches the goblin");
 
   assert.deepEqual(errors, []);
-  console.log("Permissions browser check passed: a command, a file change and a request from outside the sandbox each show exactly what will run and in which folder, and Allow once, Allow in this chat and Decline reach the permission route with the agent's own option; a request not shown whole can only be declined; the mode picker sits in the goblin's composer, Full access is confirmed first and a refusal leaves the mode as it was; a typed command runs through the engine and never reaches the goblin, in both themes at desktop and phone width.");
+  console.log("Permissions browser check passed: a command, a file change and a request from outside the sandbox each show exactly what will run and in which folder, and Allow once, Allow in this chat and Decline reach the permission route with the agent's own option; a request not shown whole can only be declined; the picker explains each mode and clears remembered approvals only on confirmation, Full access is confirmed first and a refusal leaves the mode as it was; a typed command runs through the engine and never reaches the goblin, in both themes at desktop and phone width.");
 } catch (error) {
   if (output) await page.screenshot({ path: path.join(output, "permissions-failure.png"), fullPage: true }).catch(() => {});
   console.error(await page.locator("body").innerText().catch(() => ""));

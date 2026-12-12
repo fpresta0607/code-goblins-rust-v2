@@ -50,44 +50,83 @@ pub(super) enum Input<'a> {
     Literal(&'a RawValue),
 }
 
-fn parse(raw: &RawValue, depth: usize) -> Option<Input<'_>> {
-    let next = depth.checked_sub(1)?;
-    let text = raw.get();
-    Some(match text.as_bytes()[0] {
-        b'{' => {
-            let Object {
-                fields,
-                has_duplicates,
-            } = serde_json::from_str(text).ok()?;
-            if has_duplicates {
-                return None;
+const MAX_RAW_INPUT: usize = 64 * 1024;
+
+struct Parser<'a>(&'a str);
+
+impl<'a> Parser<'a> {
+    fn consume(&mut self, token: char) -> bool {
+        self.0 = self.0.trim_start_matches([' ', '\t', '\r', '\n']);
+        if let Some(rest) = self.0.strip_prefix(token) {
+            self.0 = rest;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn scalar<T: Deserialize<'a>>(&mut self) -> Option<T> {
+        let mut stream = serde_json::Deserializer::from_str(self.0).into_iter::<T>();
+        let value = stream.next()?.ok()?;
+        self.0 = &self.0[stream.byte_offset()..];
+        Some(value)
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Input<'a>> {
+        let next = depth.checked_sub(1)?;
+        if self.consume('{') {
+            let mut fields = BTreeMap::new();
+            if !self.consume('}') {
+                loop {
+                    let key = self.scalar::<String>()?;
+                    if !self.consume(':') || fields.contains_key(&key) {
+                        return None;
+                    }
+                    fields.insert(key, self.value(next)?);
+                    if self.consume('}') {
+                        break;
+                    }
+                    if !self.consume(',') {
+                        return None;
+                    }
+                }
             }
-            Input::Object(
-                fields
-                    .into_iter()
-                    .map(|(key, value)| Some((key, parse(value, next)?)))
-                    .collect::<Option<_>>()?,
-            )
+            Some(Input::Object(fields))
+        } else if self.consume('[') {
+            let mut items = Vec::new();
+            if !self.consume(']') {
+                loop {
+                    items.push(self.value(next)?);
+                    if self.consume(']') {
+                        break;
+                    }
+                    if !self.consume(',') {
+                        return None;
+                    }
+                }
+            }
+            Some(Input::Array(items))
+        } else if self.0.starts_with('"') {
+            self.scalar().map(Input::Text)
+        } else {
+            self.scalar().map(Input::Literal)
         }
-        b'[' => {
-            let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
-            Input::Array(
-                items
-                    .into_iter()
-                    .map(|value| parse(value, next))
-                    .collect::<Option<_>>()?,
-            )
-        }
-        b'"' => Input::Text(serde_json::from_str(text).ok()?),
-        _ => Input::Literal(raw),
-    })
+    }
 }
 
 pub(super) fn object(text: &str) -> Option<BTreeMap<String, Input<'_>>> {
-    match parse(serde_json::from_str(text).ok()?, 120)? {
-        Input::Object(fields) => Some(fields),
-        _ => None,
+    if text.len() > MAX_RAW_INPUT {
+        return None;
     }
+    let mut parser = Parser(text);
+    let Input::Object(fields) = parser.value(120)? else {
+        return None;
+    };
+    parser
+        .0
+        .trim_matches([' ', '\t', '\r', '\n'])
+        .is_empty()
+        .then_some(fields)
 }
 
 impl Input<'_> {
@@ -132,7 +171,11 @@ pub(in crate::harness) fn preserve_raw_input(line: &mut String) {
     };
     let start = input.get().as_ptr().addr() - line.as_ptr().addr();
     let end = start + input.get().len();
-    let serialized = if message.has_duplicates || params.has_duplicates || tool.has_duplicates {
+    let serialized = if input.get().len() > MAX_RAW_INPUT
+        || message.has_duplicates
+        || params.has_duplicates
+        || tool.has_duplicates
+    {
         "false".into()
     } else {
         serde_json::Value::String(input.get().to_owned()).to_string()

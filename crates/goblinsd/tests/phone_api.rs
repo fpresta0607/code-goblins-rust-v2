@@ -102,6 +102,8 @@ def answer(request):
             error = {'code': -32000, 'message': 'no terminal', 'data': {'kind': 'not_found'}}
         elif method == 'terminal.kill':
             result.update(state='finished', pid=None, reason='killed', exit_code=None, status=None)
+    elif method == 'events.subscribe':
+        result = {'seq': 1, 'terminals': [t for t in state['terminals'] if t['address'] == params['terminal']], 'channel': None}
     elif method == 'terminal.read':
         result = {'text': 'fixture output', 'complete': True, 'how': 'history'}
     else:
@@ -1491,6 +1493,99 @@ async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the
     assert_eq!(outside_from_phone, StatusCode::FORBIDDEN);
     assert_eq!(outside_from_desktop, StatusCode::ACCEPTED, "{again}");
     f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn a_phone_cannot_drive_or_read_an_unconfined_chat() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let project = f.root.path().join("project").canonicalize().unwrap();
+    let (granted, _) = f
+        .owner(
+            "POST",
+            "/v2/chats/outside/outside-sandbox",
+            Some(json!({"cwd":project})),
+        )
+        .await;
+    assert_eq!(granted, StatusCode::OK);
+    f.goblin_chat("outside", json!({"mode":"outside_sandbox"}))
+        .await;
+    let message = json!({"id":"message","text":"hello"});
+    let mut statuses = Vec::new();
+    for (route, body) in [
+        ("turns", message.clone()),
+        ("queue", message.clone()),
+        (
+            "queue/message",
+            json!({"action":"edit","expected_revision":1,"text":"changed"}),
+        ),
+        ("turns/message/steer", message.clone()),
+    ] {
+        let url = format!("/v2/chats/outside/{route}");
+        statuses.push(
+            f.phone("POST", &url, &phone.credential(), Some(body))
+                .await
+                .0,
+        );
+    }
+    let desktop = f
+        .owner("POST", "/v2/chats/outside/turns", Some(message))
+        .await
+        .0;
+    for route in ["events", "agui"] {
+        let url = format!("/v2/chats/outside/turns/message/{route}");
+        statuses.push(f.phone("GET", &url, &phone.credential(), None).await.0);
+    }
+    let run = json!({"threadId":"outside","runId":"another","messages":[{"role":"user","id":"question","content":"hello"}]});
+    statuses.push(
+        f.phone("POST", "/v2/agui", &phone.credential(), Some(run))
+            .await
+            .0,
+    );
+    statuses.push(
+        f.phone(
+            "POST",
+            "/v2/chats/outside/takeover",
+            &phone.credential(),
+            Some(json!({"operation_id":"take"})),
+        )
+        .await
+        .0,
+    );
+    f.application.phone.stop().await;
+
+    assert_eq!(statuses, [StatusCode::FORBIDDEN; 8]);
+    assert_eq!(desktop, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn a_phone_reads_and_streams_only_contained_output() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    assert_eq!(f.contained_session("inside").await, StatusCode::ACCEPTED);
+    assert_eq!(f.start_raw("raw-session", None).await, StatusCode::ACCEPTED);
+    f.service.tick().await.unwrap();
+    let mut statuses = Vec::new();
+
+    for session in ["raw-session", "inside"] {
+        for route in ["read", "events/stream"] {
+            let url = format!("/v2/sessions/{session}/{route}");
+            statuses.push(f.phone("GET", &url, &phone.credential(), None).await.0);
+        }
+    }
+    let desktop = f
+        .owner("GET", "/v2/sessions/raw-session/read", None)
+        .await
+        .0;
+    f.application.phone.stop().await;
+
+    assert_eq!(statuses[..2], [StatusCode::FORBIDDEN; 2]);
+    assert_eq!(statuses[2..], [StatusCode::OK; 2]);
+    assert_eq!(desktop, StatusCode::OK);
 }
 
 #[tokio::test]

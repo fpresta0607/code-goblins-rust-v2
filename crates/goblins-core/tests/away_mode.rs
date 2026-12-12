@@ -1076,6 +1076,32 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
 }
 
 #[tokio::test]
+async fn away_blocks_widening_and_an_unreadable_switch_blocks_mode_changes() {
+    use goblins_core::{
+        decided_by::Client,
+        harness::{ApprovalMode, HarnessError},
+    };
+    let f = Fixture::new().await;
+    f.running_acp_turn().await;
+    f.away.turn_on(OWNER).await.unwrap();
+
+    let wider = f
+        .chats
+        .set_approval_mode("acp-goblin", ApprovalMode::AutoAcceptEdits, Client::Desktop)
+        .await;
+    f.sql()
+        .execute("UPDATE away_switch_v1 SET stored='{' WHERE singleton=1", [])
+        .unwrap();
+    let unreadable = f
+        .chats
+        .set_approval_mode("acp-goblin", ApprovalMode::Supervised, Client::Desktop)
+        .await;
+
+    assert!(matches!(wider, Err(HarnessError::Conflict(_))), "{wider:?}");
+    assert!(unreadable.is_err());
+}
+
+#[tokio::test]
 async fn a_grant_is_refused_where_it_is_written_even_when_the_route_checked_before_away_turned_on()
 {
     use goblins_core::harness::{ApprovalMode, HarnessError};

@@ -614,6 +614,9 @@ fn open_permission(
     active: &AtomicBool,
     reach: &Reach,
 ) -> Option<PreparedPermission> {
+    let scrubber = output.lock().ok()?.journal.scrubber.clone();
+    let wire = serde_json::to_value(request).ok()?;
+    let described = permission::describe(wire.get("toolCall")?, &reach.folder, &scrubber)?;
     let mut output = output.lock().ok()?;
     let journal = &mut output.journal;
     if Some(request.session_id.0.as_ref()) != journal.session_id.as_deref() {
@@ -627,8 +630,6 @@ fn open_permission(
         );
         return None;
     }
-    let wire = serde_json::to_value(request).ok()?;
-    let described = permission::describe(wire.get("toolCall")?, &reach.folder, &journal.scrubber)?;
     let options = wire.get("options")?.as_array()?;
     if options.len() > 16 {
         return None;
@@ -726,6 +727,14 @@ fn open_permission(
     })
 }
 
+struct WaitingPermission<'a>(&'a AtomicUsize);
+
+impl Drop for WaitingPermission<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 async fn resolve_permission(
     request: &RequestPermissionRequest,
     output: &Mutex<AcpOutput>,
@@ -755,6 +764,7 @@ async fn resolve_permission(
         Disposition::Decline => offered(PermissionKind::RejectOnce),
         Disposition::Ask => {
             waiting.fetch_add(1, Ordering::AcqRel);
+            let _waiting = WaitingPermission(waiting);
             let selected = loop {
                 if !active.load(Ordering::Acquire) {
                     break None;
@@ -767,7 +777,7 @@ async fn resolve_permission(
                             let _ = output.journal.emit(
                                 "permission_notice",
                                 Some(
-                                    "This permission request could not be read and was set aside."
+                                    "This permission request could not be read and was declined."
                                         .into(),
                                 ),
                                 json!({}),
@@ -777,7 +787,6 @@ async fn resolve_permission(
                     }
                 }
             };
-            waiting.fetch_sub(1, Ordering::AcqRel);
             // Close before dispatching any selected option; a choice seen
             // after the turn stopped never answers it.
             if permission::close(directory, &record.id).is_err() {
@@ -1732,6 +1741,71 @@ mod tests {
             json!({"outcome":"selected","optionId":"once"})
         );
         assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_large_wire_request_leaves_the_journal_available_and_can_only_be_declined() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let mut wire = serde_json::to_value(request).unwrap();
+        wire["toolCall"]["rawInput"] = Value::Null;
+        let mut line = json!({"method":"session/request_permission", "params":wire})
+            .to_string()
+            .replace(
+                r#""rawInput":null"#,
+                &format!(r#""rawInput":[{}0]"#, "0,".repeat(16 * 1024 * 1024)),
+            );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let directory = root.path();
+        let journal = &output;
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                permission::preserve_raw_input(&mut line);
+                let mut message: Value = serde_json::from_str(&line).unwrap();
+                let request = serde_json::from_value(message["params"].take()).unwrap();
+                let prepared = open_permission(
+                    &request,
+                    journal,
+                    directory,
+                    &AtomicBool::new(true),
+                    &reach(directory, true),
+                )
+                .unwrap();
+                sender.send(prepared.record.is_whole).unwrap();
+            });
+            journal
+                .lock()
+                .unwrap()
+                .journal
+                .emit("message", Some("Still working".into()), json!({}))
+                .unwrap();
+
+            assert!(!receiver.recv_timeout(Duration::from_secs(5)).unwrap());
+        });
+    }
+
+    #[tokio::test]
+    async fn dropping_a_permission_handler_resumes_the_timeout() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let active = AtomicBool::new(true);
+        let waiting = AtomicUsize::new(0);
+        let here = reach(root.path(), true);
+        let mut handler = Box::pin(resolve_permission(
+            &request,
+            &output,
+            root.path(),
+            &active,
+            &waiting,
+            &here,
+        ));
+        assert!(futures_util::poll!(handler.as_mut()).is_pending());
+        assert_eq!(waiting.load(Ordering::Acquire), 1);
+
+        drop(handler);
+
+        assert_eq!(waiting.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

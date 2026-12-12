@@ -52,6 +52,13 @@ test("diffCounts counts added and removed lines only", () => {
   assert.deepEqual(diffCounts(diffRows("a\nb\nc", "a\nB\nc\nd")), { added: 2, removed: 1 });
 });
 
+test("only creation of an empty file shows a creation label", () => {
+  assert.deepEqual(marks(permissionDiffRows(null, "")), ["+Create empty file"]);
+  assert.deepEqual(permissionDiffRows("", ""), []);
+  assert.deepEqual(permissionDiffRows(null, null), []);
+  assert.deepEqual(marks(permissionDiffRows("x", "")), ['-"x"']);
+});
+
 test("a permission diff distinguishes line endings and literal escapes", () => {
   for (const [before, after] of [["x", "x\n"], ["x\r\n", "x\n"], ["x\\n", "x\n"], ["x\n", "x\n\n"]]) {
     const rows = permissionDiffRows(before, after);

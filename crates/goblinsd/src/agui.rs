@@ -1,12 +1,15 @@
 //! Authenticated AG-UI execution and observation over durable chat turns.
 use crate::control::{ApiResult, Control};
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
     http::HeaderMap,
     response::sse::{Event, KeepAlive, Sse},
 };
-use goblins_core::harness::{ChatEvent, HarnessError, TurnRecord, TurnRequest, TurnState};
+use goblins_core::{
+    decided_by::Client,
+    harness::{ChatEvent, HarnessError, TurnRecord, TurnRequest, TurnState},
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
@@ -448,9 +451,11 @@ impl StreamState {
 
 pub(crate) async fn observe(
     State(controller): State<Control>,
+    Extension(client): Extension<Client>,
     Path((thread, run)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    controller.check_chat_access(&thread, &client).await?;
     let after = match headers.get("last-event-id") {
         Some(value) => value
             .to_str()
@@ -473,9 +478,11 @@ pub(crate) async fn observe(
 
 pub(crate) async fn run(
     State(controller): State<Control>,
+    Extension(client): Extension<Client>,
     Json(input): Json<RunInput>,
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
     let (thread, request) = input.into_turn()?;
+    controller.check_chat_access(&thread, &client).await?;
     let turn = controller.app.chats.turn(&thread, request).await?;
     Ok(stream(controller, thread, turn, 0).await?)
 }

@@ -298,7 +298,11 @@ impl Actions {
         if let Some(cwd) = fields.get("cwd") {
             if let Some(path) = cwd.text().and_then(|text| checkable(text, base)) {
                 folder = path;
-                self.folders.push(folder.clone());
+                if self.folders.len() < MAX_PATHS {
+                    self.folders.push(folder.clone());
+                } else {
+                    self.paths_unknown = true;
+                }
             } else {
                 self.paths_unknown = true;
             }
@@ -311,6 +315,7 @@ impl Actions {
         }
         for (key, value) in fields {
             reader.inspect(key);
+            let mut is_known = true;
             match key.as_str() {
                 "path" | "file_path" | "filePath" | "source" | "oldPath" | "old_path" => {
                     self.name(value.text(), &folder)
@@ -332,21 +337,32 @@ impl Actions {
                 | "replacement" | "replacements" | "replaceAll" | "replace_all" => {
                     self.has_change = true
                 }
-                _ => {}
+                "cwd" | "command" => {}
+                "args" | "stdin" | "input" if fields.contains_key("command") => {}
+                _ => is_known = false,
             }
-            self.visit(value, &folder, reader);
+            self.visit(value, &folder, reader, is_known);
         }
     }
 
-    fn visit(&mut self, value: &Input<'_>, folder: &Path, reader: &mut Reader<'_>) {
+    fn visit(&mut self, value: &Input<'_>, folder: &Path, reader: &mut Reader<'_>, is_known: bool) {
         match value {
             Input::Object(fields) => self.inspect(fields, folder, reader),
             Input::Array(items) => {
                 for item in items {
-                    self.visit(item, folder, reader);
+                    self.visit(item, folder, reader, is_known);
                 }
             }
-            Input::Text(text) => reader.inspect(text),
+            Input::Text(text) => {
+                reader.inspect(text);
+                if !is_known
+                    && (text.starts_with(['/', '~'])
+                        || text.contains("..")
+                        || matches!(text.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()))
+                {
+                    self.paths_unknown = true;
+                }
+            }
             Input::Literal(_) => {}
         }
     }
@@ -402,8 +418,12 @@ fn resolve_inside(path: &Path, folder: &Path, may_enter_git: bool) -> Option<Pat
         .iter()
         .rev()
         .fold(resolved, |path, name| path.join(name));
-    (resolved.starts_with(&folder) && (may_enter_git || !resolved.starts_with(folder.join(".git"))))
-        .then_some(resolved)
+    let relative = resolved.strip_prefix(&folder).ok()?;
+    let is_git = relative
+        .components()
+        .next()
+        .is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+    (may_enter_git || !is_git).then_some(resolved)
 }
 
 struct Reader<'a> {
@@ -467,8 +487,13 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
     }
     let raw_input = input
         .as_ref()
-        .and_then(|fields| serde_json::to_string(fields).ok())
-        .and_then(|json| reader.show(&json, MAX_COMMAND))
+        .and_then(|fields| {
+            let mut buffer = [0; MAX_COMMAND];
+            let mut output = std::io::Cursor::new(buffer.as_mut_slice());
+            serde_json::to_writer(&mut output, fields).ok()?;
+            let length = output.position() as usize;
+            reader.show(std::str::from_utf8(&buffer[..length]).ok()?, MAX_COMMAND)
+        })
         .filter(|_| !reader.is_redacted);
     let mut is_whole = raw_input.is_some();
     let folder = actions
@@ -560,12 +585,16 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
         }
     }
     let is_read = READ_KINDS.contains(&tool_kind);
-    let resolved: Option<Vec<_>> = folders
-        .iter()
-        .chain(&paths)
-        .map(|path| resolve_inside(path, chat_folder, is_read))
-        .collect();
-    let stays_in_folder = !paths_unknown && (!is_change || !paths.is_empty()) && resolved.is_some();
+    let resolved: Option<Vec<_>> = if paths_unknown || !is_whole {
+        None
+    } else {
+        folders
+            .iter()
+            .chain(&paths)
+            .map(|path| resolve_inside(path, chat_folder, is_read))
+            .collect()
+    };
+    let stays_in_folder = (!is_change || !paths.is_empty()) && resolved.is_some();
     is_whole &= !reader.is_redacted
         && !reader.is_hidden
         && !paths_unknown
@@ -652,50 +681,56 @@ fn path(directory: &Path, id: &str, suffix: &str) -> Result<PathBuf> {
         .join(format!("{id}.{suffix}.json")))
 }
 
-pub(super) fn request(directory: &Path, turn_id: &str, id: &str) -> Result<PermissionRequest> {
-    let mut request: PermissionRequest =
-        wrapper::read_private(&path(directory, id, "request")?, MAX_RECORD_BYTES)?;
+fn read_request(file: &Path, turn_id: &str, id: &str) -> Result<Option<PermissionRequest>> {
+    let metadata = file.symlink_metadata()?;
+    if metadata.is_file() && metadata.len() > MAX_RECORD_BYTES as u64 {
+        return Ok(None);
+    }
+    let bytes = wrapper::read_private_bytes(file, MAX_RECORD_BYTES)?;
+    let Ok(mut request) = serde_json::from_slice::<PermissionRequest>(&bytes) else {
+        return Ok(None);
+    };
     if request.id != id || request.turn_id != turn_id || request.options.len() > 16 {
-        return Err(invalid(
-            "permission request identity or option budget mismatch",
-        ));
+        return Ok(None);
     }
     request.is_whole &= request.raw_input.is_some();
-    Ok(request)
+    Ok(Some(request))
+}
+
+pub(super) fn request(directory: &Path, turn_id: &str, id: &str) -> Result<PermissionRequest> {
+    read_request(&path(directory, id, "request")?, turn_id, id)?
+        .ok_or_else(|| invalid("invalid permission request record or identity"))
 }
 
 pub(super) fn create(directory: &Path, request: &PermissionRequest) -> Result<()> {
     let root = directory.join("permissions");
     private_dir(&root)?;
-    let count = std::fs::read_dir(&root)?
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".request.json")
-        })
-        .take(MAX_REQUESTS)
-        .count();
-    if count >= MAX_REQUESTS {
-        return Err(invalid("ACP permission request budget exhausted"));
+    let mut count = 0;
+    for entry in std::fs::read_dir(&root)? {
+        let name = entry?.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".request.json")) else {
+            continue;
+        };
+        if !is_closed(directory, id)? && !path(directory, id, "decision")?.try_exists()? {
+            count += 1;
+            if count == MAX_REQUESTS {
+                return Err(invalid("ACP permission request budget exhausted"));
+            }
+        }
     }
     let destination = path(directory, &request.id, "request")?;
-    if destination.exists() || request.options.is_empty() || request.options.len() > 16 {
+    if destination.try_exists()? || request.options.is_empty() || request.options.len() > 16 {
         return Err(invalid("duplicate or invalid ACP permission request"));
     }
     write_bounded(&destination, request, MAX_RECORD_BYTES)
 }
 
 pub(super) fn decision(directory: &Path, id: &str) -> Result<Option<PermissionDecision>> {
-    if path(directory, id, "request")?
-        .with_extension("invalid")
-        .exists()
-    {
+    if !path(directory, id, "request")?.try_exists()? {
         return Err(invalid("this request was set aside"));
     }
     let file = path(directory, id, "decision")?;
-    if !file.exists() {
+    if !file.try_exists()? {
         return Ok(None);
     }
     Ok(Some(wrapper::read_private(&file, MAX_RECORD_BYTES)?))
@@ -707,38 +742,57 @@ pub(super) fn close(directory: &Path, id: &str) -> Result<()> {
 }
 
 fn is_closed(directory: &Path, id: &str) -> Result<bool> {
-    Ok(path(directory, id, "closed")?.exists() || directory.join("result.json").exists())
+    Ok(path(directory, id, "closed")?.try_exists()?
+        || directory.join("result.json").try_exists()?)
 }
 
 pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionRequest>> {
     let root = directory.join("permissions");
-    if !root.exists() || directory.join("result.json").exists() {
+    if !root.try_exists()? || directory.join("result.json").try_exists()? {
         return Ok(Vec::new());
     }
     let mut requests = Vec::new();
+    let mut set_aside = 0;
+    let mut invalid_files = BTreeSet::new();
     for entry in std::fs::read_dir(&root)? {
-        let name = entry?.file_name();
-        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".request.json")) else {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.ends_with(".request.invalid") {
+            invalid_files.insert(entry.path());
+            continue;
+        }
+        let Some(id) = name.strip_suffix(".request.json") else {
             continue;
         };
-        if requests.len() >= MAX_REQUESTS {
-            break;
-        }
-        let pending = || -> Result<Option<PermissionRequest>> {
+        let file = entry.path();
+        if path(directory, id, "request").is_ok() {
             if is_closed(directory, id)? || decision(directory, id)?.is_some() {
-                return Ok(None);
+                continue;
             }
-            request(directory, turn_id, id).map(Some)
-        };
-        match pending() {
-            Ok(Some(card)) => requests.push(card),
-            Ok(None) => {}
-            Err(_) => {
-                let source = root.join(&name);
-                if std::fs::rename(&source, source.with_extension("invalid")).is_ok() {
-                    eprintln!("A permission request could not be read and was set aside.");
+            if let Some(request) = read_request(&file, turn_id, id)? {
+                if requests.len() < MAX_REQUESTS {
+                    requests.push(request);
                 }
+                continue;
             }
+        }
+        let destination = file.with_extension("invalid");
+        std::fs::rename(file, &destination)?;
+        invalid_files.insert(destination);
+        set_aside += 1;
+    }
+    if set_aside > 0 {
+        eprintln!("Set aside {set_aside} invalid permission request records.");
+    }
+    if invalid_files.len() > MAX_REQUESTS {
+        let mut oldest = invalid_files
+            .into_iter()
+            .map(|file| Ok((file.symlink_metadata()?.modified()?, file)))
+            .collect::<Result<Vec<_>>>()?;
+        oldest.sort_unstable();
+        for (_, file) in oldest.iter().take(oldest.len() - MAX_REQUESTS) {
+            std::fs::remove_file(file)?;
         }
     }
     requests.sort_by_key(|request| request.created_at_ms);
@@ -1612,6 +1666,137 @@ mod tests {
             assert!(!file.exists());
             assert!(decision(root.path(), &bad.id).is_err());
         }
+    }
+
+    #[test]
+    fn raw_input_is_bounded_before_parsing_or_display() {
+        let limit = 64 * 1024;
+        let mut input = format!("{{{}}}", " ".repeat(limit - 2));
+        assert!(raw_input::object(&input).is_some());
+        input.push(' ');
+        assert!(raw_input::object(&input).is_none());
+    }
+
+    #[test]
+    fn raw_input_keeps_numeric_spelling_and_rejects_malformed_containers() {
+        let input = r#" { "z": [ -0, 1.20E+3, true, null, {"x":"\\n"} ], "a": [] } "#;
+        let fields = raw_input::object(input).unwrap();
+        assert_eq!(
+            serde_json::to_string(&fields).unwrap(),
+            r#"{"a":[],"z":[-0,1.20E+3,true,null,{"x":"\\n"}]}"#
+        );
+        for invalid in [
+            r#"{"x":1,}"#,
+            r#"{"x":[1,]}"#,
+            r#"{"x":{"a":1,"\u0061":2}}"#,
+            "{} {}",
+            r#"{"x" 1}"#,
+            r#"{"x":[false true]}"#,
+        ] {
+            assert!(raw_input::object(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn nested_working_folders_are_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let input = format!(
+            "{}{{}}{}",
+            r#"{"cwd":".","next":"#.repeat(MAX_PATHS + 1),
+            "}".repeat(MAX_PATHS + 1)
+        );
+        let tool = json!({"title":"Read","kind":"read","rawInput": input});
+
+        let request = describe(&tool, root.path(), &Scrubber::default()).unwrap();
+
+        assert!(request.paths_unknown && !request.is_whole && !request.stays_in_folder);
+    }
+
+    #[test]
+    fn unknown_path_fields_need_a_decision() {
+        let root = tempfile::tempdir().unwrap();
+        for value in ["/other", "~user", "C:\\other", "d:relative", "a/../b"] {
+            let tool =
+                json!({"title":"Read","kind":"read","rawInput":{"batch":[{"target":[value]}]}});
+
+            let request = described(tool, root.path());
+
+            assert!(request.paths_unknown, "{value}");
+            assert_eq!(
+                disposition(&ChatPermissions::default(), true, &request),
+                Disposition::Ask
+            );
+        }
+    }
+
+    #[test]
+    fn io_errors_leave_requests_in_place() {
+        let (root, good) = fixture(true);
+        let file = path(root.path(), &good.id, "request").unwrap();
+        std::fs::create_dir(path(root.path(), &good.id, "decision").unwrap()).unwrap();
+
+        let result = pending(root.path(), "turn");
+
+        assert!(result.is_err());
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn set_aside_records_are_pruned_and_remain_closed() {
+        let (root, good) = fixture(true);
+        let mut ids = Vec::new();
+        for _ in 0..=MAX_REQUESTS {
+            let id = uuid::Uuid::new_v4().to_string();
+            write_json(&path(root.path(), &id, "request").unwrap(), &good).unwrap();
+            ids.push(id);
+        }
+
+        let cards = pending(root.path(), "turn").unwrap();
+        let retained = ids
+            .iter()
+            .filter(|id| {
+                path(root.path(), id, "request")
+                    .unwrap()
+                    .with_extension("invalid")
+                    .exists()
+            })
+            .count();
+
+        assert_eq!(cards.len(), 1);
+        assert_eq!(retained, MAX_REQUESTS);
+        assert!(ids.iter().all(|id| decision(root.path(), id).is_err()));
+    }
+
+    #[test]
+    fn only_pending_requests_consume_the_budget() {
+        let (root, first) = fixture(true);
+        answer(root.path(), "turn", &first.id, allow(1), true).unwrap();
+        for _ in 0..MAX_REQUESTS {
+            create(
+                root.path(),
+                &record(&uuid::Uuid::new_v4().to_string(), true),
+            )
+            .unwrap();
+        }
+        let next = record(&uuid::Uuid::new_v4().to_string(), true);
+        assert!(create(root.path(), &next).is_err());
+        let open = pending(root.path(), "turn").unwrap();
+        close(root.path(), &open[0].id).unwrap();
+
+        create(root.path(), &next).unwrap();
+
+        assert_eq!(pending(root.path(), "turn").unwrap().len(), MAX_REQUESTS);
+    }
+
+    #[test]
+    fn git_metadata_is_excluded_even_with_mixed_case() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let path = folder.join(".GiT/config");
+
+        assert!(resolve_inside(&path, folder, false).is_none());
+        assert!(resolve_inside(&path, folder, true).is_some());
+        assert!(resolve_inside(&folder.join(".GitHub/config"), folder, false).is_some());
     }
 
     #[test]
