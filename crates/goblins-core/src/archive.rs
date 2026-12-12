@@ -122,6 +122,7 @@ const ENDED_TURN_STATES: [&str; 3] = ["completed", "failed", "cancelled"];
 const TURNS_CURSOR: &str = "{\"ceo_turns\":true}";
 const DONE_CURSOR: &str = "{\"done\":true}";
 const STATE_FILE_FOLDER: &str = "pi-state";
+pub const KEPT_TURN_RETRY_MS: i64 = 7 * DAY_MS;
 
 pub const MOVED_WITH_A_TASK: [&str; 26] = [
     "task_message_receipts_v1",
@@ -700,7 +701,15 @@ fn remove_rows(db: &Connection, members: &Members) -> rusqlite::Result<()> {
             rusqlite::params_from_iter(values),
         )?;
     }
-    if let Some((chat, _)) = &members.turns {
+    for chat in &members.chats {
+        db.execute("DELETE FROM archive_kept_turns_v1 WHERE chat_id=?1", [chat])?;
+    }
+    if let Some((chat, turns)) = &members.turns {
+        let mut forget =
+            db.prepare("DELETE FROM archive_kept_turns_v1 WHERE chat_id=?1 AND turn_id=?2")?;
+        for turn in turns {
+            forget.execute(params![chat, turn])?;
+        }
         renumber_turns(db, chat)?;
     }
     db.execute("DELETE FROM archive_moved_v1", [])?;
@@ -1781,7 +1790,9 @@ fn oldest_ceo_turns(
     chat: &str,
     settled_before_ms: i64,
     keep_count: u32,
+    now_ms: i64,
 ) -> rusqlite::Result<Vec<(String, i64)>> {
+    let retry_before_ms = now_ms.saturating_sub(KEPT_TURN_RETRY_MS);
     let total: i64 = db.query_row(
         "SELECT count(*) FROM harness_turns WHERE chat_id=?1",
         [chat],
@@ -1790,9 +1801,9 @@ fn oldest_ceo_turns(
     let newest: Option<i64> =
         db.query_row("SELECT MAX(rowid) FROM harness_turns", [], |row| row.get(0))?;
     let kept: i64 = db.query_row(
-        "SELECT count(*) FROM archive_kept_turns_v1 k WHERE k.chat_id=?1
+        "SELECT count(*) FROM archive_kept_turns_v1 k WHERE k.chat_id=?1 AND k.kept_at_ms>?2
            AND EXISTS(SELECT 1 FROM harness_turns t WHERE t.chat_id=k.chat_id AND t.id=k.turn_id)",
-        [chat],
+        params![chat, retry_before_ms],
         |row| row.get(0),
     )?;
     let removable = total - kept - i64::from(keep_count.max(1));
@@ -1800,10 +1811,10 @@ fn oldest_ceo_turns(
         .prepare(
             "SELECT id,rowid,json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms')
              FROM harness_turns t WHERE chat_id=?1
-               AND NOT EXISTS(SELECT 1 FROM archive_kept_turns_v1 k WHERE k.chat_id=t.chat_id AND k.turn_id=t.id)
+               AND NOT EXISTS(SELECT 1 FROM archive_kept_turns_v1 k WHERE k.chat_id=t.chat_id AND k.turn_id=t.id AND k.kept_at_ms>?3)
              ORDER BY ordinal LIMIT ?2",
         )?
-        .query_map(params![chat, TURNS_PER_UNIT], |row| {
+        .query_map(params![chat, TURNS_PER_UNIT, retry_before_ms], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1856,14 +1867,27 @@ fn copiable(root: &Path, folders: &[String]) -> std::result::Result<Vec<(String,
 
 fn keep_turn_live(db: &Connection, chat: &str, turn: &str, why: &str, now_ms: i64) -> Result<Step> {
     db.execute(
-        "INSERT OR IGNORE INTO archive_kept_turns_v1(chat_id,turn_id,why,kept_at_ms) VALUES(?1,?2,?3,?4)",
+        "INSERT INTO archive_kept_turns_v1(chat_id,turn_id,why,kept_at_ms) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(chat_id,turn_id) DO UPDATE SET why=excluded.why,kept_at_ms=excluded.kept_at_ms",
         params![chat, turn, why, now_ms],
     )?;
     Ok(Step::Held {
         unit: Kind::Turns.unit(&format!("{chat}/{turn}")),
         cursor: Some(TURNS_CURSOR.to_owned()),
-        why: format!("{why}; the turn stays in the CEO chat and later turns move without it"),
+        why: format!(
+            "{why}; the turn stays in the CEO chat, later turns move without it and it is tried again in {} days",
+            KEPT_TURN_RETRY_MS / DAY_MS
+        ),
     })
+}
+
+pub(crate) fn kept_ceo_turns(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT count(*) FROM archive_kept_turns_v1 k
+           WHERE EXISTS(SELECT 1 FROM harness_turns t WHERE t.chat_id=k.chat_id AND t.id=k.turn_id)",
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn turns_step(
@@ -1883,7 +1907,7 @@ fn turns_step(
     else {
         return Ok(None);
     };
-    let mut batch = oldest_ceo_turns(db, &chat, settled_before_ms, keep_count)?;
+    let mut batch = oldest_ceo_turns(db, &chat, settled_before_ms, keep_count, now_ms)?;
     let Some((first_turn, _)) = batch.first().cloned() else {
         return Ok(None);
     };
@@ -2973,10 +2997,14 @@ mod tests {
     }
 
     async fn archive_collecting_held(archive: &Archive) -> Vec<String> {
+        archive_collecting_held_at(archive, NOW).await
+    }
+
+    async fn archive_collecting_held_at(archive: &Archive, now_ms: i64) -> Vec<String> {
         let mut cursor = None;
         let mut held = Vec::new();
         loop {
-            match archive.step(cursor.clone(), NOW).await.unwrap() {
+            match archive.step(cursor.clone(), now_ms).await.unwrap() {
                 Step::Examined(next) => cursor = Some(next),
                 Step::Working => {}
                 Step::Finished => return held,
@@ -3640,6 +3668,93 @@ mod tests {
 
         assert!(archive_collecting_held(&archive).await.is_empty());
         assert_eq!(ceo_ordinals(&store).await.len(), 102);
+    }
+
+    #[tokio::test]
+    async fn a_kept_ceo_turn_is_tried_again_after_a_week_and_moves_once_it_can_be_copied() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                with_ceo(db, &at, 120, 3);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let linked = root.join("chats/instance-ceo/turn-005");
+        std::fs::remove_dir_all(&linked).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::fs::write(root.join("elsewhere/journal.jsonl"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), &linked).unwrap();
+        let kept_at = || {
+            count(
+                &store,
+                "SELECT kept_at_ms FROM archive_kept_turns_v1 WHERE turn_id='turn-005'",
+            )
+        };
+
+        assert_eq!(
+            archive_collecting_held(&archive).await,
+            ["ceo_turns/ceo/turn-005"]
+        );
+        assert_eq!(kept_at().await, NOW);
+        assert_eq!(ceo_ordinals(&store).await.len(), 101);
+        assert!(
+            archive_collecting_held_at(&archive, NOW + 6 * DAY_MS)
+                .await
+                .is_empty()
+        );
+        assert_eq!(kept_at().await, NOW);
+
+        let retried = NOW + KEPT_TURN_RETRY_MS;
+        assert_eq!(
+            archive_collecting_held_at(&archive, retried).await,
+            ["ceo_turns/ceo/turn-005"]
+        );
+        assert_eq!(kept_at().await, retried);
+        assert!(
+            archive_collecting_held_at(&archive, retried + DAY_MS)
+                .await
+                .is_empty()
+        );
+        assert_eq!(ceo_ordinals(&store).await[0], (0, "turn-005".to_owned()));
+        assert_eq!(
+            store.call(|db, _| Ok(kept_ceo_turns(db)?)).await.unwrap(),
+            1
+        );
+
+        std::fs::remove_file(&linked).unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(linked.join("journal.jsonl"), "{\"turn\":\"turn-005\"}\n").unwrap();
+        assert!(
+            archive_collecting_held_at(&archive, retried + KEPT_TURN_RETRY_MS)
+                .await
+                .is_empty()
+        );
+
+        let live = ceo_ordinals(&store).await;
+        assert_eq!(live.len(), 100);
+        assert!(!live.iter().any(|(_, turn)| turn == "turn-005"));
+        assert!(
+            live.iter()
+                .enumerate()
+                .all(|(index, (ordinal, _))| *ordinal == index as i64)
+        );
+        assert!(!linked.exists());
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM archive_kept_turns_v1").await,
+            0
+        );
+        let moved = archive.read("turns", "ceo--turn-005").await.unwrap();
+        assert_eq!(moved.turns.len(), 1);
+        assert_eq!(moved.turns[0]["id"], "turn-005");
+        assert_eq!(
+            store.call(|db, _| Ok(kept_ceo_turns(db)?)).await.unwrap(),
+            0
+        );
     }
 
     #[tokio::test]
