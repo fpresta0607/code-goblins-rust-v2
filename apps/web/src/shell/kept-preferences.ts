@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ownerSessionRefused } from "../owner-session.ts";
 import { isWithinKeptBytes } from "../kept-limits.ts";
 import { ATTACHMENT_STORAGE_KEY } from "../chat-attachments.ts";
 import { DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY } from "../chat-drafts.ts";
@@ -6,6 +7,7 @@ import type { PreferenceStorage } from "./preferences.ts";
 
 const PATH = "/v2/ui-state";
 const PER_CHAT_KEY_BYTES = 64;
+const KEEPALIVE_BYTES = 64 * 1024;
 const KINDS: readonly { whole: string; prefix: string }[] = [
   { whole: DRAFT_STORAGE_KEY, prefix: "draft." },
   { whole: EDIT_STORAGE_KEY, prefix: "edits." },
@@ -47,8 +49,10 @@ export function engineKeeper(token: string, fetcher: typeof fetch = fetch): Kept
   const writer = crypto.randomUUID();
   const revisions = new Map<string, string>();
   let sequence = 0;
+  let outstanding = 0;
   const snapshot = async () => {
     const response = await fetcher(PATH, { cache: "no-store", redirect: "error", headers, signal: AbortSignal.timeout(2500) });
+    if (response.status === 403) throw new Error(ownerSessionRefused());
     if (!response.ok) throw new Error("Home state was not read");
     return keptSchema.parse(await response.json());
   };
@@ -60,15 +64,25 @@ export function engineKeeper(token: string, fetcher: typeof fetch = fetch): Kept
     },
     keep: async (key, value, isFinal = false) => {
       const change = { key, value, writer, sequence: ++sequence, base: revisions.get(key) ?? "" };
-      const response = await fetcher(PATH, {
-        method: "PUT",
-        keepalive: isFinal,
-        cache: "no-store",
-        redirect: "error",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify(change),
-        signal: AbortSignal.timeout(5000),
-      });
+      const body = JSON.stringify(change);
+      const bytes = isFinal ? new TextEncoder().encode(body).length : 0;
+      const keepalive = isFinal && outstanding + bytes < KEEPALIVE_BYTES;
+      if (keepalive) outstanding += bytes;
+      let response: Response;
+      try {
+        response = await fetcher(PATH, {
+          method: "PUT",
+          keepalive,
+          cache: "no-store",
+          redirect: "error",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body,
+          signal: AbortSignal.timeout(5000),
+        });
+      } finally {
+        if (keepalive) outstanding -= bytes;
+      }
+      if (response.status === 403) throw new Error(ownerSessionRefused());
       if (!isFinal && response.status === 409) {
         const state = await snapshot();
         revisions.set(key, state.revisions[key] ?? "");
@@ -138,14 +152,16 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
   };
   const kindOfKey = (key: string) => KINDS.find(({ prefix }) => key.startsWith(prefix));
 
+  const hashKey = async (key: string) => {
+    const kind = kindOfKey(key);
+    if (!kind) throw new Error("Home key is too long");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+    hashed.set(key, kind.prefix + "." + Array.from(new Uint8Array(digest, 0, 24), (byte) => byte.toString(16).padStart(2, "0")).join(""));
+  };
+
   const keepNow = async (key: string, value: string, isFinal = false) => {
     if (!isWithinKeptBytes(value)) throw new Error("Home entry is too large");
-    if (key.length > PER_CHAT_KEY_BYTES && !hashed.has(key)) {
-      const kind = kindOfKey(key);
-      if (!kind) throw new Error("Home key is too long");
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-      hashed.set(key, kind.prefix + "." + Array.from(new Uint8Array(digest, 0, 24), (byte) => byte.toString(16).padStart(2, "0")).join(""));
-    }
+    if (key.length > PER_CHAT_KEY_BYTES && !hashed.has(key)) await hashKey(key);
     await engine.keep(hashed.get(key) ?? key, value, isFinal);
   };
 
@@ -220,16 +236,18 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
     const grouped = chatsOf(value);
     if (!grouped) return;
     const before = known.get(whole) ?? new Map<string, string>();
+    for (const chat of before.keys()) {
+      const key = chatKey(prefix, chat);
+      if (grouped.has(chat) || (!isRead && chat !== changedChat && !waiting.has(key))) continue;
+      before.delete(chat);
+      queue(key, "");
+    }
     for (const [chat, entries] of grouped) {
       if (changedChat !== undefined && changedChat !== chat) continue;
       const serialized = JSON.stringify(entries);
       if (before.get(chat) === serialized) continue;
       before.set(chat, serialized);
       queue(chatKey(prefix, chat), JSON.stringify({ at: Date.now(), entries }));
-    }
-    if (changedChat !== undefined && !grouped.has(changedChat) && before.has(changedChat)) {
-      before.delete(changedChat);
-      queue(chatKey(prefix, changedChat), "");
     }
   };
 
@@ -238,12 +256,10 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
   const hydrate = async () => {
     try {
       entries = await engine.read().catch(() => engine.read());
-      isRead = true;
     } catch {
       setUnsaved(PATH, true);
-      return;
+      return false;
     }
-    setUnsaved(PATH, false);
     const kept = new Set(KINDS.flatMap(({ prefix }) => Object.keys(entries).filter((key) => key.startsWith(prefix))));
     for (const [key, value] of Object.entries(entries)) {
       if (!kept.has(key) && !KINDS.some(({ whole }) => whole === key)) local.setItem(key, value);
@@ -292,7 +308,7 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
               conflict(key, moved, error.saved);
               continue;
             }
-            waiting.set(key, moved);
+            if (!waiting.has(key)) waiting.set(key, moved);
             setUnsaved(key, true);
           }
         }
@@ -301,13 +317,16 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
       if (legacyLocal !== null && chatsOf(legacyLocal)?.size === 0) forget(whole);
       if (legacyKept !== undefined) {
         if (pending.size > 0) legacyEngineKeys.add(whole);
-        else { waiting.set(whole, ""); await send(whole); }
+        else waiting.set(whole, "");
       }
     }
+    return true;
   };
 
-  await hydrate();
-  if (!isRead) {
+  isRead = await hydrate();
+  if (isRead) {
+    for (const { whole } of KINDS) await send(whole);
+  } else {
     for (const { whole } of KINDS) memory.set(whole, local.getItem(whole) ?? "[]");
   }
 
@@ -337,18 +356,20 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
 
   const save = async () => {
     if (!isRead) {
-      await hydrate();
-      if (!isRead) return;
-      const edits = new Map(waiting);
-      waiting.clear();
-      for (const [key, value] of edits) {
-        if (entries[key] !== undefined && entries[key] !== value) {
-          conflict(key, value, entries[key]);
-        } else {
-          waiting.set(key, value);
-          apply(key, value);
-        }
+      if (!(await hydrate())) return;
+      for (const key of waiting.keys()) {
+        if (key.length > PER_CHAT_KEY_BYTES && !hashed.has(key)) await hashKey(key);
       }
+      for (const [key, value] of waiting) {
+        if (KINDS.some(({ whole }) => key === whole)) continue;
+        const saved = entries[hashed.get(key) ?? key];
+        if (saved !== undefined && saved !== value) {
+          waiting.delete(key);
+          conflict(key, value, saved);
+        } else apply(key, value);
+      }
+      isRead = true;
+      setUnsaved(PATH, false);
       generation++;
       notify();
     }

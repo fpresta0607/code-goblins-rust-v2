@@ -5,6 +5,12 @@ import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT } from "../chat
 import { engineKeeper, openKeptPreferences, type KeptEngine } from "./kept-preferences.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((finish) => { resolve = finish; });
+  return { promise, resolve };
+}
+
 function memory(entries: Record<string, string> = {}): PreferenceStorage & { stored: Map<string, string>; forget: (key: string) => void } {
   const stored = new Map<string, string>(Object.entries(entries));
   return { stored, getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => void stored.set(key, value), forget: (key) => void stored.delete(key) };
@@ -270,20 +276,32 @@ test("clearing a draft after a refused migration cannot restore the old engine c
   assert.equal(preferences.isUnsaved(), false);
 });
 
-test("local eviction preserves the engine entry until an explicit clear", async () => {
-  const { preferences, kept, answer } = await opened({ "draft.old": stored(1, ["old", "first"]) });
+test("three hundred chats in turn stay within the engine limit and restore the latest thirty", { timeout: 5000 }, async () => {
+  const kept = new Map<string, string>();
+  let refused = false;
+  const keeper: KeptEngine = {
+    read: async () => Object.fromEntries(kept),
+    keep: async (key, value) => {
+      if (!value) kept.delete(key);
+      else if (!kept.has(key) && kept.size >= 256) {
+        refused = true;
+        throw new Error("full");
+      } else kept.set(key, value);
+    },
+  };
+  const preferences = await openKeptPreferences(keeper, memory(), () => {});
   const drafts = createDraftStore(preferences.storage);
 
-  for (let index = 0; index < STORED_DRAFT_COUNT; index++) {
+  for (let index = 0; index < 300; index++) {
     drafts.write("chat-" + index, "new");
-    await answer();
+    await preferences.flush();
   }
-  await answer();
+  const restored = await openKeptPreferences(keeper, memory(), () => {});
 
-  assert.equal(kept.has("draft.old"), true);
-  drafts.write("old", "");
-  await answer();
-  assert.equal(kept.has("draft.old"), false);
+  assert.equal(refused, false);
+  assert.equal(kept.size, STORED_DRAFT_COUNT);
+  assert.equal(createDraftStore(restored.storage).read("chat-269"), "");
+  assert.equal(createDraftStore(restored.storage).read("chat-299"), "new");
 });
 
 test("maximum length chat ids have distinct bounded keys that survive restart and clear", { timeout: 5000 }, async () => {
@@ -451,4 +469,80 @@ test("recovering hydration keeps an offline edit beside a different saved draft"
   assert.deepEqual(fake.sent, []);
   assert.match(preferences.conflict()?.mine ?? "", /offline/);
   assert.match(preferences.conflict()?.saved ?? "", /saved/);
+});
+
+test("an offline edit to a hashed chat waits for the owner after hydration", { timeout: 5000 }, async () => {
+  const chat = "long".repeat(20);
+  const kept = new Map<string, string>();
+  let offline = false;
+  const keeper: KeptEngine = {
+    read: async () => {
+      if (offline) throw new Error("offline");
+      return Object.fromEntries(kept);
+    },
+    keep: async (key, value) => { kept.set(key, value); },
+  };
+  const first = await openKeptPreferences(keeper, memory(), () => {});
+  createDraftStore(first.storage).write(chat, "saved");
+  await first.flush();
+  offline = true;
+  const next = await openKeptPreferences(keeper, memory(), () => {});
+  createDraftStore(next.storage).write(chat, "mine");
+
+  offline = false;
+  await next.flush();
+
+  assert.match(next.conflict()?.mine ?? "", /mine/);
+  assert.match(next.conflict()?.saved ?? "", /saved/);
+  assert.match([...kept.values()][0], /saved/);
+});
+
+test("typing during a stalled legacy migration cannot replace a saved draft", { timeout: 5000 }, async () => {
+  const local = memory({ [DRAFT_STORAGE_KEY]: '[["old","legacy"]]' });
+  const started = deferred();
+  const release = deferred();
+  const sent: string[] = [];
+  let offline = true;
+  const preferences = await openKeptPreferences({
+    read: async () => {
+      if (offline) throw new Error("offline");
+      return { "draft.ceo": stored(1, ["ceo", "saved"]), "draft.other": stored(2, ["other", "unchanged"]) };
+    },
+    keep: async (key) => {
+      sent.push(key);
+      started.resolve();
+      await release.promise;
+    },
+  }, local, local.forget);
+  offline = false;
+  const saving = preferences.flush();
+  await started.promise;
+
+  createDraftStore(preferences.storage).write("ceo", "typed");
+  release.resolve();
+  await saving;
+
+  assert.deepEqual(sent, ["draft.old"]);
+  assert.match(preferences.conflict()?.mine ?? "", /typed/);
+  assert.match(preferences.conflict()?.saved ?? "", /saved/);
+});
+
+test("only final writes within the outstanding UTF-8 keepalive budget use it", { timeout: 5000 }, async () => {
+  const flags: boolean[] = [];
+  const gate = deferred();
+  const keeper = engineKeeper("owner", async (_, init) => {
+    flags.push(Boolean(init?.keepalive));
+    await gate.promise;
+    return new Response(null, { status: 204 });
+  });
+  const large = "文".repeat(22000);
+  const half = "文".repeat(11000);
+
+  const writes = [keeper.keep("large", large, true), keeper.keep("one", half, true), keeper.keep("two", half, true)];
+  gate.resolve();
+  await Promise.all(writes);
+  await keeper.keep("three", half, true);
+  await keeper.keep("large", large);
+
+  assert.deepEqual(flags, [false, true, false, true, false]);
 });

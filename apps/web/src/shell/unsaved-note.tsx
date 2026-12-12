@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
+import { expiredSession } from "../owner-session";
 import { TextButton } from "../ui/text-button";
 import { describeCopy } from "./kept-preferences";
 import { unsavedPreferences } from "./preferences";
+import { LAUNCH_AGAIN_PATH } from "./session-closed";
 
 export function UnsavedNote() {
   const choice = useSyncExternalStore(unsavedPreferences.subscribe, unsavedPreferences.conflict);
@@ -16,10 +18,14 @@ export function UnsavedNote() {
       </section>
     );
   }
+  const retry = () => {
+    if (expiredSession() === "shell") window.location.assign(LAUNCH_AGAIN_PATH);
+    else void unsavedPreferences.flush();
+  };
   return (
     <div role="status" data-note="unsaved" className="fixed bottom-2 right-2 z-20 rounded-control bg-surface px-2 py-1 text-xs text-danger">
       Drafts and layout are not saved to the engine
-      <TextButton onClick={() => void unsavedPreferences.flush()}>Try again</TextButton>
+      {expiredSession() === "browser" ? ". Run goblinsd open." : <TextButton onClick={retry}>Try again</TextButton>}
     </div>
   );
 }
