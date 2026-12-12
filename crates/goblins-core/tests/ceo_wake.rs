@@ -1241,16 +1241,27 @@ async fn an_answer_the_ceo_already_read_does_not_wake_it() {
 
 #[tokio::test]
 async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
-    for (decision, line) in [
+    for (decision, client, line) in [
         (
             ProposalDecision::Approve,
+            Client::Desktop,
             r#"- The owner approved your proposal for plan plan-1 "Portfolio"."#,
         ),
         (
             ProposalDecision::Decline {
                 note: Some("Split \"it\" in two".into()),
             },
+            Client::Desktop,
             r#"- The owner declined your proposal for plan plan-1 "Portfolio". Owner note: "Split \"it\" in two"."#,
+        ),
+        (
+            ProposalDecision::Decline {
+                note: Some("Review later".into()),
+            },
+            Client::Phone {
+                device_id: "phone".into(),
+            },
+            r#"- The owner declined your proposal for plan plan-1 "Portfolio". Phone note: "Review later"."#,
         ),
     ] {
         let f = Fixture::started().await;
@@ -1261,12 +1272,7 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
         f.tick().await;
         let before_answer = f.wakes().await.len();
         f.proposals
-            .resolve(
-                "proposal-1".into(),
-                decision,
-                None,
-                goblins_core::decided_by::Client::Desktop,
-            )
+            .resolve("proposal-1".into(), decision, Some(1), client)
             .await
             .unwrap();
 

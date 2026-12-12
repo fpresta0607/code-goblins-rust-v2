@@ -803,6 +803,10 @@ impl AgentService {
 
     /// The live registry, or the starter data when it cannot be fetched. A
     /// fetched copy is reused for a while, and a failure is retried sooner.
+    pub async fn registry_agents(&self) -> Result<Vec<AgentManifest>> {
+        Ok(self.registry().await?.agents)
+    }
+
     async fn registry(&self) -> Result<RegistryView> {
         let mut cached = self.registry.lock().await;
         if let Some((fetched, view)) = &*cached {

@@ -31,9 +31,9 @@ use goblins_core::{
         SandboxMode, TakeoverRequest, TurnRequest,
     },
     integrations::{CatalogDocument, RouteRequest},
-    mcp::McpCallRequest,
+    mcp::{McpCallRecord, McpCallRequest},
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
-    projects::{AddNote, NoteWriter, RegisterProject, WriteContext},
+    projects::{AddNote, ContextEntry, NoteAuthor, NoteWriter, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
@@ -380,10 +380,17 @@ async fn delete_speech(
     Ok(Json(json!({"deleted":true})))
 }
 
-async fn acp_registry() -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"agents": crate::acp_registry::discover().await?}),
-    ))
+async fn acp_registry(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let agents = match client {
+        Client::Phone { .. } => {
+            crate::acp_registry::listings(c.app.agents.registry_agents().await?)
+        }
+        Client::Desktop => crate::acp_registry::discover().await?,
+    };
+    Ok(Json(json!({"agents": agents})))
 }
 
 /// Every dependency as found or missing with its version, whether a CEO is
@@ -774,23 +781,8 @@ async fn approve_portfolio_proposal(
     };
     let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
     c.check_chat_access(&proposal.chat_id, &client).await?;
-    if matches!(client, Client::Phone { .. }) {
-        for node in &proposal.spec.nodes {
-            if let Some(task) = &node.follows {
-                c.check_task_access(task, &client).await?;
-            } else if ["worker", "reviewer"]
-                .iter()
-                .any(|role| node.task[*role]["sandbox"]["mode"] == "outside_sandbox")
-            {
-                return Err(HarnessError::Forbidden(
-                    "a phone can only approve sandboxed work".into(),
-                )
-                .into());
-            }
-        }
-    }
-    if proposal.status == ProposalStatus::Pending {
-        validate_task_templates(&c, &proposal.spec).await?;
+    if proposal.status == ProposalStatus::Pending || matches!(client, Client::Phone { .. }) {
+        validate_task_templates(&c, &proposal.spec, &client).await?;
     }
     Ok(Json(serde_json::to_value(
         c.app
@@ -855,13 +847,18 @@ async fn portfolio_plans(
 }
 /// The typed checks every plan passes before admission, whether the owner
 /// submits it directly or approves a stored proposal.
-async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result<()> {
+async fn validate_task_templates(
+    c: &Control,
+    spec: &PlanSpec,
+    client: &Client,
+) -> anyhow::Result<()> {
     for node in &spec.nodes {
         ensure!(
             node.task.is_object() && node.task.get("id").is_none(),
             "portfolio tasks must omit id"
         );
         if let Some(held) = &node.follows {
+            c.check_task_access(held, client).await?;
             let task = c.app.tasks.get(held).await?;
             c.app.projects.get(&task.project_id).await?;
             ensure!(
@@ -874,6 +871,20 @@ async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result
         template["id"] = json!("portfolio-validation");
         let task: TaskRequest =
             serde_json::from_value(template).context("invalid portfolio task template")?;
+        if matches!(client, Client::Phone { .. })
+            && ![task.worker.sandbox.mode, task.reviewer.sandbox.mode]
+                .into_iter()
+                .all(|mode| {
+                    matches!(
+                        mode,
+                        SandboxMode::ProjectWrite | SandboxMode::ProjectReadonly
+                    )
+                })
+        {
+            return Err(
+                HarnessError::Forbidden("a phone can only approve sandboxed work".into()).into(),
+            );
+        }
         c.app.projects.get(&task.project_id).await?;
         ensure!(
             !task.title.trim().is_empty()
@@ -888,7 +899,7 @@ async fn submit_portfolio_plan(
     State(c): State<Control>,
     Json(spec): Json<PlanSpec>,
 ) -> ApiResult<Json<Value>> {
-    validate_task_templates(&c, &spec).await?;
+    validate_task_templates(&c, &spec, &Client::Desktop).await?;
     Ok(Json(
         json!({"plan": c.app.portfolio_queue.submit(spec).await?}),
     ))
@@ -1287,8 +1298,27 @@ async fn clear_repository_index(
     c.app.projects.clear_repository_index(&id).await?;
     Ok(Json(json!({"cleared":true})))
 }
-async fn context(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"entries":c.app.projects.context(&id).await?})))
+async fn visible_notes(
+    c: &Control,
+    client: &Client,
+    mut notes: Vec<ContextEntry>,
+) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. }) {
+        let visible = c.app.chats.sandboxed_chat_ids().await?;
+        notes.retain(|note| {
+            note.author == NoteAuthor::Owner
+                || note.chat_id.as_ref().is_some_and(|id| visible.contains(id))
+        });
+    }
+    Ok(Json(json!({"entries":notes})))
+}
+
+async fn context(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    visible_notes(&c, &client, c.app.projects.context(&id).await?).await
 }
 async fn write_context(
     State(c): State<Control>,
@@ -1315,11 +1345,15 @@ struct SearchQuery {
 }
 async fn search_context(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Query(q): Query<SearchQuery>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"entries":c.app.projects.search_context(q.project_id.as_deref(),&q.q).await?}),
-    ))
+    let notes = c
+        .app
+        .projects
+        .search_context(q.project_id.as_deref(), &q.q)
+        .await?;
+    visible_notes(&c, &client, notes).await
 }
 async fn worktrees(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(
@@ -1782,8 +1816,23 @@ async fn mcp_disconnect(
     c.app.mcp.disconnect(&id).await?;
     Ok(Json(json!({"disconnected":id})))
 }
-async fn approvals(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"approvals":c.app.mcp.approvals().await?})))
+fn mcp_status(call: &McpCallRecord) -> Value {
+    json!({"server_id":call.server_id,"tool":call.tool,"state":call.state,"created_at_ms":call.created_at_ms})
+}
+
+async fn approvals(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let approvals = c.app.mcp.approvals().await?;
+    if matches!(client, Client::Phone { .. }) {
+        let statuses = approvals
+            .iter()
+            .map(|approval| mcp_status(&approval.call))
+            .collect::<Vec<_>>();
+        return Ok(Json(json!({"approvals":statuses})));
+    }
+    Ok(Json(json!({"approvals":approvals})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2289,7 +2338,7 @@ impl Control {
         Ok(edits)
     }
 
-    async fn check_task_access(&self, id: &str, client: &Client) -> ApiResult<()> {
+    async fn check_task_access(&self, id: &str, client: &Client) -> anyhow::Result<()> {
         if matches!(client, Client::Phone { .. }) && !self.app.tasks.task_is_contained(id).await? {
             return Err(HarnessError::Forbidden(
                 "a phone can only use a task that runs inside the sandbox".into(),
@@ -2485,20 +2534,29 @@ async fn cancel_gate(
 }
 async fn mcp_operations(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Query(q): Query<ProjectQuery>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"operations":c.app.mcp.operations(&q.project_id).await?}),
-    ))
+    let operations = c.app.mcp.operations(&q.project_id).await?;
+    if matches!(client, Client::Phone { .. }) {
+        let statuses = operations.iter().map(mcp_status).collect::<Vec<_>>();
+        return Ok(Json(json!({"operations":statuses})));
+    }
+    Ok(Json(json!({"operations":operations})))
 }
 async fn mcp_operation(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, operation)): Path<(String, String)>,
     Query(q): Query<ProjectQuery>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"operation":c.app.mcp.operation(&q.project_id,&id,&operation).await?}),
-    ))
+    let operation = c.app.mcp.operation(&q.project_id, &id, &operation).await?;
+    if matches!(client, Client::Phone { .. }) {
+        return Ok(Json(
+            json!({"operation":operation.as_ref().map(mcp_status)}),
+        ));
+    }
+    Ok(Json(json!({"operation":operation})))
 }
 async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
     let snapshot = c.app.catalog.catalog().await?;

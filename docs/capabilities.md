@@ -37,7 +37,14 @@ This describes the implemented standalone workspace, not every possible feature 
   Both phone gateways show and accept answers to questions only when the engine can identify a sandboxed chat that asked them.
   This includes a held Away step, which belongs to the CEO chat that raised it.
   The phone can switch Away on and off and see decision numbers and reconsideration links in its report.
-  The phone's Away reconsideration text and its proposal decline note reach the CEO as labelled notes that grant no permission and give no instructions.
+  The phone can ask the CEO to reconsider an Away decision or decline a proposal with a note, even for an outside-sandbox CEO.
+  Both messages reach the CEO as labelled notes that grant no permission and give no instructions.
+  The wake and the bridge identify a decline note from a phone.
+  The phone can approve a proposal only from a sandboxed chat, with sandboxed workers, reviewers and follow-up tasks.
+  The phone can list and search project context notes written by the owner or by an identified sandboxed chat.
+  Only the desktop can write, pin or delete owner notes.
+  For managed MCP operations and approvals the phone sees only the server, tool name, state and creation time.
+  The phone can disconnect an MCP server but cannot discover its tools, call them, decide approvals or send browser actions.
   The phone can see shows, key requests and proposals from sandboxed chats and inspect, resume or land sandboxed tasks.
   The phone can see and decide an overlap only if both tasks run inside the sandbox.
   Session, workflow, plan and gate lists give the phone status information without commands or output.

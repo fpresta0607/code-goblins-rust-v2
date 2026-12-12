@@ -146,6 +146,7 @@ struct ProposalAnswer {
     title: String,
     decision: String,
     note: Option<String>,
+    is_from_phone: bool,
 }
 
 struct Stall {
@@ -661,9 +662,11 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
     )?;
     let proposals = db
         .prepare(
-            "SELECT json_extract(p.body,'$.spec.id'),json_extract(p.body,'$.spec.title'),r.decision,r.note
+            "SELECT json_extract(p.body,'$.spec.id'),json_extract(p.body,'$.spec.title'),r.decision,r.note,
+                    COALESCE(json_extract(d.client,'$.client')='phone',0)
              FROM portfolio_proposal_resolutions_v1 r
              JOIN portfolio_proposals_v1 p ON p.id=r.proposal_id
+             LEFT JOIN decided_by_v1 d ON d.kind='proposal' AND d.subject=json_array(r.proposal_id)
              WHERE r.seq>?1 AND r.seq<=?2
                AND (json_extract(p.body,'$.chat_id')=?3 OR json_extract(p.body,'$.chat_id') IN
                     (SELECT chat_id FROM portfolio_ceo_history_v1))
@@ -677,6 +680,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
                     title: row.get(1)?,
                     decision: row.get(2)?,
                     note: row.get(3)?,
+                    is_from_phone: row.get(4)?,
                 })
             },
         )?
@@ -986,10 +990,15 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
                 .proposals
                 .iter()
                 .map(|proposal| {
+                    let source = if proposal.is_from_phone {
+                        "Phone"
+                    } else {
+                        "Owner"
+                    };
                     let note = proposal
                         .note
                         .as_deref()
-                        .map(|note| format!(" Owner note: {}.", quoted(note)))
+                        .map(|note| format!(" {source} note: {}.", quoted(note)))
                         .unwrap_or_default();
                     format!(
                         "The owner {} your proposal for plan {} {}.{note}",

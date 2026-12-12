@@ -509,7 +509,14 @@ impl BridgeService {
                 json!({"proposal_id":proposal.id,"status":"approved","plan_id":proposal.spec.id})
             }
             ProposalStatus::Declined { note, .. } => {
-                json!({"proposal_id":proposal.id,"status":"declined","owner_note":note})
+                if matches!(
+                    proposal.decided_by,
+                    Some(crate::decided_by::Client::Phone { .. })
+                ) {
+                    json!({"proposal_id":proposal.id,"status":"declined","phone_note":note})
+                } else {
+                    json!({"proposal_id":proposal.id,"status":"declined","owner_note":note})
+                }
             }
         })
     }

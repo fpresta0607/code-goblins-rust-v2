@@ -36,7 +36,13 @@ pub async fn discover() -> Result<Vec<AgentListing>> {
 // The same parser reads the embedded starter set, so a listed agent and a
 // seeded one share one manifest type and one path to a catalog profile.
 fn parse(body: &[u8]) -> Result<Vec<AgentListing>> {
-    let mut entries: Vec<_> = parse_registry(body)?
+    Ok(listings(parse_registry(body)?))
+}
+
+pub(crate) fn listings(
+    agents: Vec<goblins_core::integrations::AgentManifest>,
+) -> Vec<AgentListing> {
+    let mut entries: Vec<_> = agents
         .into_iter()
         .map(|agent| AgentListing {
             distributions: agent.distribution.kinds(),
@@ -47,7 +53,7 @@ fn parse(body: &[u8]) -> Result<Vec<AgentListing>> {
         })
         .collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
-    Ok(entries)
+    entries
 }
 
 #[cfg(test)]
