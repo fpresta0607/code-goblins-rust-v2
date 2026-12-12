@@ -66,10 +66,11 @@ for line in sys.stdin:
 "#;
 
 const QUEST_CHECKS_SHAPE: &str = r#"{
-  "mirrors": "apps/web/src/settings-api.ts:323-367 questChecksSchema, read at line 623",
-  "refine": "settings-api.ts:360-366: step ids are unique and depends_on names only earlier stages",
+  "mirrors": "apps/web/src/settings-api.ts questChecksSchema",
+  "refine": "step ids are unique and depends_on names only earlier stages",
   "shape": {"object": {
     "tier": {"enum": ["mechanical", "standard", "deep", "critical"]},
+    "acceptance_checks": {"array": "text"},
     "stages": {"array": {"object": {
       "step_id": "id",
       "kind": {"enum": ["plan", "implement", "verify", "repair", "review", "product_test", "security_review", "adversarial_test"]},
@@ -88,7 +89,7 @@ const QUEST_CHECKS_SHAPE: &str = r#"{
             "findings": {"array": "text"},
             "attachments": {"array": {"object": {"name": "text", "sha256": "sha256"}}}
           }, "optional": ["command", "output", "attachments"]}
-        }, "optional": ["summary"]},
+        }, "optional": ["summary", "commit"]},
         "not_run": {"object": {
           "id": "id",
           "name": "text",
@@ -708,6 +709,11 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
     .unwrap()
     .trim()
     .to_owned();
+    assert_eq!(
+        clean["acceptance_checks"],
+        json!(["the notes are read", "nothing changes", "the checks pass"])
+    );
+    assert!(clean["stages"][0]["checks"][0].get("commit").is_none());
     let verify = &clean["stages"][2];
     assert_eq!(verify["kind"], "verify");
     for check in verify["checks"].as_array().unwrap() {
@@ -742,15 +748,14 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
 
     let dirty = f.call("GET", "/v2/tasks/dirty/checks", None).await.1;
 
-    let problems = problems_against(QUEST_CHECKS_SHAPE, &dirty);
-    assert!(!problems.is_empty(), "{dirty}");
-    assert!(
-        problems
-            .iter()
-            .all(|problem| problem.starts_with("$.stages[2].checks[")
-                && problem.ends_with("].commit is missing")),
-        "{problems:?}"
+    assert_eq!(
+        problems_against(QUEST_CHECKS_SHAPE, &dirty),
+        Vec::<String>::new(),
+        "{dirty}"
     );
+    for check in dirty["stages"][2]["checks"].as_array().unwrap() {
+        assert!(check.get("commit").is_none(), "{check}");
+    }
     let rule = dirty["stages"][2]["checks"]
         .as_array()
         .unwrap()
