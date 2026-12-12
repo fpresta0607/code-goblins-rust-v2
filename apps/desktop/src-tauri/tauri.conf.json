@@ -43,9 +43,15 @@
     },
     "linux": {
       "deb": {
+        "files": {
+          "/usr/share/code-goblins/code-goblins.apparmor": "linux/code-goblins.apparmor"
+        },
+        "postInstallScript": "linux/apparmor.sh",
+        "preRemoveScript": "linux/apparmor.sh",
         "depends": [
           "git",
           "bubblewrap",
+          "libasound2t64 | libasound2",
           "passt",
           "xvfb"
         ]

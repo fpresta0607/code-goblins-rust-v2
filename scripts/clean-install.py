@@ -21,7 +21,7 @@ STAGES = ("boot", "clean", "installed", "desktop", "machine", "denied", "depende
           "agents", "terminal", "reopened", "recovered", "stopped", "removed", "retained")
 VERSION = re.compile(r"v?\d{1,3}\.\d{1,3}\.\d{1,3}")
 FINISH = re.compile(rb"(?:^|\n)(complete|failed)\r?\n\Z")
-EVENT = re.compile(r"driver: (?:desktop exited -?\d{1,3}|(?:guest|desktop) "
+EVENT = re.compile(r"driver: (?:browser sandbox unavailable|desktop exited -?\d{1,3}|(?:guest|desktop) "
                    r"(?:ValueError|CalledProcessError|TimeoutExpired|TimeoutError|FileNotFoundError|PermissionError|"
                    r"TypeError|AttributeError|RuntimeError|Error|OSError|NotImplementedError|Exception) at \d{1,4})")
 
@@ -205,12 +205,18 @@ def guest(package_hash, version, browser):
     home = Path("/home/fixture")
     require(not home.exists(), "guest user already exists")
     assert_absent(home)
+    restriction = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+    profiles = Path("/sys/kernel/security/apparmor/profiles")
+    require(restriction.read_text().strip() == "1" and "code-goblins " not in profiles.read_text(),
+            "expected stock Ubuntu namespace restrictions")
     print("clean")
     os.environ["DEBIAN_FRONTEND"] = "noninteractive"
     run("apt-get", "update")
     run("apt-get", "install", "-y", "--no-install-recommends", package)
     require(run("dpkg-query", "-W", "-f", "${Status} ${Version}", "code-goblins") == "install ok installed " + version,
             "package installation failed")
+    require(restriction.read_text().strip() == "1" and "code-goblins " in profiles.read_text(),
+            "expected package-scoped sandbox support")
     print("installed")
     run("apt-get", "install", "-y", "--no-install-recommends", "openbox", "dbus-x11", "xauth", "xdotool",
         "python3-pyatspi", "at-spi2-core", "pkexec", "polkitd", "fonts-dejavu-core")
@@ -239,6 +245,8 @@ def guest(package_hash, version, browser):
     retained = {path: digest(path) for path in files}
     versions = [run("node", "--version"), run("npm", "--version"), run(RUNTIME / "herdr-core", "--version").split()[-1]]
     run("apt-get", "remove", "-y", "code-goblins")
+    require(restriction.read_text().strip() == "1" and "code-goblins " not in profiles.read_text()
+            and not os.path.lexists("/etc/apparmor.d/code-goblins"), "package sandbox policy remains")
     require(not shutil.which("goblins-desktop") and not RUNTIME.exists(), "package files remain")
     print("removed")
     for path, expected in retained.items():
@@ -328,6 +336,17 @@ def cli(*arguments):
     return run(RUNTIME / "goblinsd", "--state-dir", STATE, *arguments)
 
 
+def check_browser_offer(report):
+    browser, = [row for row in report["dependencies"] if row["id"] == "browser"]
+    if browser["detail"] == "Browser previews are unavailable without a working Bubblewrap sandbox":
+        print("driver: browser sandbox unavailable")
+        raise ValueError("browser sandbox unavailable")
+    require(not browser["found"] and browser["detail"] == "Install the pinned browser in Setup",
+            "expected an uninstalled browser")
+    require(any(step["id"] == "parts" and "browser" in step["prepares"] for step in report["preparation"]),
+            "setup did not offer the browser")
+
+
 def setup(browser):
     dependencies = {row["id"]: row for row in json.loads(cli("setup"))["dependencies"]}
     require(dependencies["herdr_core"]["is_current"] is True, "packaged Herdr did not answer")
@@ -373,6 +392,8 @@ def desktop(browser):
     process = launch()
     install = card(process, "Install")
     print("machine")
+    if browser != "unavailable":
+        check_browser_offer(json.loads(cli("setup")))
     require(install.doAction(0), "install was not pressed")
     approved = card(process, "Install", refusal=True)
     require(Path("/run/clean-decisions/denied").is_file(), "install was not denied")

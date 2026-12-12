@@ -87,6 +87,22 @@ class CleanInstallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "packaged Herdr"):
                 DRIVER.setup("unavailable")
 
+    def test_clean_browser_must_be_offered_before_pressing_install(self):
+        browser = {"id": "browser", "found": False, "detail": "Install the pinned browser in Setup"}
+        step = {"id": "parts", "prepares": ["browser"]}
+        report = {"dependencies": [browser], "preparation": [step]}
+        DRIVER.check_browser_offer(report)
+        for changed in ({"found": True}, {"detail": "The browser download failed"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                DRIVER.check_browser_offer({**report, "dependencies": [browser | changed]})
+        for steps in ([], [{"id": "install", "prepares": ["browser"]}], [{"id": "parts", "prepares": ["herdr_core"]}]):
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                DRIVER.check_browser_offer({**report, "preparation": steps})
+        browser["detail"] = "Browser previews are unavailable without a working Bubblewrap sandbox"
+        with patch("sys.stdout", new_callable=io.StringIO) as output, self.assertRaises(ValueError):
+            DRIVER.check_browser_offer({"dependencies": [browser], "preparation": []})
+        self.assertIn("driver: browser sandbox unavailable", output.getvalue())
+
     def test_desktop_services_cannot_write_into_the_measurement_stream(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(DRIVER.subprocess, "run") as start:
             home = Path(directory)

@@ -104,7 +104,17 @@ class CheckLinuxPackageTests(unittest.TestCase):
         self.assertEqual(CHECK.problems(package, self.herdr, self.config), [])
 
     def test_the_release_config_makes_the_package_depend_on_what_the_engine_runs(self):
-        self.assertEqual(set(CHECK.required()), {"git", "bubblewrap", "passt", "xvfb"})
+        self.assertEqual(set(CHECK.required()), {"git", "bubblewrap", "passt", "xvfb", "libasound2t64 | libasound2"})
+
+    def test_browser_audio_dependency_keeps_the_native_and_time64_package_names(self):
+        self.config.write_text(json.dumps({"bundle": {"linux": {"deb": {"depends": ["libasound2t64 | libasound2"]}}}}))
+        package = self.package("libasound2t64 | libasound2", self.complete())
+        self.assertEqual(CHECK.problems(package, self.herdr, self.config), [])
+        for broken in ("libasound2", "libasound2t64, libasound2"):
+            with self.subTest(broken=broken):
+                package = self.package(broken, self.complete())
+                self.assertEqual(CHECK.problems(package, self.herdr, self.config),
+                                 ["Depends does not name libasound2t64 | libasound2"])
 
 
 class PinnedHerdrCoreTests(unittest.TestCase):

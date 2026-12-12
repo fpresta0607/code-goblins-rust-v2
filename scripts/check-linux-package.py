@@ -16,10 +16,8 @@ def required(config=CONFIG):
     return json.loads(Path(config).read_text(encoding="utf-8"))["bundle"]["linux"]["deb"]["depends"]
 
 
-def named(depends):
-    return {re.split(r"[\s(:]", choice.strip(), maxsplit=1)[0]
-            for group in depends.split(",") if group.strip()
-            for choice in group.split("|")}
+def alternatives(group):
+    return {re.split(r"[\s(:]", choice.strip(), maxsplit=1)[0] for choice in group.split("|")}
 
 
 def digest(stream):
@@ -33,8 +31,10 @@ def problems(package, herdr, config=CONFIG):
     found = []
     depends = subprocess.run(["dpkg-deb", "--field", str(package), "Depends"],
                              capture_output=True, text=True, check=True).stdout
-    listed = named(depends)
-    found += [f"Depends does not name {name}" for name in required(config) if name not in listed]
+    listed = [alternatives(group) for group in depends.split(",")]
+    for name in required(config):
+        if not any(alternatives(name) <= group for group in listed):
+            found.append(f"Depends does not name {name}")
     with Path(herdr).open("rb") as verified:
         expected = digest(verified)
     carried = {}
