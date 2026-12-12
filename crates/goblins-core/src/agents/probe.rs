@@ -462,6 +462,11 @@ pub(super) async fn negotiate(
             );
         }
     };
+    if let Some(attempt) = asking.as_ref().and_then(|asking| asking.attempt.upgrade())
+        && let Some(pid) = child.id()
+    {
+        let _ = attempt.pid.set(pid);
+    }
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {

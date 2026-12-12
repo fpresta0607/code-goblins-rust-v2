@@ -2362,7 +2362,7 @@ impl Fixture {
             "description": "A fixture agent",
             "distribution": {"npx": {
                 "package": "@fixture/fixture-agent@1.0.0", "args": ["agent-auth-ask"],
-                "env": {"FAKE_ELICIT": asked.to_string()}
+                "env": {"FAKE_ELICIT": asked.to_string(), "FAKE_CALLBACK":"yes"}
             }}
         }]});
         fs::write(&registry, listed.to_string()).unwrap();
@@ -2370,6 +2370,7 @@ impl Fixture {
             npm,
             registry_url: REGISTRY_URL.into(),
             fetch: Arc::new(LocalRegistry(registry)),
+            sign_in_host: goblins_core::agents::SignInHost::Wsl("engine.example".into()),
             probe_timeout: std::time::Duration::from_secs(60),
             ..AgentConfig::default()
         };
@@ -2380,7 +2381,7 @@ impl Fixture {
 #[tokio::test]
 async fn a_phone_sees_only_the_host_of_an_address_an_agent_asks_to_open() {
     let device = format!(
-        "https://login.example.com/device?user_code={}&state={}",
+        "https://login.example.com/device?user_code={}&state={}&redirect_uri=http://localhost:PORT/done",
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
@@ -2428,7 +2429,12 @@ async fn a_phone_sees_only_the_host_of_an_address_an_agent_asks_to_open() {
         .await;
     let (signed, _) = press.await;
 
-    assert_eq!(card["ask"]["url"], device);
+    assert_eq!(card["ask"]["forward"]["is_blocked"], false);
+    let port = card["ask"]["forward"]["port"].as_u64().unwrap();
+    assert_eq!(
+        card["ask"]["url"],
+        device.replace("PORT", &port.to_string())
+    );
     assert_eq!(status, StatusCode::OK);
     let seen = json_of(&seen);
     let mut on_the_phone = card.clone();

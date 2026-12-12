@@ -35,7 +35,7 @@ pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
 use forwarding::Attempt;
-pub use forwarding::{Forward, SignInHost};
+pub use forwarding::{Callback, Forward, SignInHost};
 pub use install::{Fetch, FetchFuture, HttpsFetch, unpack_tar_gz};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
 use life::{Event, Finding, TurnOutcome};
@@ -178,6 +178,7 @@ pub struct AgentConfig {
     /// How long an agent's own sign-in may take before it is given up on.
     pub sign_in_timeout: Duration,
     pub sign_in_host: SignInHost,
+    pub engine_port: Option<u16>,
     pub agent_variables: String,
     pub agent_programs: String,
     pub package_registry_url: String,
@@ -194,6 +195,7 @@ impl Default for AgentConfig {
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
             sign_in_host: SignInHost::detect(),
+            engine_port: None,
             agent_variables: AGENT_VARIABLES.into(),
             agent_programs: program_versions::AGENT_PROGRAMS.into(),
             package_registry_url: PACKAGE_REGISTRY_URL.into(),

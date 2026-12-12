@@ -10,7 +10,7 @@ const NUMBER_CLASSES = "w-4 flex-none font-display text-lg leading-none text-mut
 
 export function SignInLinkRow({ url, number, forward, onOpen }: { url: string; number: number; forward?: SignInForward; onOpen?: () => void }) {
   const desktop = forward?.is_wsl ? window.__TAURI_INTERNALS__ : undefined;
-  const attempt = forward?.attempt;
+  const attempt = forward?.is_blocked ? undefined : forward?.attempt;
   const [status, setStatus] = useState<"opening" | "ready" | "failed">("opening");
   const [copyError, setCopyError] = useState(false);
   useEffect(() => {
@@ -22,19 +22,23 @@ export function SignInLinkRow({ url, number, forward, onOpen }: { url: string; n
   }, [desktop, attempt]);
   const host = linkHost(url);
   const loopback = forward?.loopback === "::1" ? "[::1]" : "127.0.0.1";
-  const command = forward && `ssh -N -L ${loopback}:${forward.port}:${loopback}:${forward.port} ${forward.host}`;
-  const canOpen = !desktop || status !== "opening";
+  const binds = forward?.is_localhost ? ["127.0.0.1", "[::1]"] : [loopback];
+  const command = forward && `ssh -N -o ExitOnForwardFailure=yes ${binds.map((bind) => `-L ${bind}:${forward.port}:${loopback}:${forward.port}`).join(" ")} ${forward.host}`;
+  const isBlocked = forward?.is_blocked || (desktop && status === "failed");
+  const canOpen = !isBlocked && (!desktop || status === "ready");
   return (
     <>
       {forward && command && (
         <li aria-label="Forwarded connection" className="grid min-w-0 gap-1">
-          {desktop && status === "opening" ? (
+          {isBlocked ? (
+            <StateLine kind="error" text={`Could not verify port ${forward.port} for this sign-in. Close anything else using it and try again.`} />
+          ) : desktop && status === "opening" ? (
             <StateLine kind="loading" text={`Forwarding port ${forward.port}`} />
           ) : desktop && status === "ready" ? (
             <StateLine kind="note" text={`Port ${forward.port} forwarded to WSL`} />
           ) : (
             <>
-              <StateLine kind={desktop ? "error" : "note"} text={`Port ${forward.port} needs a forwarded connection`} />
+              <StateLine kind="note" text={`Port ${forward.port} needs a forwarded connection`} />
               <div className="flex items-center gap-2">
                 <code className="min-w-0 flex-1 font-mono text-xs wrap-anywhere">{command}</code>
                 <IconButton icon="copy" label="Copy command" onClick={() => void navigator.clipboard.writeText(command).then(() => setCopyError(false), () => setCopyError(true))} />

@@ -102,7 +102,7 @@ impl Elicitations {
 
 pub(super) struct Asking {
     elicitations: Arc<Elicitations>,
-    attempt: std::sync::Weak<Attempt>,
+    pub(super) attempt: std::sync::Weak<Attempt>,
     agent_id: String,
     agent_name: String,
     account: String,

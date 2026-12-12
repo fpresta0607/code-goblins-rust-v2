@@ -131,6 +131,8 @@ export const signInForwardSchema = z.object({
   port: z.number().int().min(1024).max(65535),
   loopback: z.enum(["127.0.0.1", "::1"]),
   is_wsl: z.boolean(),
+  is_localhost: z.boolean(),
+  is_blocked: z.boolean(),
 });
 export type SignInForward = z.infer<typeof signInForwardSchema>;
 

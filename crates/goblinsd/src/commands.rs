@@ -617,59 +617,22 @@ async fn forward_sign_in(
         .send()
         .await?
         .error_for_status()?;
-    let address: std::net::SocketAddr = lease
+    let line = lease
         .headers()
         .get("x-goblins-callback")
         .context("no sign-in callback")?
-        .to_str()?
-        .parse()?;
-    ensure!(
-        address.ip().is_loopback() && address.port() >= 1024 && address.port() != engine.port(),
-        "invalid sign-in callback"
-    );
-    println!("{address}");
+        .to_str()?;
+    let callback = windows_callback(line, engine.port())?;
+    println!("{}", serde_json::to_string(&callback)?);
     std::io::stdout().flush()?;
-
-    let (finished, result) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = finished.send(relay_callback(address));
-    });
-    tokio::select! {
-        biased;
-        ended = lease.chunk() => { ended?; Ok(()) }
-        copied = result => Ok(copied??),
-    }
+    lease.chunk().await?;
+    Ok(())
 }
 
-fn relay_callback(address: std::net::SocketAddr) -> std::io::Result<()> {
-    use std::os::fd::AsFd;
-
-    let mut input = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
-    let mut output = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-    let mut first = [0; 8192];
-    let count = input.read(&mut first)?;
-    if count == 0 {
-        return Ok(());
-    }
-    let mut callback = std::net::TcpStream::connect(address)?;
-    callback.write_all(&first[..count])?;
-    let mut writer = callback.try_clone()?;
-    std::thread::spawn(move || {
-        let _ = relay_bytes(&mut input, &mut writer);
-        let _ = writer.shutdown(std::net::Shutdown::Write);
-    });
-    relay_bytes(&mut callback, &mut output)
-}
-
-fn relay_bytes(input: &mut impl Read, output: &mut impl Write) -> std::io::Result<()> {
-    let mut buffer = [0; 8192];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            return Ok(());
-        }
-        output.write_all(&buffer[..count])?;
-    }
+fn windows_callback(line: &str, engine_port: u16) -> Result<goblins_core::agents::Callback> {
+    let callback: goblins_core::agents::Callback = serde_json::from_str(line)?;
+    callback.validate_windows(engine_port)?;
+    Ok(callback)
 }
 
 pub async fn chat(state: &Path, command: ChatCommand) -> Result<()> {
@@ -1201,6 +1164,23 @@ async fn follow_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_forward_client_refuses_the_engine_port_and_unverified_destinations() {
+        let line = |address| {
+            json!({"address":address,"is_localhost":false,"request_digest":null}).to_string()
+        };
+        for address in [
+            "127.0.0.1:4321",
+            "127.0.0.1:80",
+            "192.0.2.1:4567",
+            "[::1]:4567",
+            "bad",
+        ] {
+            assert!(windows_callback(&line(address), 4321).is_err());
+        }
+        assert!(windows_callback(&line("127.0.0.1:4567"), 4321).is_ok());
+    }
 
     #[test]
     fn files_preserve_multiline_prompts_and_have_bounds() {

@@ -411,7 +411,10 @@ impl Application {
             chats.clone(),
             catalog.clone(),
             environment.clone(),
-            agent_config,
+            AgentConfig {
+                engine_port: url::Url::parse(&origin)?.port_or_known_default(),
+                ..agent_config
+            },
         )
         .await?;
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone()).await?;

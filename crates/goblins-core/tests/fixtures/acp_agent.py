@@ -144,11 +144,22 @@ if mode.startswith('agent-'):
                   agentInfo={'name': 'fixture-agent', 'version': '9.9.9'},
                   authMethods=methods)
         elif method == 'authenticate':
+            if 'FAKE_CALLBACK' in os.environ:
+                import socket
+                callback = socket.socket()
+                callback.bind(('127.0.0.1', 0))
+                callback.listen()
+                for name in ['FAKE_ELICIT', 'FAKE_OPEN_LINKS']:
+                    if name in os.environ:
+                        os.environ[name] = os.environ[name].replace('PORT', str(callback.getsockname()[1]))
             if request['params']['methodId'] != 'login':
                 fail(request, -32602, 'Invalid params')
             elif mode == 'agent-auth-refused':
                 fail(request, -32000, 'Authentication required', 'The fixture account was refused')
             elif mode == 'agent-auth-ask':
+                import subprocess
+                for link in json.loads(os.environ.get('FAKE_OPEN_LINKS', '[]')):
+                    subprocess.run(['xdg-open', link], check=True)
                 asked = json.loads(os.environ['FAKE_ELICIT'])
                 send(id=900, method='elicitation/create', params=dict(asked, requestId=request['id']))
                 answered = json.loads(sys.stdin.readline()).get('result') or {}

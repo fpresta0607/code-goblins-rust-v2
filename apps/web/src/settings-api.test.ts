@@ -396,7 +396,7 @@ test("a sign-in link is read from its own path, and no link reads as none", asyn
 });
 
 test("a sign-in forward cannot supply shell options, other destinations or invalid ports", () => {
-  const forward = { attempt: randomUUID(), host: "engine.example", port: 48123, loopback: "127.0.0.1", is_wsl: true };
+  const forward = { attempt: randomUUID(), host: "engine.example", port: 48123, loopback: "127.0.0.1", is_wsl: true, is_localhost: true, is_blocked: false };
   const parse = (changes: Record<string, unknown>) => signInLinkSchema.safeParse({ link: { url: fixtures.SIGN_IN_LINK, forward: { ...forward, ...changes } } });
   assert.equal(parse({}).success, true);
   for (const changes of [{ attempt: "bad" }, { host: "-F" }, { host: "host;cmd" }, { host: "host\n" }, { port: 0 }, { port: 65536 }, { port: 12.5 }, { loopback: "192.0.2.3" }]) {

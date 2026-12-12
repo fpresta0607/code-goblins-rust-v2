@@ -581,18 +581,29 @@ async fn sign_in_forward(
     State(c): State<Control>,
     Json(attempt): Json<Uuid>,
 ) -> ApiResult<Response> {
-    let (address, ended) = c.app.agents.sign_in_forward(attempt)?;
-    if address.port() == c.connection.address.port() {
-        return Err(goblins_core::agents::AgentError::Invalid(
-            "the engine cannot be a callback".into(),
-        )
-        .into());
-    }
+    let (callback, ended) = c.app.agents.sign_in_forward(attempt)?;
+    callback.validate_windows(c.connection.address.port())?;
+    let agents = c.app.agents.clone();
     let body = axum::body::Body::from_stream(futures_util::stream::once(async move {
-        ended.cancelled().await;
+        let mut checks = tokio::time::interval(std::time::Duration::from_secs(1));
+        checks.tick().await;
+        loop {
+            tokio::select! {
+                _ = ended.cancelled() => break,
+                _ = checks.tick() => {
+                    if agents.sign_in_forward(attempt).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
         Ok::<_, Infallible>(Bytes::new())
     }));
-    Ok(([("x-goblins-callback", address.to_string())], body).into_response())
+    Ok((
+        [("x-goblins-callback", serde_json::to_string(&callback)?)],
+        body,
+    )
+        .into_response())
 }
 
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {

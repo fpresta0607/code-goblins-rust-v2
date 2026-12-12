@@ -97,6 +97,14 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new(agents: Value) -> Self {
+        Self::on_host(
+            agents,
+            goblins_core::agents::SignInHost::Wsl("engine.example".into()),
+        )
+        .await
+    }
+
+    async fn on_host(agents: Value, sign_in_host: goblins_core::agents::SignInHost) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
         fs::create_dir(path("tools")).unwrap();
@@ -145,7 +153,7 @@ impl Fixture {
             "http://127.0.0.1:32123".into(),
             AgentConfig {
                 npm: path("tools/npm"),
-                sign_in_host: goblins_core::agents::SignInHost::Wsl("engine.example".into()),
+                sign_in_host,
                 registry_url: REGISTRY_URL.into(),
                 fetch,
                 // A test changes the registry between two requests.
@@ -236,13 +244,11 @@ fn fixture_agent(mode: &str) -> Value {
 
 #[tokio::test]
 async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_https() {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
-    let callback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = callback.local_addr().unwrap();
     let offered = format!(
-        "https://login.example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{}%2Fdone",
-        address.port()
+        "https://login.example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3APORT%2Fdone&state={}",
+        uuid::Uuid::new_v4()
     );
     let refused = [
         "file:///etc/passwd",
@@ -254,6 +260,7 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
     let links: Vec<&str> = refused.iter().copied().chain([offered.as_str()]).collect();
     agent["distribution"]["npx"]["env"] = json!({
         "FAKE_OPEN_LINKS": json!(links).to_string(),
+        "FAKE_CALLBACK": "yes",
         "FAKE_SIGN_IN_HOLD": "until-the-test-releases-it"
     });
     let f = Fixture::new(json!([agent])).await;
@@ -298,6 +305,18 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
         .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
         .await;
     let attempt = during["link"]["forward"]["attempt"].clone();
+    let port = during["link"]["forward"]["port"].as_u64().unwrap();
+    let offered = offered.replace("PORT", &port.to_string());
+    assert_eq!(
+        f.call(
+            "POST",
+            "/v2/sign-in-forward",
+            Some(json!(uuid::Uuid::new_v4()))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
     let state = f.root.path().join("state");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let engine = listener.local_addr().unwrap();
@@ -316,6 +335,32 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
         stopping: Arc::new(AtomicBool::new(false)),
         ui_dist: None,
     });
+    let same_port = format!("127.0.0.1:{port}");
+    let instance = uuid::Uuid::new_v4().to_string();
+    let conflict = router(Control {
+        app: f.application.clone(),
+        sessions: f.sessions.clone(),
+        workflows: WorkflowService::open(f.sessions.clone()).await.unwrap(),
+        connection: ConnectionInfo {
+            protocol_version: 1,
+            address: same_port.parse().unwrap(),
+            instance: instance.clone(),
+            pid: std::process::id(),
+        },
+        stopping: Arc::new(AtomicBool::new(false)),
+        ui_dist: None,
+    });
+    let request = Request::post("/v2/sign-in-forward")
+        .header("Host", &same_port)
+        .header("Origin", format!("http://{same_port}"))
+        .header("X-Goblins-Token", instance)
+        .header("Content-Type", "application/json")
+        .body(Body::from(attempt.to_string()))
+        .unwrap();
+    assert_eq!(
+        conflict.oneshot(request).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
     let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut client = tokio::process::Command::new(env!("CARGO_BIN_EXE_goblinsd"))
         .arg("--state-dir")
@@ -334,28 +379,10 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
     let mut output = BufReader::new(client.stdout.take().unwrap());
     let mut announced = String::new();
     output.read_line(&mut announced).await.unwrap();
-    assert_eq!(announced.trim(), address.to_string());
-    client
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"request")
-        .await
-        .unwrap();
-    let (mut agent, _) = callback.accept().await.unwrap();
-    let mut request = [0; 7];
-    agent.read_exact(&mut request).await.unwrap();
-    assert_eq!(&request, b"request");
-    agent.write_all(b"answer").await.unwrap();
-    let mut response = [0; 6];
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        output.read_exact(&mut response),
-    )
-    .await
-    .expect("the browser gets the reply while the callback is open")
-    .unwrap();
-    assert_eq!(&response, b"answer");
+    let announced: Value = serde_json::from_str(&announced).unwrap();
+    assert_eq!(announced["address"], format!("127.0.0.1:{port}"));
+    assert_eq!(announced["is_localhost"], true);
+    assert!(client.try_wait().unwrap().is_none());
     let release = home.join("auth-release");
     tokio::task::spawn_blocking(move || fs::write(release, "released"))
         .await
@@ -376,9 +403,8 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
     assert_eq!(opened.len(), refused.len() + 1);
     assert_eq!(before["link"], Value::Null);
     assert_eq!(during["link"]["url"], offered);
-    assert_eq!(during["link"]["forward"]["port"], address.port());
     assert!(client.wait().await.unwrap().success());
-    assert_eq!(agent.read(&mut [0]).await.unwrap(), 0);
+    assert_eq!(output.read_line(&mut String::new()).await.unwrap(), 0);
     serving.abort();
     assert_eq!(
         f.call("POST", "/v2/sign-in-forward", Some(attempt)).await.0,
@@ -1073,7 +1099,8 @@ async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
 
 fn asking_agent(asked: Value) -> Value {
     let mut agent = fixture_agent("agent-auth-ask");
-    agent["distribution"]["npx"]["env"] = json!({"FAKE_ELICIT": asked.to_string()});
+    agent["distribution"]["npx"]["env"] =
+        json!({"FAKE_ELICIT": asked.to_string(), "FAKE_CALLBACK": "yes"});
     agent
 }
 
@@ -1095,9 +1122,12 @@ fn files_holding(folder: &Path, text: &str) -> Vec<PathBuf> {
 }
 
 impl Fixture {
-    async fn sign_in_answering(&self, operation: &str, answer: Value) -> (Value, Value) {
-        let press = self.sign_in(json!({"operation_id": operation, "method_id": "login"}));
-        tokio::pin!(press);
+    async fn waiting_for_answer(
+        &self,
+        operation: &str,
+    ) -> (Value, impl Future<Output = (StatusCode, Value)> + '_) {
+        let mut press =
+            Box::pin(self.sign_in(json!({"operation_id": operation, "method_id": "login"})));
         let card = loop {
             tokio::select! {
                 ended = &mut press => panic!("the sign-in ended before it asked: {ended:?}"),
@@ -1113,6 +1143,11 @@ impl Fixture {
                 break card.clone();
             }
         };
+        (card, press)
+    }
+
+    async fn sign_in_answering(&self, operation: &str, answer: Value) -> (Value, Value) {
+        let (card, press) = self.waiting_for_answer(operation).await;
         let forward = card["ask"]["forward"]["attempt"].as_str().map(|id| {
             self.application
                 .agents
@@ -1237,11 +1272,87 @@ async fn an_address_the_agent_asks_to_open_is_shown_with_its_host_and_only_over_
 }
 
 #[tokio::test]
+async fn hosted_redirects_are_offered_by_both_sign_in_sources_without_forwarding() {
+    let link = "https://login.example.com/authorize?redirect_uri=https://console.example.com/oauth/callback";
+    let mut agent = asking_agent(json!({
+        "mode": "url", "elicitationId": "login", "message": "Sign in", "url": link
+    }));
+    agent["distribution"]["npx"]["env"]["FAKE_OPEN_LINKS"] = json!(json!([link]).to_string());
+    let f = Fixture::new(json!([agent])).await;
+    f.install("fixture-agent", "press-1").await;
+    let (card, _press) = f.waiting_for_answer("press-2").await;
+    let (status, polled) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(polled["link"]["url"], link);
+    assert!(polled["link"].get("forward").is_none());
+    assert_eq!(card["ask"]["url"], link);
+    assert!(card["ask"].get("forward").is_none());
+}
+
+#[tokio::test]
+async fn a_headless_attempt_cannot_open_a_windows_forward() {
+    let agent = asking_agent(json!({
+        "mode": "url", "elicitationId": "login", "message": "Sign in",
+        "url": "https://login.example.com/authorize?redirect_uri=http://localhost:PORT/done"
+    }));
+    let f = Fixture::on_host(
+        json!([agent]),
+        goblins_core::agents::SignInHost::Headless("engine.example".into()),
+    )
+    .await;
+    f.install("fixture-agent", "press-1").await;
+    let (card, _press) = f.waiting_for_answer("press-2").await;
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/sign-in-forward",
+            Some(card["ask"]["forward"]["attempt"].clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(card["ask"]["forward"]["is_wsl"], false);
+}
+
+#[tokio::test]
+async fn a_device_poll_keeps_the_agent_address_live_but_an_unrelated_listener_gets_no_lease() {
+    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for (port, blocked) in [
+        ("PORT".into(), false),
+        (other.local_addr().unwrap().port().to_string(), true),
+        ("32123".into(), true),
+    ] {
+        let mut agent = asking_agent(json!({
+            "mode":"url","elicitationId":"login","message":"Sign in",
+            "url":format!("https://login.example.com/authorize?redirect_uri=http://localhost:{port}/done&state={}",uuid::Uuid::new_v4())
+        }));
+        let device = "https://login.example.com/device";
+        agent["distribution"]["npx"]["env"]["FAKE_OPEN_LINKS"] = json!(json!([device]).to_string());
+        let f = Fixture::new(json!([agent])).await;
+        f.install("fixture-agent", "press-1").await;
+        let (card, _press) = f.waiting_for_answer("press-2").await;
+        let forward = &card["ask"]["forward"];
+        assert_eq!(forward["is_blocked"], blocked);
+        let (_, polled) = f
+            .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+            .await;
+        assert_eq!(polled["link"]["url"], device);
+        assert!(polled["link"].get("forward").is_none());
+        let attempt = forward["attempt"].as_str().unwrap().parse().unwrap();
+        assert_eq!(
+            f.application.agents.sign_in_forward(attempt).is_err(),
+            blocked
+        );
+    }
+}
+
+#[tokio::test]
 async fn cancelled_and_declined_agent_addresses_revoke_the_forward_without_signing_in() {
     for action in ["cancel", "decline"] {
         let f = Fixture::new(json!([asking_agent(json!({
             "mode": "url", "elicitationId": "login", "message": "Sign in",
-            "url": "https://login.example.com/authorize?redirect_uri=http://localhost:4567/done"
+            "url": format!("https://login.example.com/authorize?redirect_uri=http://localhost:PORT/done&state={}", uuid::Uuid::new_v4())
         }))]))
         .await;
         f.install("fixture-agent", "press-1").await;
@@ -1249,7 +1360,7 @@ async fn cancelled_and_declined_agent_addresses_revoke_the_forward_without_signi
             .sign_in_answering("press-2", json!({"action":action}))
             .await;
         let forward = &card["ask"]["forward"];
-        assert_eq!(forward["port"], 4567);
+        assert!(forward["port"].as_u64().unwrap() >= 1024);
         assert_eq!(signed["outcome"], "not_signed_in");
         assert_eq!(
             f.call(

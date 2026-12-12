@@ -352,6 +352,7 @@ impl AgentService {
                     agent_id,
                     account_id,
                     self.config.sign_in_host.clone(),
+                    self.config.engine_port,
                 ));
                 *self
                     .signing_in
