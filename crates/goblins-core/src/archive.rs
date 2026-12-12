@@ -2500,7 +2500,7 @@ mod tests {
             .call(move |db, _| {
                 Ok(db
                     .query_row(
-                        "SELECT state FROM archive_index_v1 WHERE id=?1",
+                        "SELECT state FROM archive_index_v1 WHERE kind='task' AND id=?1",
                         [id],
                         |row| row.get(0),
                     )
