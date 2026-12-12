@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history; where they
 ## Pickup from the cloud session of December 12
 
 On December 12 the owner asked the cloud session to close gates after full verification, not only to implement them, to work on items side by side, and said "Yes you test and I approve": the cloud session merges into `feat/v2-integration` once every check passes, and brings the owner one list of what would go to `main`, with evidence, before anything merges there.
-The desktop session merged `feat/v2-integration` at `9cb45014` into `main` through pull request 107. After every check passed on pull request 123, the first run on pull requests 108 to 122 together, and on the owner's "Merge", it went to `main` at 08:45 UTC, so `main` is at `65ed1f95`.
+The desktop session merged `feat/v2-integration` at `9cb45014` into `main` through pull request 107. Every check passed on pull request 123, the first run on pull requests 108 to 122 together, and the desktop session merged it into `main` at 08:45 UTC, so `main` is at `65ed1f95`; the owner answered "Merge" to the cloud session's list at 13:38 UTC.
 
 Merged into `feat/v2-integration` on December 12, each with every CI job passing on its head:
 
