@@ -1973,6 +1973,131 @@ async fn run_usage_turn(
 }
 
 #[tokio::test]
+async fn acp_freezes_roles_and_rules_before_the_first_turn_and_keeps_them_out_of_history() {
+    for (mode, successor) in [
+        ("instructions-system", false),
+        ("instructions-system", true),
+        ("instructions-fallback", false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let script = root.join("agent.py");
+        fs::write(&script, ACP_FIXTURE).unwrap();
+        let (sessions, chats) = services(root).await;
+        let shared = root.join("state/shared");
+        fs::create_dir_all(&shared).unwrap();
+        let rules = shared.join("AGENTS.md");
+        fs::write(&rules, "Frozen owner rules").unwrap();
+        chats.grant_full_access("acp-usage", root).await.unwrap();
+        let profile = serde_json::from_value(json!({
+            "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
+            "options":{"acp_arguments":[script,mode],"timeout_seconds":10,"sandbox":{"mode":"full_access"}}
+        })).unwrap();
+        if successor {
+            chats.create_ceo_successor(profile).await.unwrap();
+        } else {
+            chats.create(profile).await.unwrap();
+        }
+        fs::write(&rules, "Changed owner rules").unwrap();
+
+        for (turn, terminal) in [("first", "t1"), ("second", "t2")] {
+            let launch = run_usage_turn(root, &sessions, &chats, turn, terminal).await;
+            assert!(!events(&launch).contains("owner rules"));
+            finish(root);
+            sessions.tick().await.unwrap();
+            chats.tick().await.unwrap();
+        }
+        let rows = |name: &str| {
+            fs::read_to_string(root.join(name))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let setups = rows("setups.jsonl");
+        let prompts = rows("prompts.jsonl");
+        let work = json!([{"type":"text","text":"Work"}]);
+        assert_eq!(setups.len(), 2);
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1], work);
+        let instructions = if mode == "instructions-system" {
+            assert_eq!(setups[0], setups[1]);
+            assert_eq!(setups[0]["mode"], "append");
+            assert_eq!(
+                setups[0]["content"][1],
+                json!({"type":"text","text":"Frozen owner rules"})
+            );
+            assert_eq!(prompts[0], work);
+            setups[0]["content"].to_string()
+        } else {
+            assert_eq!(setups, [Value::Null, Value::Null]);
+            assert_eq!(prompts[0].as_array().unwrap().len(), 2);
+            assert_eq!(prompts[0][1], work[0]);
+            prompts[0][0]["text"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(instructions.matches("Frozen owner rules").count(), 1);
+        assert_eq!(
+            instructions
+                .matches(if successor {
+                    "Goblins CEO"
+                } else {
+                    "Goblins worker"
+                })
+                .count(),
+            1
+        );
+        assert!(!instructions.contains("Changed owner rules"));
+        assert!(
+            !serde_json::to_string(&chats.status("acp-usage").await.unwrap())
+                .unwrap()
+                .contains("owner rules")
+        );
+    }
+}
+
+#[tokio::test]
+async fn acp_rejects_oversized_or_linked_owner_rules() {
+    let root = tempfile::tempdir().unwrap();
+    let (_sessions, chats) = services(root.path()).await;
+    let shared = root.path().join("state/shared");
+    fs::create_dir_all(&shared).unwrap();
+    let rules = shared.join("AGENTS.md");
+    chats.grant_full_access("agent", root.path()).await.unwrap();
+    let profile: ChatCreateRequest = serde_json::from_value(json!({
+        "id":"agent","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
+        "options":{"sandbox":{"mode":"full_access"}}
+    }))
+    .unwrap();
+    fs::write(&rules, "x".repeat(16 * 1024 + 1)).unwrap();
+    assert!(chats.create(profile.clone()).await.is_err());
+    fs::remove_file(&rules).unwrap();
+    fs::write(shared.join("other"), "Not rules").unwrap();
+    std::os::unix::fs::symlink("other", &rules).unwrap();
+    assert!(chats.create(profile.clone()).await.is_err());
+    fs::remove_file(&rules).unwrap();
+    fs::write(&rules, "x".repeat(16 * 1024)).unwrap();
+    chats.create(profile).await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_does_not_retry_a_rejected_system_prompt() {
+    for resume in [false, true] {
+        let (root, path) = acp_fixture_with("instructions-refused", resume, |descriptor| {
+            descriptor["instructions"] = json!({"role":"Test role","owner_rules":"Private rules"});
+        })
+        .await;
+        assert_eq!(result(&path)["state"], "failed");
+        assert!(!root.path().join("unexpected-request").exists());
+        assert!(!root.path().join("prompts.jsonl").exists());
+        assert!(
+            fs::read_to_string(root.path().join("setups.jsonl"))
+                .unwrap()
+                .contains("Test role")
+        );
+    }
+}
+
+#[tokio::test]
 async fn acp_chat_reports_the_latest_usage_without_replaying_the_journal() {
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = usage_chat(root.path()).await;
@@ -2797,6 +2922,7 @@ async fn attached_turn(mode: &str, files: &[Value]) -> (tempfile::TempDir, PathB
         value["options"]["sandbox"] = json!({"mode":"project_readonly"});
         value["options"]["timeout_seconds"] = json!(10);
         value["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
+        value["instructions"] = json!({"role":"Read attachments","owner_rules":null});
         value["attachments"] = json!(files);
     })
     .await
@@ -2831,7 +2957,9 @@ async fn test_turn_carries_image_block() {
     assert_eq!(result(&path)["state"], "completed", "{}", result(&path));
     let seen = reported(&path);
     let blocks = seen["blocks"].as_array().unwrap();
-    assert_eq!(blocks.len(), 3, "{seen}");
+    assert_eq!(blocks.len(), 4, "{seen}");
+    assert_eq!(blocks[0]["text"], "Read attachments");
+    let blocks = &blocks[1..];
     assert_eq!(blocks[0]["text"], "private prompt\nwith a second line");
     assert_eq!(blocks[1]["type"], "image", "{seen}");
     assert_eq!(blocks[1]["mimeType"], "image/png");
@@ -2895,8 +3023,9 @@ async fn a_picture_is_never_sent_to_an_agent_that_does_not_advertise_picture_inp
     );
     assert_eq!(result(&plain)["state"], "completed", "{}", result(&plain));
     let blocks = reported(&plain)["blocks"].as_array().unwrap().clone();
-    assert_eq!(blocks.len(), 2);
-    assert_eq!(blocks[1]["type"], "resource_link");
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["text"], "Read attachments");
+    assert_eq!(blocks[2]["type"], "resource_link");
 }
 
 #[tokio::test]

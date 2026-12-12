@@ -473,8 +473,18 @@ pub struct ChatEvent {
     pub created_at_ms: i64,
 }
 
+pub const CEO_ROLE: &str = "You are the Goblins CEO, the portfolio coordinator and the owner's one voice for the workshop; read goblins_ceo_playbook topic ceo-voice for how to answer him about the goblins and what to show him.";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct AcpInstructions {
+    pub role: String,
+    pub owner_rules: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct LaunchDescriptor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<AcpInstructions>,
     pub version: u32,
     #[serde(default)]
     pub interactive: bool,

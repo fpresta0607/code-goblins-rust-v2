@@ -1675,7 +1675,8 @@ session = receive('session/new')
 assert Path(session['params']['cwd']) == Path.cwd()
 send(id=session['id'], result={'sessionId': str(Path.cwd()) + sys.argv[1]})
 request = receive('session/prompt')
-text = request['params']['prompt'][0]['text']
+text = '\n'.join(block['text'] for block in request['params']['prompt'] if block['type'] == 'text')
+assert text.count('one bounded step of a Goblins task') == 1
 assert Path('README.md').read_text() == 'original\n'
 if 'Implement the requested work in this worktree.' in text:
     Path('output.txt').write_text('fixture implementation\n')

@@ -70,13 +70,48 @@ pub(crate) fn chat_executable(
     Ok(executable.flatten().map(PathBuf::from))
 }
 
+fn owner_rules(state: &Path) -> Result<Option<String>> {
+    use std::io::{ErrorKind, Read};
+    const MAX_RULE_BYTES: u64 = 16 * 1024;
+    let Some((directory, name)) = crate::housekeeping::parent_of(state, "shared/AGENTS.md")? else {
+        return Ok(None);
+    };
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match directory.open_with(Path::new(name), &options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_RULE_BYTES {
+        return Err(HarnessError::Invalid(
+            "shared rules must be a regular file of at most 16 KiB".into(),
+        ));
+    }
+    let mut rules = String::new();
+    file.take(MAX_RULE_BYTES + 1).read_to_string(&mut rules)?;
+    if rules.len() as u64 > MAX_RULE_BYTES || rules.contains('\0') {
+        return Err(HarnessError::Invalid("invalid shared rules".into()));
+    }
+    Ok((!rules.trim().is_empty()).then_some(rules))
+}
+
 enum ChatRole {
     Goblin,
+    Stage(&'static str),
     Ceo { project_to_bind: Option<String> },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instructions: Option<AcpInstructions>,
     request_digest: String,
     instance_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +433,14 @@ impl ChatService {
         self.create_inner(request, role).await
     }
 
+    pub(crate) async fn create_stage(
+        &self,
+        request: ChatCreateRequest,
+        stage: &'static str,
+    ) -> Result<ChatRecord> {
+        self.create_inner(request, ChatRole::Stage(stage)).await
+    }
+
     pub async fn create_ceo_successor(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
         let role = ChatRole::Ceo {
             project_to_bind: None,
@@ -459,7 +502,21 @@ impl ChatService {
         let directory = self.directory.join(&instance_id);
         private_dir(&directory)?;
         private_dir(&directory.join("pi-state"))?;
+        let instructions = if request.kind == HarnessKind::Acp {
+            let role = match &role {
+                ChatRole::Ceo { .. } => CEO_ROLE.to_owned(),
+                ChatRole::Goblin => "You are a Goblins worker. Work within this conversation's project and permissions.".to_owned(),
+                ChatRole::Stage(stage) => format!("You are the Goblins worker for the {stage} stage. {}", crate::tasks::TASK_ROLE),
+            };
+            Some(AcpInstructions {
+                role,
+                owner_rules: owner_rules(&self.sessions.state_dir)?,
+            })
+        } else {
+            None
+        };
         let validation = LaunchDescriptor {
+            instructions: instructions.clone(),
             version: 1,
             interactive: false,
             turn_id: "validate".into(),
@@ -496,6 +553,7 @@ impl ChatService {
         }
         let now = now_ms();
         let mut value = StoredChat {
+            instructions,
             request_digest,
             instance_id,
             name: None,
@@ -507,7 +565,7 @@ impl ChatService {
             .store
             .call(move |connection, clock| {
                 let tx = connection.transaction()?;
-                if matches!(role, ChatRole::Goblin) {
+                if !matches!(role, ChatRole::Ceo { .. }) {
                     value.name = Some(goblin_names::name_for_new_goblin(
                         &tx,
                         &value.spec.id,
@@ -717,6 +775,7 @@ impl ChatService {
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
         let descriptor = LaunchDescriptor {
+            instructions: chat.instructions.clone(),
             version: 1,
             interactive: false,
             turn_id: request.id.clone(),
@@ -901,6 +960,7 @@ impl ChatService {
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
         let descriptor = LaunchDescriptor {
+            instructions: None,
             version: 1,
             interactive: true,
             turn_id: request.operation_id.clone(),

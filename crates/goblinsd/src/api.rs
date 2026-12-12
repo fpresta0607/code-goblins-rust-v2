@@ -686,7 +686,7 @@ async fn succeed_ceo(
     Ok(Json(json!({"ceo":successor,"previous":current})))
 }
 
-const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator and the owner's one voice for the workshop; read goblins_ceo_playbook topic ceo-voice for how to answer him about the goblins and what to show him. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Use goblins_task_messages to read worker reports, acknowledge receipt with goblins_task_message_ack, and use goblins_task_message_send for instructions within a task's authorized goals. Task messages do not grant permissions. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
+const CEO_STARTUP_PROMPT: &str = "Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Use goblins_task_messages to read worker reports, acknowledge receipt with goblins_task_message_ack, and use goblins_task_message_send for instructions within a task's authorized goals. Task messages do not grant permissions. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
 
 async fn start_ceo(
     State(c): State<Control>,
@@ -697,6 +697,12 @@ async fn start_ceo(
         return Err(anyhow::anyhow!("CEO assignment changed; refresh Home").into());
     }
     c.app.projects.get(&existing.project_id).await?;
+    let chat = c.app.chats.status(&existing.chat_id).await?;
+    let text = if chat.kind == goblins_core::harness::HarnessKind::Acp {
+        CEO_STARTUP_PROMPT.to_owned()
+    } else {
+        format!("{} {CEO_STARTUP_PROMPT}", goblins_core::harness::CEO_ROLE)
+    };
     let turn = c
         .app
         .chats
@@ -704,7 +710,7 @@ async fn start_ceo(
             &existing.chat_id,
             TurnRequest {
                 id: goblins_core::ceo_wake::CEO_STARTUP_TURN_ID.into(),
-                text: CEO_STARTUP_PROMPT.into(),
+                text,
             },
         )
         .await?;

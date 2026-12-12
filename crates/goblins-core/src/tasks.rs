@@ -1523,7 +1523,7 @@ impl TaskService {
                 _ => None,
             })
             .context("the goblin's conversation is not recorded for this task")?;
-        let mut text = follow_up_prompt(&task, &request.instruction)?;
+        let mut text = follow_up_prompt(&task, &request.instruction, launch.kind)?;
         if launch.options.mcp_bridge.is_some() {
             text.push_str(MESSAGES_HINT);
             text.push_str(NOTES_HINT);
@@ -1912,7 +1912,10 @@ impl TaskService {
                     )
                     .await?;
                 }
-                let chat = self.chats.create(*request).await?; // Also validates immutable launch identity on recovery.
+                let chat = self
+                    .chats
+                    .create_stage(*request, task.record.steps[index].kind.label())
+                    .await?;
                 ensure!(
                     owns_every_turn(task, &chat),
                     "another turn was added to a task-owned stage; inspect it before continuing"
@@ -2261,7 +2264,7 @@ impl TaskService {
                 request.options.claude_strict_mcp = true;
             }
         }
-        let mut text = prompt(task, kind, &feedback)?;
+        let mut text = prompt(task, kind, &feedback, request.kind)?;
         if matches!(kind, TaskStepKind::Implement | TaskStepKind::Repair)
             && request.options.mcp_bridge.is_some()
         {
@@ -3380,11 +3383,21 @@ pub(crate) fn parse_review(value: &str) -> Result<TaskReview> {
     Ok(review)
 }
 
-fn prompt(task: &StoredTask, kind: TaskStepKind, feedback: &str) -> Result<String> {
+pub(crate) const TASK_ROLE: &str = "You are performing one bounded step of a Goblins task in its isolated worktree. Do not publish, push, merge, delete the worktree, or declare the task shipped. The controller owns deterministic verification, independent review and the repair budget.";
+
+fn prompt(
+    task: &StoredTask,
+    kind: TaskStepKind,
+    feedback: &str,
+    harness: HarnessKind,
+) -> Result<String> {
     let mut text = format!(
-        "You are performing one bounded step of a Goblins task in its isolated worktree. Do not publish, push, merge, delete the worktree, or declare the task shipped. The controller owns deterministic verification, independent review and the repair budget.\n\nTask: {}\nGoal:\n{}\nBase commit: {}\n",
+        "Task: {}\nGoal:\n{}\nBase commit: {}\n",
         task.record.title, task.spec.instruction, task.spec.base
     );
+    if harness != HarnessKind::Acp {
+        text = format!("{TASK_ROLE}\n\n{text}");
+    }
     let verified = format!(
         "The deterministic command {:?} passed for worktree fingerprint {} (receipt {}).",
         task.spec.gate.argv,
@@ -3435,11 +3448,16 @@ fn append_skills(text: &mut String, task: &StoredTask, kind: TaskStepKind) {
     }
 }
 
-fn follow_up_prompt(task: &StoredTask, instruction: &str) -> Result<String> {
+fn follow_up_prompt(task: &StoredTask, instruction: &str, harness: HarnessKind) -> Result<String> {
     let mut text = format!(
-        "You are continuing your own earlier work on a Goblins task, in the same isolated worktree and conversation. Do not publish, push, merge, delete the worktree, or declare the task shipped. The controller owns deterministic verification, independent review and the repair budget.\n\nTask: {}\nOriginal goal:\n{}\nBase commit: {}\n\nFollow-up instruction approved by the owner:\n{}\n\nCarry out only this follow-up on top of the work already in this worktree. Do not grade or review your own work. Finish with a concise change summary.",
+        "Task: {}\nOriginal goal:\n{}\nBase commit: {}\n\nFollow-up instruction approved by the owner:\n{}\n\nCarry out only this follow-up on top of the work already in this worktree. Do not grade or review your own work. Finish with a concise change summary.",
         task.record.title, task.spec.instruction, task.spec.base, instruction
     );
+    if harness != HarnessKind::Acp {
+        text = format!(
+            "You are continuing your own earlier work on a Goblins task, in the same isolated worktree and conversation. Do not publish, push, merge, delete the worktree, or declare the task shipped. The controller owns deterministic verification, independent review and the repair budget.\n\n{text}"
+        );
+    }
     append_skills(&mut text, task, TaskStepKind::Implement);
     bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
     Ok(text)

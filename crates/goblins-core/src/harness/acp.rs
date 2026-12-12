@@ -22,7 +22,7 @@ use agent_client_protocol::{
             RequestPermissionResponse, ResourceLink, SessionConfigKind, SessionConfigOption,
             SessionConfigOptionCategory, SessionConfigSelect, SessionConfigSelectOptions,
             SessionId, SessionModeState, SessionNotification, SetSessionConfigOptionRequest,
-            SetSessionModeRequest, StopReason, TextContent,
+            SetSessionModeRequest, StopReason, SystemPrompt, SystemPromptMode, TextContent,
         },
     },
 };
@@ -61,6 +61,7 @@ pub(crate) fn client_capabilities() -> ClientCapabilities {
 }
 
 struct AcpOutput {
+    has_instructions: bool,
     config: Option<Value>,
     journal: Journal,
     final_text: Option<String>,
@@ -101,6 +102,7 @@ pub(super) async fn run(
     journal.emit("started", None, json!({"kind": descriptor.kind}))?;
     journal.session_id = None;
     let output = Arc::new(Mutex::new(AcpOutput {
+        has_instructions: descriptor.instructions.is_some(),
         config: None,
         journal,
         final_text: Some(String::new()),
@@ -379,6 +381,7 @@ async fn exchange(
         && !descriptor.options.restricted_review;
     let cwd = descriptor.cwd.clone();
     let resume = descriptor.resume_id.clone().map(SessionId::new);
+    let instructions = descriptor.instructions.clone();
     let prompt = descriptor.text.clone();
     let with_pictures = attachment_blocks(descriptor, true);
     let as_links = attachment_blocks(descriptor, false);
@@ -436,6 +439,7 @@ async fn exchange(
         )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
             let mut takes_pictures = false;
+            let mut first_block = None;
             let (session, mut settings) = tokio::time::timeout(SETUP_TIMEOUT, async {
                 let client = client_capabilities();
                 let init = connection
@@ -469,6 +473,28 @@ async fn exchange(
                     }
                     return Err(Error::invalid_params());
                 }
+                let mut system_prompt = None;
+                if let Some(instructions) = instructions {
+                    let parts = std::iter::once(instructions.role)
+                        .chain(instructions.owner_rules)
+                        .collect::<Vec<_>>();
+                    if init
+                        .agent_capabilities
+                        .session_capabilities
+                        .system_prompt
+                        .is_some()
+                    {
+                        let blocks = parts
+                            .into_iter()
+                            .map(|part| ContentBlock::Text(TextContent::new(part)))
+                            .collect();
+                        system_prompt =
+                            Some(SystemPrompt::new(blocks).mode(SystemPromptMode::Append));
+                    } else if resume.is_none() {
+                        first_block =
+                            Some(ContentBlock::Text(TextContent::new(parts.join("\n\n"))));
+                    }
+                }
                 let (bound, binding) = tokio::sync::oneshot::channel();
                 let bound_output = output.clone();
                 let bound_trouble = trouble.clone();
@@ -477,7 +503,11 @@ async fn exchange(
                         return Err(Error::invalid_params());
                     }
                     connection
-                        .send_request(LoadSessionRequest::new(id.clone(), cwd).mcp_servers(servers))
+                        .send_request(
+                            LoadSessionRequest::new(id.clone(), cwd)
+                                .mcp_servers(servers)
+                                .system_prompt(system_prompt),
+                        )
                         .on_receiving_result(async move |reply| {
                             let _ = bound.send(match reply {
                                 Ok(response) => bind_session(&bound_output, &id).map(|()| {
@@ -495,7 +525,11 @@ async fn exchange(
                         })?;
                 } else {
                     connection
-                        .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
+                        .send_request(
+                            NewSessionRequest::new(cwd)
+                                .mcp_servers(servers)
+                                .system_prompt(system_prompt),
+                        )
                         .on_receiving_result(async move |reply| {
                             let _ = bound.send(match reply {
                                 Ok(response) => bind_session(&bound_output, &response.session_id)
@@ -570,7 +604,9 @@ async fn exchange(
             let prompt = connection
                 .send_request(PromptRequest::new(
                     session.clone(),
-                    std::iter::once(ContentBlock::Text(TextContent::new(prompt)))
+                    first_block
+                        .into_iter()
+                        .chain([ContentBlock::Text(TextContent::new(prompt))])
                         .chain(attached)
                         .collect(),
                 ))
@@ -1168,6 +1204,9 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
         Some("agent_thought_chunk") => {
             return chunk(journal, update, "thought_delta", "thought_content", MESSAGE);
         }
+        Some("user_message_chunk") if output.has_instructions => {
+            return journal.emit("user_delta", None, json!({"withheld":true}));
+        }
         Some("user_message_chunk") => {
             return chunk(journal, update, "user_delta", "user_content", MESSAGE);
         }
@@ -1679,6 +1718,7 @@ mod tests {
         .unwrap();
         (
             Mutex::new(AcpOutput {
+                has_instructions: false,
                 config: None,
                 journal,
                 final_text: None,
@@ -1929,6 +1969,7 @@ mod tests {
         )
         .unwrap()]);
         AcpOutput {
+            has_instructions: false,
             config: None,
             journal,
             final_text: None,

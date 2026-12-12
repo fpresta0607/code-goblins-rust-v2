@@ -227,7 +227,7 @@ if mode == 'task':
     reply(read('initialize'), protocolVersion=1)
     reply(read('session/new'), sessionId='task-session')
     prompt = read('session/prompt')
-    text = prompt['params']['prompt'][0]['text']
+    text = '\n'.join(block['text'] for block in prompt['params']['prompt'] if block['type'] == 'text')
     if 'Repair only the reported issue' in text:
         stage = 'repair'
     elif 'Implement the requested work' in text:
@@ -263,6 +263,30 @@ if mode.startswith('mode-'):
     assert client['session'] == {'notices': {}, 'compaction': {}}
     assert client['plan'] == {} and not client.get('terminal')
     assert not any(client.get('fs', {}).values()) and not client.get('elicitation')
+if mode.startswith('instructions-'):
+    supported = mode != 'instructions-fallback'
+    reply(initialize, protocolVersion=1, agentCapabilities={
+        'loadSession': True, 'sessionCapabilities': {'systemPrompt': {}} if supported else {}})
+    setup = json.loads(sys.stdin.readline())
+    assert setup['method'] in ['session/new', 'session/load']
+    with Path('setups.jsonl').open('a') as log:
+        log.write(json.dumps(setup['params'].get('systemPrompt')) + '\n')
+    if mode == 'instructions-refused':
+        send(id=setup['id'], error={'code': -32602, 'message': 'Rejected instructions'})
+        if sys.stdin.readline():
+            Path('unexpected-request').touch()
+        sys.exit(0)
+    reply(setup, **({'sessionId': 'saved-acp'} if setup['method'] == 'session/new' else {}))
+    prompt = read('session/prompt')
+    for block in prompt['params']['prompt']:
+        send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
+            'sessionUpdate': 'user_message_chunk', 'content': block}})
+    with Path('prompts.jsonl').open('a') as log:
+        log.write(json.dumps(prompt['params']['prompt']) + '\n')
+    update('saved-acp', 'done')
+    reply(prompt, stopReason='end_turn')
+    sys.exit(0)
+
 reply(initialize, protocolVersion=1, agentCapabilities={
     'loadSession': mode != 'unsupported', 'promptCapabilities': {'image': mode == 'files-image'}})
 if mode == 'unsupported':
