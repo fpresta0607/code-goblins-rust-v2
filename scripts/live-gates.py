@@ -20,8 +20,10 @@ Before booking the owner
      lowercase hyphenated installation UUID (ASCII, no newline), binary_sha256
      to the running controller and controller_platform to its Rust OS-architecture
      (for example linux-x86_64 in WSL2). Use each actual opaque account_alias.
-     Pin adapter_sha256 to the installed tree, program_sha256 to the adapter
-     executable and launch_sha256 to the controller launch configuration.
+     Pin adapter_sha256 to the installed tree. Pin program_sha256 to the
+     bundled or owner executable, installed package tree or, for an agent
+     with no separate program, the adapter executable. Use the controller's
+     launch_sha256 for the sandbox command, model, settings and secret addresses.
      Use a 12-hour window, UTC epoch seconds, lowercase digests and full Git SHAs.
      Hash shared links by logical name and target content, without paths.
   4. Verify the controller and UI exporters before sign-in. Ordinary observations
@@ -42,10 +44,15 @@ Owner session (allow 3 to 4 hours plus approval, checks and signing)
   2. Run python3 scripts/live-gates.py --phase pre-removal --directory DIR --state-dir STATE.
      Follow each numbered instruction. Sign in only on the named installation.
      Approve one sign-in at a time, including the second Claude account.
-     At Qualify enter only the run UUID shown by the installed controller after
-     it finishes. For other steps press Enter after the local result is ready.
-     Stop with Ctrl+C if any
-     effect is uncertain. Reconcile it locally before resuming the same command.
+     At each qualification, open a shell at the repository root on that host
+     (inside WSL2 on Windows). Set BINARY to the absolute installed goblinsd
+     path and STATE to its absolute state directory. Review the account, model
+     and spending cap before approving a provider call. Run the printed
+     python3 scripts/qualify-acp-local.py command there once. Paste the path
+     it prints into the coordinator. For a separate host, stage only the JSON
+     as described above and enter its run UUID. For other steps press Enter
+     after the local result is ready. Stop with Ctrl+C if any effect is
+     uncertain. Reconcile it locally before resuming the same command.
      Never repeat a dispatched action just because a receipt is missing.
   3. Keep the original homes and pending CEO wake intact. After pre-removal
      completes, wait for main approval, retirement, green checks and signing.
@@ -91,9 +98,8 @@ EXPORT_REQUIRED = "harness item 9 (qualification-records) requires the bound six
 DISCOVERY = "rules_in_git global_links one_line lazy_read scoped frozen no_ambient_grants"
 CEO = "single_ceo single_wake scoped_notes"
 SIGN_IN = "Sign in locally in Settings, probe the selected account and check the billing type."
-QUALIFY = ("Use Qualify on the installed version. Approve the cheapest offered tool model within "
-           "the cap. Close windows and answer the harmless scoped call once locally. "
-           "Confirm cancellation, loaded second turn and one connector receipt.")
+QUALIFY = ("Check the local account, model and cap. Run the printed command only if you approve "
+           "the provider call and the operation has not already been dispatched.")
 CLEAN = (
     ("setup", "Install the verified package on a blank host. Check dependency repair and Help. "
      "On Windows approve Prepare and confirm native launch into WSL2.", "signed pristine dependencies help native_engine"),
@@ -213,8 +219,8 @@ def distinct(pairs):
     return result
 
 
-def read(path):
-    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 1024 * 1024,
+def read(path, max_bytes=1024 * 1024):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= max_bytes,
             "missing, linked or oversized local result")
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=distinct)
 
@@ -237,10 +243,12 @@ def check_hash(value, length=64):
     require(isinstance(value, str) and re.fullmatch(f"[a-f0-9]{{{length}}}", value), "invalid digest")
 
 
-def version(value):
-    require(isinstance(value, str) and len(value) <= 64 and
-            re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:[-+][a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?", value),
-            "expected a pinned numeric version")
+def version(value, *, is_adapter=False):
+    core = r"[0-9]+(?:\.[0-9]+){2}" if is_adapter else r"[0-9]+(?:\.[0-9]+){1,3}"
+    suffix = r"(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?"
+    require(isinstance(value, str) and len(value) <= 64 and not value.endswith("-") and
+            re.fullmatch(core + suffix, value), "expected a pinned major.minor.patch adapter version"
+            if is_adapter else "expected a pinned numeric version")
 
 
 def validate_plan(plan, phase, label):
@@ -259,15 +267,16 @@ def validate_plan(plan, phase, label):
         fields(host["agents"], " ".join(accounts))
         for account, agent in host["agents"].items():
             fields(agent, "adapter adapter_version adapter_sha256 program_version program_sha256 launch_sha256 model account_alias")
-            require(isinstance(agent["account_alias"], str) and
-                    re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", agent["account_alias"]), "invalid account_alias")
+            alias = agent["account_alias"]
+            require(isinstance(alias, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", alias) and
+                    not re.fullmatch(r"con|prn|aux|nul|(?:com|lpt)[1-9]", alias), "invalid account_alias")
             if account == "non-starter":
                 require(isinstance(agent["adapter"], str) and re.fullmatch(r"[a-z][a-z0-9-]{1,39}", agent["adapter"])
                         and agent["adapter"] not in {*ADAPTERS.values(), "gemini", "opencode"}, "starter reused")
             else:
                 require(agent["adapter"] == ADAPTERS[account], "wrong registry adapter")
-            for name in ("adapter_version", "program_version"):
-                version(agent[name])
+            version(agent["adapter_version"], is_adapter=True)
+            version(agent["program_version"])
             for name in ("adapter_sha256", "program_sha256", "launch_sha256"):
                 check_hash(agent[name])
             require((agent["model"] == "fixture") == (label == "fixture"), "mixed model provenance")
@@ -343,7 +352,7 @@ def read_qualification(state_dir, run_id, request, seen):
     require(not directory.is_symlink() and not path.is_symlink(), "linked qualification path refused")
     require(path.is_file(), f"missing qualifications/{path.name}. {EXPORT_REQUIRED}")
     try:
-        record = read(path)
+        record = read(path, max_bytes=16384)
     except GateError:
         raise
     except (OSError, ValueError, RecursionError):
@@ -371,7 +380,7 @@ def read_qualification(state_dir, run_id, request, seen):
         require(actual[name] == value, f"qualification binding mismatch for {name}")
     start, finish = record["started_at_ms"], record["finished_at_ms"]
     require(type(start) is int and type(finish) is int and
-            request["issued_ms"] <= start <= finish <= time.time_ns() // 1_000_000,
+            0 < request["issued_ms"] <= start <= finish <= time.time_ns() // 1_000_000,
             "invalid, stale or future qualification timestamps")
     fields(record["steps"], QUALIFICATION, SCENARIO_REQUIRED)
     for step in QUALIFICATION.split():
@@ -524,7 +533,7 @@ def fixture_plan(phase):
                 adapter = ADAPTERS.get(account, "local-agent")
                 agents[account] = {"adapter": adapter, "model": "fixture",
                                    "account_alias": "second" if account == "claude-second" else "default",
-                                   "adapter_version": "1.0", "program_version": "1.0",
+                                   "adapter_version": "1.0.0", "program_version": "1.0",
                                    "adapter_sha256": digest(adapter),
                                    "program_sha256": digest("program" + adapter),
                                    "launch_sha256": digest(account)}
@@ -638,11 +647,21 @@ def run(folder, phase, label, state_dir=None):
                         directory.mkdir(mode=0o700, exist_ok=True)
                         write(directory / f"{run_id}.json", record)
                     else:
+                        target = request["binding"]
+                        print('python3 scripts/qualify-acp-local.py --binary "$BINARY" --state-dir "$STATE" '
+                              f'--agent {target["adapter"]} --agent-version {target["adapter_version"]} '
+                              f'--account {target["account_alias"]} --operation-id {request["request_id"]} '
+                              '--allow-provider-call')
                         try:
-                            run_id = input("Enter only the installed qualification run UUID. ")
+                            run_id = input("Paste the local export path or enter the staged run UUID. ")
                         except EOFError:
                             raise GateError(EXPORT_REQUIRED) from None
                         require(run_id, EXPORT_REQUIRED)
+                        export = Path(run_id)
+                        if export.is_absolute():
+                            require(export.parent == state_dir.absolute() / "qualifications" and export.suffix == ".json",
+                                    "expected the export path under --state-dir/qualifications/")
+                            run_id = export.stem
                     result = read_qualification(state_dir, run_id, request, seen)
                     if pending:
                         write(result_path, run_id)

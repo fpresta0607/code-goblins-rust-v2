@@ -145,7 +145,7 @@ class LiveGateTests(unittest.TestCase):
             "schema_version": 1, "run_id": run_id, "source": "installed",
             "binding": {
                 "machine_id": self.machine, "build_sha256": LIVE.digest("pre-removallive-linuxengine"),
-                "platform": "linux-x86_64", "registry_id": "claude-acp", "adapter_version": "1.0",
+                "platform": "linux-x86_64", "registry_id": "claude-acp", "adapter_version": "1.0.0",
                 "adapter_sha256": LIVE.digest("claude-acp"), "program_sha256": LIVE.digest("programclaude-acp"),
                 "launch_sha256": LIVE.digest("claude-code"), "account_alias": "default",
                 "sdk_version": "5.6.1", "scenario": "acp-six-step-v1",
@@ -156,6 +156,40 @@ class LiveGateTests(unittest.TestCase):
                       "cancel": "passed", "continue_session": "passed", "connector": "passed"},
         }
         return run_id
+
+    def test_owner_command_and_export_path_use_the_pending_operation(self):
+        with contextlib.redirect_stdout(io.StringIO()) as first:
+            run_id = self.installed_receipt()
+        command = ('python3 scripts/qualify-acp-local.py --binary "$BINARY" --state-dir "$STATE" '
+                   '--agent claude-acp --agent-version 1.0.0 --account default '
+                   f'--operation-id {self.request["request_id"]} --allow-provider-call')
+        self.assertIn(command, first.getvalue().splitlines())
+        LIVE.write(self.path, self.receipt)
+        with contextlib.redirect_stdout(io.StringIO()) as resumed, \
+                patch("builtins.input", side_effect=[str(self.path), EOFError]), self.assertRaises(EOFError):
+            LIVE.run(self.folder, "pre-removal", "live", self.state)
+        self.assertIn(command, resumed.getvalue().splitlines())
+        self.assertEqual(LIVE.read(self.folder / "pre-removal-02-run.json"), run_id)
+        self.assertTrue((self.folder / "pre-removal-03-request.json").exists())
+
+    def test_owner_path_must_match_the_exact_local_export(self):
+        self.installed_receipt()
+        LIVE.write(self.path, self.receipt)
+        for path in (self.folder / self.path.name, self.path.with_suffix(".txt"),
+                     self.state / "other" / ".." / "qualifications" / self.path.name):
+            with self.subTest(path=path), patch("builtins.input", return_value=str(path)), self.assertRaisesRegex(
+                    ValueError, "export path"):
+                LIVE.run(self.folder, "pre-removal", "live", self.state)
+        self.assertFalse((self.folder / "pre-removal-02-run.json").exists())
+
+    def test_installed_export_size_matches_the_qualifier_limit(self):
+        run_id = self.installed_receipt()
+        payload = json.dumps(self.receipt).encode().ljust(16384)
+        self.path.write_bytes(payload)
+        LIVE.read_qualification(self.state, run_id, self.request, set())
+        self.path.write_bytes(payload + b" ")
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            LIVE.read_qualification(self.state, run_id, self.request, set())
 
     def test_cli_reads_only_the_requested_installed_file_and_rechecks_on_resume(self):
         run_id = self.installed_receipt()
@@ -309,6 +343,16 @@ class LiveGateTests(unittest.TestCase):
         (self.folder / "pre-removal.json").write_text(json.dumps(plan))
         with self.assertRaises(ValueError):
             LIVE.run(self.folder, "pre-removal", "fixture")
+
+    def test_plan_requires_an_installable_adapter_version_and_local_alias(self):
+        plan = LIVE.fixture_plan("pre-removal")
+        agent = plan["installations"]["original"]["agents"]["claude-code"]
+        agent["adapter_version"] = "2.0.0-rc.1+linux"
+        LIVE.validate_plan(plan, "pre-removal", "fixture")
+        for key, value in (("adapter_version", "1.0"), ("adapter_version", "1.2.3.4"),
+                           ("account_alias", "con"), ("account_alias", "com1"), ("account_alias", "lpt9")):
+            with self.subTest(value=value), patch.dict(agent, {key: value}), self.assertRaises(ValueError):
+                LIVE.validate_plan(plan, "pre-removal", "fixture")
 
     def test_current_release_version_and_prerelease_pins_are_valid(self):
         release = tomllib.loads((LIVE.ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
