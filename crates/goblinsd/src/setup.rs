@@ -50,7 +50,7 @@ fn first_version(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn without_a_terminal(program: &Path) -> Command {
+pub(crate) fn without_a_terminal(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null());
     command
