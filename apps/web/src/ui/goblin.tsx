@@ -27,17 +27,23 @@ type GoblinProps = {
 export function Goblin({ persona, state, size, label = "", isLive = false, isChosen = false, className }: GoblinProps) {
   const portrait = PORTRAITS[portraitKey(persona)];
   const [hasFinished, setHasFinished] = useState(false);
-  const timer = useRef<number>(undefined);
+  const playback = useRef<Animation | null>(null);
   const shouldPlay = playsLoop(state, isLive) && !hasFinished;
 
   useLayoutEffect(() => {
     setHasFinished(false);
-    return () => window.clearTimeout(timer.current);
+    return () => playback.current?.cancel();
   }, [portrait, state]);
 
-  const finishAfterLoop = () => {
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setHasFinished(true), DONE_LOOP_MS);
+  const playOnce = (image: HTMLImageElement) => {
+    playback.current?.cancel();
+    if (image.currentSrc !== image.src) {
+      setHasFinished(true);
+      return;
+    }
+    const loop = image.animate([{ opacity: 1 }, { opacity: 0 }], { duration: DONE_LOOP_MS, easing: "step-end" });
+    loop.onfinish = () => setHasFinished(true);
+    playback.current = loop;
   };
 
   return (
@@ -48,7 +54,7 @@ export function Goblin({ persona, state, size, label = "", isLive = false, isCho
         {/* The picture has no box of its own, so its source must not become a flex or grid item beside the image. */}
         {shouldPlay && <source media="(prefers-reduced-motion: reduce)" srcSet={portrait} className="hidden" />}
         <img
-          onLoad={state === "done" && shouldPlay ? finishAfterLoop : undefined}
+          onLoad={state === "done" && shouldPlay ? (event) => playOnce(event.currentTarget) : undefined}
           src={shouldPlay ? ANIMATIONS[animationKey(persona, state)] : portrait}
           alt={label}
           draggable={false}

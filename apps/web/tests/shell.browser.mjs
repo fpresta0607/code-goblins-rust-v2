@@ -1106,8 +1106,6 @@ try {
     completed.chats.find((chat) => chat.id === "pip-chat").turns[0].state = "completed";
     addCheckoutReview(completed);
     const portraits = await openPage(completed, { reducedMotion });
-    await portraits.clock.install({ time: WORKSHOP_OPENED_AT });
-    await portraits.clock.pauseAt(WORKSHOP_OPENED_AT + 1000);
     await portraits.goto(origin);
     const done = portraits.getByRole("button", { name: /^Login tests, .*done$/ }).locator("picture img");
     const source = () => done.evaluate(async (image) => {
@@ -1123,15 +1121,20 @@ try {
       });
       assert.deepEqual(moving, [], "the CEO and working and done goblins all start still with reduced motion");
     } else {
-      const loop = await source();
-      assert.match(loop, /\/done-[\w-]+\.webp$/);
-      await portraits.clock.fastForward(DONE_LOOP_MS - 1);
-      assert.equal(await source(), loop);
-      await portraits.clock.fastForward(1);
+      const playback = await done.evaluate(async (image) => {
+        if (!image.complete) await new Promise((resolve) => image.addEventListener("load", resolve, { once: true }));
+        const [animation] = image.getAnimations();
+        const { duration, iterations } = animation.effect.getTiming();
+        const src = image.currentSrc;
+        await animation.finished;
+        return { src, duration, iterations };
+      });
+      assert.match(playback.src, /\/done-[\w-]+\.webp$/);
+      assert.equal(playback.duration, DONE_LOOP_MS);
+      assert.equal(playback.iterations, 1);
       await expect(done).toHaveAttribute("src", still);
       assert.match(await source(), still);
-      await portraits.clock.fastForward(DONE_LOOP_MS);
-      assert.match(await source(), still, "a completed portrait stays at rest across a refresh");
+      assert.equal(await done.evaluate((image) => image.getAnimations().length), 0);
     }
     await portraits.close();
   }

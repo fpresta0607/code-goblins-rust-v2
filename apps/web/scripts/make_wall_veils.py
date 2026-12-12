@@ -85,7 +85,6 @@ def spread(cells: np.ndarray) -> np.ndarray:
 def daylight(source: Path, scene: Path, values: dict[str, str]) -> None:
     pixels = np.asarray(Image.open(source).convert("RGB"), dtype=float)
     canvas = np.array(token_color(values, "--color-canvas"))
-    # Lift the night sky to cream while keeping the original hues in the foliage and lamplight.
     sky = np.median(pixels[400:500, 780:880], axis=(0, 1))
     distance = np.linalg.norm(pixels - sky, axis=2, keepdims=True)
     lift = np.exp(-(distance / 47) ** 2)

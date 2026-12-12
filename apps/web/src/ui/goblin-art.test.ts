@@ -49,7 +49,7 @@ test("playsLoop plays every other state", () => {
   }
 });
 
-test("the done timer matches one complete eight-frame WebP for every persona", () => {
+test("the done duration matches one complete eight-frame WebP for every persona", () => {
   for (const persona of PERSONAS) {
     const image = readFileSync(new URL(animationKey(persona, "done"), import.meta.url));
     const durations = [];
