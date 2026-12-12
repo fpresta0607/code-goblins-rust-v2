@@ -207,6 +207,7 @@ try {
   const spending = fixtureFor("waiting-spend");
   spending.ownerCards.cards.push(
     spendCard("spend-unpriced", { model: "acme/new-model", model_name: undefined, input_price: undefined, output_price: undefined, price_list: undefined, created_at_ms: Date.now() - 30_000 }),
+    spendCard("spend-unconfirmed", { model: undefined, model_name: undefined, input_price: undefined, output_price: undefined, price_list: undefined, created_at_ms: Date.now() - 15_000 }),
   );
   const spendPage = await openPage(spending);
   const spendCenter = spendPage.locator('[data-feature="command-center"]');
@@ -214,6 +215,7 @@ try {
   await expect
     .poll(() => spendPage.evaluate(() => window.testNotifications), { message: "each spend card raises one notification naming the quest" })
     .toEqual([
+      { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
       { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
       { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
     ]);
@@ -230,6 +232,10 @@ try {
   await review(spendPage, "spend-card-unpriced", spendCardShown);
   await spendCardShown.getByRole("button", { name: "Decline", exact: true }).click();
   assert.deepEqual(spending.requests.filter((request) => request.path === "/v2/cards/spend-unpriced/decline").map((request) => request.body), [{}]);
+  await expect(spendCardShown).toContainText("Model not confirmed, price unknown");
+  await expect(spendCardShown).toContainText("Allow covers this stage only");
+  await review(spendPage, "spend-card-unconfirmed", spendCardShown);
+  await spendCardShown.getByRole("button", { name: "Decline", exact: true }).click();
   await expect(spendCardShown).toHaveCount(0);
   assert.equal(spending.requests.filter((request) => request.path.endsWith("/allow")).length, 1, "only the press on the first card allowed anything");
   await spendPage.close();

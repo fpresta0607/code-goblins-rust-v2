@@ -25,17 +25,22 @@ impl Fixture {
     }
 
     async fn open_model(&self, id: &str, model: Option<&str>) {
+        self.open_environment(id, model, json!({})).await;
+    }
+
+    async fn open_environment(&self, id: &str, model: Option<&str>, environment: Value) {
         let record = self
             .service
             .install_record("fixture-agent", "1.0.0")
             .await
             .unwrap()
             .unwrap();
-        let request: ChatCreateRequest = serde_json::from_value(json!({
-            "id": id, "model": model, "kind": "acp", "executable": record.program, "cwd": self.project(),
+        let mut request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": id, "model": model, "environment": environment, "kind": "acp", "executable": record.program, "cwd": self.project(),
             "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
         }))
         .unwrap();
+        request.environment.set.extend(record.environment);
         self.chats.create(request).await.unwrap();
     }
 
@@ -467,4 +472,250 @@ async fn a_reopened_chat_holds_a_recorded_turn_on_a_new_generation() {
             .contains("allow spending")
     );
     assert!(fixture.terminals().is_empty());
+}
+
+#[tokio::test]
+async fn restoring_a_quest_with_a_newer_key_requires_fresh_approval() {
+    let (mut fixture, _) = Fixture::installed("agent-key").await;
+    let original = fixture.approved_stage().await;
+    fixture.open_model("third", Some("chosen")).await;
+    fixture.start("third", "start").await.unwrap_err();
+    let pending = fixture.only_card().await;
+    let backup = fixture.path("backup");
+    let state = fixture.path("state");
+    goblins_core::backup::write(&state, &backup).unwrap();
+    fixture
+        .environment
+        .save_key(
+            "openrouter",
+            &SecretValue::new(format!("{}-new", saved_key())).unwrap(),
+        )
+        .await
+        .unwrap();
+    let root = std::mem::replace(&mut fixture.root, TempDir::new().unwrap());
+    drop(fixture);
+
+    goblins_core::backup::restore(&backup, &state).unwrap();
+    let restored = Fixture::build_at(root, |_| {}, None, None).await;
+    let before = restored.service.spend_cards().await.unwrap();
+    restored.open_chat("second").await;
+    let result = restored.start("second", "start").await;
+
+    assert!(matches!(result, Err(HarnessError::AccountsHeld(_))));
+    assert!(before.is_empty());
+    assert!(restored.service.decide_spend(&pending, true).await.is_err());
+    assert_ne!(restored.only_card().await, original);
+    let database = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    let generation: i64 = database
+        .query_row(
+            "SELECT generation FROM credential_generations_v1 WHERE address LIKE '%openrouter%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(generation > 1);
+}
+
+#[tokio::test]
+async fn withdrawing_a_provider_key_retires_requests_and_blocks_delivery() {
+    assert_withdrawal(false).await;
+}
+
+#[tokio::test]
+async fn narrowing_a_secret_audience_retires_requests_and_blocks_delivery() {
+    assert_withdrawal(true).await;
+}
+
+async fn assert_withdrawal(is_variable: bool) {
+    use goblins_core::environment::Scope;
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let scope = Scope::AllProjects;
+    let name = "OPENROUTER_API_KEY";
+    if is_variable {
+        fixture
+            .environment
+            .set_variable(
+                &scope,
+                name,
+                serde_json::from_value(
+                    json!({"is_secret": true, "value": saved_key(), "agent_ids": []}),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    } else {
+        fixture
+            .environment
+            .save_key("openrouter", &SecretValue::new(saved_key()).unwrap())
+            .await
+            .unwrap();
+        fixture
+            .environment
+            .record_sign_in("openrouter", "fixture-agent")
+            .await
+            .unwrap();
+    }
+    fixture.open_chat("first").await;
+    fixture.open_model("second", Some("chosen")).await;
+    fixture.quest("quest", &["first", "second"]);
+    fixture.start("first", "start").await.unwrap_err();
+    let original = fixture.only_card().await;
+    fixture.service.decide_spend(&original, true).await.unwrap();
+    fixture.start("first", "start").await.unwrap();
+    fixture.start("second", "start").await.unwrap_err();
+    let pending = fixture.only_card().await;
+    let launch = fixture.launch_path().await;
+
+    if is_variable {
+        fixture
+            .environment
+            .set_variable(
+                &scope,
+                name,
+                serde_json::from_value(json!({"is_secret": true, "agent_ids": ["other"]})).unwrap(),
+            )
+            .await
+            .unwrap();
+    } else {
+        fixture
+            .environment
+            .take_away("openrouter", "fixture-agent")
+            .await
+            .unwrap();
+    }
+    run_wrapper(&launch).await.unwrap();
+    let view = fixture
+        .service
+        .spend(ModelCatalog::embedded())
+        .await
+        .unwrap();
+
+    assert!(launch.with_file_name("spend-held.json").exists());
+    assert!(fixture.service.decide_spend(&pending, true).await.is_err());
+    assert!(
+        view.requests
+            .iter()
+            .all(|request| request.state == SpendState::Consumed)
+    );
+    fixture.end_terminals().await;
+    fixture.chats.tick().await.unwrap();
+    fixture.sessions.tick().await.unwrap();
+    assert!(fixture.service.spend_cards().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_quest_refuses_untracked_provider_references_even_without_a_saved_key() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fixture.quest("quest", &["file", "reference", "inherited", "literal"]);
+    for (chat, environment) in [
+        (
+            "file",
+            json!({"secret_files":{"OPENROUTER_API_KEY":fixture.path("private")}}),
+        ),
+        (
+            "reference",
+            json!({"secret_environment":{"OPENROUTER_API_KEY":"PROFILE_VALUE"}}),
+        ),
+        ("inherited", json!({"inherit":["OPENROUTER_API_KEY"]})),
+        ("literal", json!({"set":{"OPENROUTER_API_KEY":saved_key()}})),
+    ] {
+        fixture.open_environment(chat, None, environment).await;
+
+        let result = fixture.start(chat, "start").await;
+
+        assert!(
+            matches!(result, Err(HarnessError::AccountsHeld(reason)) if reason == "OPENROUTER_API_KEY must come from a saved key or secret variable for this quest")
+        );
+        assert!(fixture.chats.status(chat).await.unwrap().turns.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_quest_is_gated_again_before_launch_even_if_already_queued() {
+    for is_queued in [true, false] {
+        let (fixture, _) = Fixture::installed("agent-key").await;
+        fixture.approved_stage().await;
+        if is_queued {
+            fixture.chats.tick().await.unwrap();
+        }
+        let database = rusqlite::Connection::open(fixture.path("state/state.sqlite3")).unwrap();
+        let file: String = database
+            .query_row(
+                "SELECT json_extract(stored,'$.session_request.argv[2]') FROM harness_turns WHERE chat_id='first'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut descriptor: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        descriptor["delivered"]
+            .as_object_mut()
+            .unwrap()
+            .remove("spend_database");
+        descriptor.as_object_mut().unwrap().remove("model");
+        fs::write(&file, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+        database
+            .execute_batch("DELETE FROM spend_launches_v1; DELETE FROM spend_requests_v1;")
+            .unwrap();
+
+        if !is_queued {
+            fixture.chats.tick().await.unwrap();
+        }
+        fixture.sessions.tick().await.unwrap();
+
+        assert!(fixture.terminals().is_empty());
+        let id = fixture.only_card().await;
+        fixture.service.decide_spend(&id, true).await.unwrap();
+        let launch = fixture.launch_path().await;
+        let updated: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
+        assert!(updated["delivered"]["spend_database"].is_string());
+        assert_eq!(updated["model"], "preset");
+        assert_eq!(
+            fixture.finish_turn("first", &launch).await.state,
+            TurnState::Completed
+        );
+    }
+}
+
+#[tokio::test]
+async fn changing_an_unreported_agent_default_requires_approval_for_the_next_stage() {
+    let (fixture, _) = Fixture::installed("agent-unconfirmed").await;
+    fixture
+        .environment
+        .save_key("openrouter", &SecretValue::new(saved_key()).unwrap())
+        .await
+        .unwrap();
+    fixture
+        .environment
+        .record_sign_in("openrouter", "fixture-agent")
+        .await
+        .unwrap();
+    fixture.open_chat("first").await;
+    fixture.quest("quest", &["first", "second"]);
+    fixture.start("first", "start").await.unwrap_err();
+    let id = fixture.only_card().await;
+    fixture.service.decide_spend(&id, true).await.unwrap();
+    fixture.start("first", "start").await.unwrap();
+    let launch = fixture.launch_path().await;
+    assert_eq!(
+        fixture.finish_turn("first", &launch).await.state,
+        TurnState::Completed
+    );
+
+    fs::write(fixture.agent_state("default-model"), "chosen").unwrap();
+    fixture.open_chat("second").await;
+    let result = fixture.start("second", "start").await;
+
+    assert!(matches!(result, Err(HarnessError::AccountsHeld(_))));
+    let second = fixture.only_card().await;
+    assert_ne!(second, id);
+    fixture.service.decide_spend(&second, true).await.unwrap();
+    fixture.start("second", "start").await.unwrap();
+    let launch = fixture.launch_path().await;
+    assert_eq!(
+        fixture.finish_turn("second", &launch).await.state,
+        TurnState::Completed
+    );
+    let defaults = fs::read_to_string(fixture.agent_state("defaults.jsonl")).unwrap();
+    assert!(defaults.ends_with("\"preset\"\n\"chosen\"\n"));
 }

@@ -289,7 +289,8 @@ impl EnvironmentService {
                     VariableKind::Plain { value } => (false, Some(value.clone())),
                     VariableKind::Secret => (true, None),
                 };
-                connection.execute(
+                let tx = connection.transaction()?;
+                tx.execute(
                     "INSERT INTO environment_variables(scope,name,is_secret,value,agent_ids,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6)
                      ON CONFLICT(scope,name) DO UPDATE SET is_secret=excluded.is_secret,value=excluded.value,agent_ids=excluded.agent_ids,updated_at_ms=excluded.updated_at_ms",
                     params![
@@ -301,6 +302,10 @@ impl EnvironmentService {
                         record.updated_at_ms
                     ],
                 )?;
+                if is_secret && !record.agent_ids.is_empty() {
+                    super::retire_withdrawn(&tx, &address, record.updated_at_ms)?;
+                }
+                tx.commit()?;
                 Ok(())
             })
             .await?;
@@ -327,10 +332,17 @@ impl EnvironmentService {
         let (scope_key, owned) = (scope.key(), name.to_owned());
         self.store
             .call(move |connection, _| {
-                connection.execute(
+                let tx = connection.transaction()?;
+                tx.execute(
                     "DELETE FROM environment_variables WHERE scope=?1 AND name=?2",
                     params![scope_key, owned],
                 )?;
+                super::retire_withdrawn(
+                    &tx,
+                    &SecretAddress::variable(&scope_key, &owned),
+                    now_ms(),
+                )?;
+                tx.commit()?;
                 Ok(())
             })
             .await?;

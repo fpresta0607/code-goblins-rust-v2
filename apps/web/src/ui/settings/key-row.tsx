@@ -4,7 +4,7 @@ import { AccountLine } from "../cards/account-line";
 import { failureMessage } from "../loadable";
 import { RemoveButton } from "../remove-button";
 import { SecretField } from "../secret-field";
-import { keyDetail } from "../secret-mask";
+import { keyDetail, spendingLimit } from "../secret-mask";
 import { StateLine } from "../state-line";
 import { TextButton } from "../text-button";
 
@@ -34,7 +34,7 @@ export function KeyRow({ providerKey, isEntryOpen = false, onSave, onRemove }: K
   };
   return (
     <>
-      <AccountLine harness={providerKey.provider} name={providerKey.provider_name} detail={keyDetail(providerKey)}>
+      <AccountLine harness={providerKey.provider} name={providerKey.provider_name} detail={`${keyDetail(providerKey)}. ${spendingLimit(providerKey.provider_name)}`}>
         <TextButton aria-label={providerKey.is_set ? `Replace ${providerKey.provider_name} key` : `Add key for ${providerKey.provider_name}`} onClick={() => setEntry("opened")}>
           {providerKey.is_set ? "Replace" : "Add key"}
         </TextButton>

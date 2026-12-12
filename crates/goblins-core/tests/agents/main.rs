@@ -237,10 +237,18 @@ impl Fixture {
         keyring: Option<Arc<dyn Keyring>>,
         owner_home: Option<PathBuf>,
     ) -> Self {
-        let root = TempDir::new().unwrap();
+        Self::build_at(TempDir::new().unwrap(), configure, keyring, owner_home).await
+    }
+
+    async fn build_at(
+        root: TempDir,
+        configure: impl FnOnce(&mut AgentConfig),
+        keyring: Option<Arc<dyn Keyring>>,
+        owner_home: Option<PathBuf>,
+    ) -> Self {
         let owner_home = owner_home.unwrap_or_else(|| root.path().join("owner-home"));
         let tools = root.path().join("tools");
-        fs::create_dir(&tools).unwrap();
+        fs::create_dir_all(&tools).unwrap();
         let (channel, npm) = npm_channel();
         for (name, source) in [
             ("npm", fake_npm(Some(&channel))),

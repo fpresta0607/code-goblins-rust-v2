@@ -26,13 +26,13 @@ export function spendPrice(card: SpendOwnerCard): string | null {
 }
 
 function spendFacts(card: SpendOwnerCard): CardFact[] {
-  const model = card.model_name ?? card.model ?? "the agent's own choice of model";
+  const model = card.model ? card.model_name ?? card.model : "Model not confirmed";
   const price = spendPrice(card);
   return [
     { icon: "key", text: <bdi className="min-w-0 font-semibold wrap-anywhere">{card.provider_name}</bdi> },
     { icon: "task", text: <bdi className="min-w-0 wrap-anywhere">{card.quest}</bdi> },
     { icon: price ? "gauge" : "warning", tone: price ? undefined : "waiting", text: <bdi className="min-w-0 wrap-anywhere">{`${model}, ${price ?? "price unknown"}`}</bdi> },
-    { icon: "shield", text: "Allow covers this quest with this agent, key and model" },
+    { icon: "shield", text: card.model ? "Allow covers this quest with this agent, key and model" : "Allow covers this stage only" },
   ];
 }
 

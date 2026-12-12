@@ -128,14 +128,14 @@ async function assertSettingsContent(page, label) {
   const agents = await openSection("Agents");
   await assertShown(
     agents,
-    ["Claude Code", "team@atlas.example", "Max plan, 62% of week, resets Thursday", "Max plan, limit reached until Thursday", "Plus plan, 38% of week, resets Dec 18", "per use, $18.40 of $50", "2.1.228, plan, ready", "0.9.1, waiting", "More agents"],
+    ["Claude Code", "team@atlas.example", "Max plan, 62% of week, resets Thursday", "Max plan, limit reached until Thursday", "Plus plan, 38% of week, resets Dec 18", "per use, $18.40 of $50. Only a spending limit on this key at OpenRouter caps what you pay.", "2.1.228, plan, ready", "0.9.1, waiting", "More agents"],
     label,
   );
   assert.equal(await agents.getByText("dana@atlas.example", { exact: true }).count(), 3, `${label}: one account per provider for dana`);
   assert.equal(await agents.getByRole("button", { name: "Add an account" }).count(), 0, `${label}: an agent signs in as one account in this build, so no second one is offered`);
   await assertNamed(agents, "img", ["limit reached", "signed in"], label);
   const keys = await openSection("Keys");
-  await assertShown(keys, ["goblins-main ********, changed Dec 3, images and routing", "no key, voices"], label);
+  await assertShown(keys, ["goblins-main ********, changed Dec 3, images and routing. Only a spending limit on this key at OpenRouter caps what you pay.", "no key, voices. Only a spending limit on this key at ElevenLabs caps what you pay."], label);
   await assertNamed(keys, "button", ["Replace OpenRouter key", "Remove OpenRouter key", "Add key for ElevenLabs"], label);
   const about = await openSection("About");
   await assertShown(about, ["Goblins 2.0.0", "2.0.1 is ready, faster tile resize, needs a restart", "What's new", "Help", "Classic workspace"], label);

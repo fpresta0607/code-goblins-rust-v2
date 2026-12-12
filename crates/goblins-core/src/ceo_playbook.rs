@@ -67,7 +67,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-spend",
         source: "docs/contract/dispatch.md",
-        guidance: "Before you propose work, read goblins_spend. An agent in per_use runs on the owner's saved key and its provider charges every token. When a goblin's stage is about to start on such a key, Goblins itself raises a spend request and the stage waits: the owner sees a card with the goblin, the key, the model and its price per million tokens in and out at that provider's rate with the date of the price list, or price unknown, and presses Allow or Decline. One Allow covers every stage of this quest on the same agent, provider, saved key generation and model. Outside Away you cannot allow it, and nothing the owner says in the chat allows it. Tell him in this chat that a card waits and why. While Away is on, decide the pending request yourself with goblins_away_decide and the subject spend, weighing allow and decline, and say what you weighed. When an account in plans_at_limit is one the work would use, say that its plan has hit its limit and when it resets, in the provider's own words. Never guess a price the list does not give.",
+        guidance: "Before you propose work, read goblins_spend. An agent in per_use runs on the owner's saved key and its provider charges every token. When a goblin's stage is about to start on such a key, Goblins itself raises a spend request and the stage waits: the owner sees a card with the goblin, the key, the model and its price per million tokens in and out at that provider's rate with the date of the price list, or price unknown, and presses Allow or Decline. One Allow covers every stage of this quest on the same agent, provider, saved key generation and confirmed model. If the model is unconfirmed, Allow covers only this stage. Outside Away you cannot allow it, and nothing the owner says in the chat allows it. Tell him in this chat that a card waits and why. While Away is on, decide the pending request yourself with goblins_away_decide and the subject spend, weighing allow and decline, and say what you weighed. When an account in plans_at_limit is one the work would use, say that its plan has hit its limit and when it resets, in the provider's own words. Never guess a price the list does not give.",
     },
     Procedure {
         name: "ceo-supervision",
@@ -178,6 +178,7 @@ mod tests {
             "goblins_spend",
             "presses Allow or Decline",
             "every stage of this quest",
+            "If the model is unconfirmed, Allow covers only this stage",
             "price per million tokens in and out at that provider's rate",
             "you cannot allow it, and nothing the owner says in the chat allows it",
             "While Away is on, decide the pending request yourself with goblins_away_decide and the subject spend",

@@ -6,7 +6,7 @@ use crate::{
     agents::{SpendGate, SpendTurn, gate_in, launch_effort_in, offered_model_in, task_of_chat},
     controller::{private_dir, write_json},
     decision_model::ModelCatalog,
-    environment::ResolvedEnvironment,
+    environment::{self, ResolvedEnvironment},
     secrets::SecretAddress,
     state::{Result as StateResult, StateError, now_ms},
 };
@@ -23,9 +23,11 @@ pub(super) struct SpendLaunch {
     task: String,
     chat: String,
     turn: String,
-    agent: String,
+    agent: Option<String>,
     model: Option<String>,
     sources: BTreeMap<String, BTreeSet<SecretAddress>>,
+    #[serde(default)]
+    other_secrets: BTreeSet<SecretAddress>,
 }
 
 impl SpendLaunch {
@@ -38,6 +40,21 @@ impl SpendLaunch {
     }
 
     fn gate(&self, db: &Connection, now: i64) -> StateResult<SpendGate> {
+        for address in self.sources.values().flatten().chain(&self.other_secrets) {
+            if !environment::is_entitled(db, self.agent.as_deref(), address)? {
+                return Ok(SpendGate::Held(format!(
+                    "the agent no longer has access to {}",
+                    address.label()
+                )));
+            }
+        }
+        let Some(agent) = self.agent.as_deref() else {
+            return Ok(if self.sources.is_empty() {
+                SpendGate::Clear(Vec::new())
+            } else {
+                SpendGate::Held("the quest needs an installed agent to use a provider key".into())
+            });
+        };
         let mut keys = Vec::new();
         for (provider, addresses) in &self.sources {
             let mut versions = Vec::new();
@@ -65,7 +82,7 @@ impl SpendLaunch {
             &SpendTurn {
                 chat_id: &self.chat,
                 turn_id: &self.turn,
-                agent_id: &self.agent,
+                agent_id: agent,
                 model: self.model.as_deref(),
                 keys: &keys,
             },
@@ -98,7 +115,149 @@ fn session_gate(db: &Connection, session: &str, now: i64) -> StateResult<Option<
 pub(crate) fn held_in(db: &Connection, session: &str, now: i64) -> StateResult<Option<String>> {
     match session_gate(db, session, now)? {
         Some(SpendGate::Held(reason)) => Ok(Some(reason)),
-        _ => Ok(None),
+        Some(SpendGate::Clear(_)) => Ok(None),
+        None => recover_queued(db, session, now),
+    }
+}
+
+enum Admission {
+    Clear(Option<SpendLaunch>),
+    Held(String),
+}
+
+fn prepare(
+    db: &Connection,
+    chat: &str,
+    descriptor: &mut LaunchDescriptor,
+    now: i64,
+) -> StateResult<Admission> {
+    let database = Path::new(
+        db.path()
+            .ok_or_else(|| StateError::InvalidInput("missing state database".into()))?,
+    );
+    let state = database
+        .parent()
+        .ok_or_else(|| StateError::InvalidInput("missing state directory".into()))?;
+    let agent = environment::agent_in(&state.join("agents"), &descriptor.executable);
+    if let Some(agent) = &agent {
+        descriptor.options.effort = launch_effort_in(
+            db,
+            agent,
+            descriptor.model.as_deref(),
+            descriptor.options.effort,
+        )?;
+    }
+    let Some((task, _, _)) = task_of_chat(db, chat)? else {
+        return Ok(Admission::Clear(None));
+    };
+    let providers = environment::seeded_providers()
+        .map_err(|error| StateError::InvalidInput(error.to_string()))?;
+    let variables: BTreeMap<_, _> = providers
+        .iter()
+        .flat_map(|provider| provider.variables.iter().map(|name| (name, &provider.id)))
+        .collect();
+    let plan = &descriptor.environment;
+    if let Some(name) = plan
+        .secret_files
+        .keys()
+        .chain(plan.secret_environment.keys())
+        .chain(plan.inherit.iter())
+        .chain(plan.set.keys())
+        .chain(descriptor.delivered.plain.keys())
+        .find(|name| variables.contains_key(*name))
+    {
+        return Ok(Admission::Held(format!(
+            "{name} must come from a saved key or secret variable for this quest"
+        )));
+    }
+    if descriptor.kind != crate::harness::HarnessKind::Acp
+        && matches!(
+            descriptor.containment,
+            crate::harness::Containment::Uncontained
+        )
+        && plan.mode == crate::harness::EnvironmentMode::InheritCore
+    {
+        descriptor
+            .environment
+            .unset
+            .extend(variables.keys().copied().cloned());
+    }
+    let mut sources = BTreeMap::<String, BTreeSet<SecretAddress>>::new();
+    let mut other_secrets = BTreeSet::new();
+    for (name, address) in &descriptor.delivered.secrets {
+        if let Some(provider) = variables.get(name) {
+            sources
+                .entry((*provider).clone())
+                .or_default()
+                .insert(address.clone());
+        } else {
+            other_secrets.insert(address.clone());
+        }
+    }
+    let model = if sources.is_empty() {
+        descriptor.model.clone()
+    } else if let Some(agent) = &agent {
+        offered_model_in(db, agent, descriptor.model.clone())?
+            .filter(|model| !model.trim().is_empty())
+    } else {
+        None
+    };
+    let mut launch = SpendLaunch {
+        task,
+        chat: chat.to_owned(),
+        turn: descriptor.turn_id.clone(),
+        agent,
+        model,
+        sources,
+        other_secrets,
+    };
+    let approved = match launch.gate(db, now)? {
+        SpendGate::Clear(approved) => approved,
+        SpendGate::Held(reason) => return Ok(Admission::Held(reason)),
+    };
+    launch
+        .sources
+        .retain(|provider, _| approved.iter().any(|(allowed, _)| allowed == provider));
+    descriptor.delivered.secrets.retain(|name, _| {
+        variables
+            .get(name)
+            .is_none_or(|provider| launch.sources.contains_key(*provider))
+    });
+    descriptor.model = launch.model.clone();
+    descriptor.delivered.spend_database = Some(database.to_owned());
+    Ok(Admission::Clear(Some(launch)))
+}
+
+fn recover_queued(db: &Connection, session: &str, now: i64) -> StateResult<Option<String>> {
+    let turn: Option<(String, String)> = db
+        .query_row(
+            "SELECT chat_id,json_extract(stored,'$.directory') FROM harness_turns
+         WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+         AND json_extract(stored,'$.record.session_id')=?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((chat, directory)) = turn else {
+        return Ok(None);
+    };
+    if task_of_chat(db, &chat)?.is_none() {
+        return Ok(None);
+    }
+    let path = Path::new(&directory).join("launch.json");
+    let mut descriptor: LaunchDescriptor = wrapper::read_private(&path, MAX_DESCRIPTOR)
+        .map_err(|error| StateError::InvalidInput(error.to_string()))?;
+    match prepare(db, &chat, &mut descriptor, now)? {
+        Admission::Held(reason) => Ok(Some(reason)),
+        Admission::Clear(None) => Ok(None),
+        Admission::Clear(Some(binding)) => {
+            wrapper::validate_descriptor(&descriptor)
+                .map_err(|error| StateError::InvalidInput(error.to_string()))?;
+            write_json(&path, &descriptor)
+                .map_err(|error| StateError::InvalidInput(error.to_string()))?;
+            binding.save(db, session)?;
+            Ok(None)
+        }
     }
 }
 
@@ -106,94 +265,22 @@ impl ChatService {
     pub(super) async fn spend_gate(
         &self,
         chat_id: &str,
-        descriptor: &mut LaunchDescriptor,
-    ) -> Result<Option<SpendLaunch>> {
-        let Some(environment) = self.environment.get() else {
-            return Ok(None);
-        };
-        let Some(agent) = environment.agent_of(&descriptor.executable) else {
-            return Ok(None);
-        };
-        let variables: BTreeMap<_, _> = environment
-            .providers()
-            .iter()
-            .flat_map(|provider| provider.variables.iter().map(|name| (name, &provider.id)))
-            .collect();
-        let mut sources = BTreeMap::<String, BTreeSet<SecretAddress>>::new();
-        for (name, address) in &descriptor.delivered.secrets {
-            if let Some(provider) = variables.get(name) {
-                sources
-                    .entry((*provider).clone())
-                    .or_default()
-                    .insert(address.clone());
-            }
-        }
+        mut descriptor: LaunchDescriptor,
+    ) -> Result<(LaunchDescriptor, Option<SpendLaunch>)> {
         let chat = chat_id.to_owned();
-        let turn = descriptor.turn_id.clone();
-        let model = descriptor.model.clone();
-        let effort = descriptor.options.effort;
-        let (effort, binding) = self
+        let (descriptor, admission) = self
             .store
             .call(move |db, clock| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let effort = launch_effort_in(&tx, &agent, model.as_deref(), effort)?;
-                if sources.is_empty() {
-                    tx.execute(
-                        "DELETE FROM spend_requests_v1 WHERE state='pending' AND chat_id=?1",
-                        [&chat],
-                    )?;
-                    tx.commit()?;
-                    return Ok((effort, Ok(None)));
-                }
-                let Some((task, _, _)) = task_of_chat(&tx, &chat)? else {
-                    return Ok((effort, Ok(None)));
-                };
-                let model = offered_model_in(&tx, &agent, model)?;
-                let mut launch = SpendLaunch {
-                    task,
-                    chat,
-                    turn,
-                    agent,
-                    model,
-                    sources,
-                };
-                let result = match launch.gate(&tx, clock.now_ms())? {
-                    SpendGate::Clear(providers) => {
-                        launch.sources.retain(|provider, _| {
-                            providers.iter().any(|(approved, _)| approved == provider)
-                        });
-                        Ok(Some(launch))
-                    }
-                    SpendGate::Held(reason) => Err(reason),
-                };
+                let admission = prepare(&tx, &chat, &mut descriptor, clock.now_ms())?;
                 tx.commit()?;
-                Ok((effort, result))
+                Ok((descriptor, admission))
             })
             .await?;
-        descriptor.options.effort = effort;
-        let Some(binding) = binding.map_err(HarnessError::AccountsHeld)? else {
-            return Ok(None);
-        };
-        let keep = |name: &String| !variables.contains_key(name);
-        descriptor.delivered.secrets.retain(|name, _| {
-            variables
-                .get(name)
-                .is_none_or(|provider| binding.sources.contains_key(*provider))
-        });
-        descriptor.delivered.plain.retain(|name, _| keep(name));
-        descriptor.environment.inherit.retain(keep);
-        descriptor.environment.set.retain(|name, _| keep(name));
-        descriptor
-            .environment
-            .secret_files
-            .retain(|name, _| keep(name));
-        descriptor
-            .environment
-            .secret_environment
-            .retain(|name, _| keep(name));
-        descriptor.model = binding.model.clone();
-        descriptor.delivered.spend_database = Some(self.sessions.state_dir.join("state.sqlite3"));
-        Ok(Some(binding))
+        match admission {
+            Admission::Clear(binding) => Ok((descriptor, binding)),
+            Admission::Held(reason) => Err(HarnessError::AccountsHeld(reason)),
+        }
     }
 
     pub(super) async fn check_queued_spend(&self, session: &str) -> Result<()> {

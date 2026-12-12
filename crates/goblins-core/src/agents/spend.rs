@@ -192,7 +192,7 @@ pub(crate) fn gate_in(
     let keys = needed_keys(turn, catalog);
     db.execute(
         "DELETE FROM spend_requests_v1 WHERE state='pending' AND task_id=?1 AND chat_id=?2
-         AND (agent_id<>?3 OR model<>?4 OR NOT EXISTS (
+         AND (agent_id<>?3 OR model<>?4 OR (model='' AND turn_id<>?6) OR NOT EXISTS (
              SELECT 1 FROM json_each(?5) k WHERE json_extract(k.value,'$[0]')=provider
                  AND json_extract(k.value,'$[1]')=credential_revision))",
         params![
@@ -200,14 +200,16 @@ pub(crate) fn gate_in(
             turn.chat_id,
             turn.agent_id,
             turn.model.unwrap_or_default(),
-            serde_json::to_string(&keys)?
+            serde_json::to_string(&keys)?,
+            turn.turn_id
         ],
     )?;
     for (provider, revision) in keys {
         let found: Option<(String, String)> = db
             .query_row(
-                "SELECT state,detail FROM spend_requests_v1 WHERE task_id=?1 AND agent_id=?2 AND provider=?3 AND credential_revision=?4 AND model=?5 AND state<>'consumed'",
-                params![task_id, turn.agent_id,provider,revision,turn.model.unwrap_or_default()],
+                "SELECT state,detail FROM spend_requests_v1 WHERE task_id=?1 AND agent_id=?2 AND provider=?3 AND credential_revision=?4 AND model=?5 AND state<>'consumed'
+                 AND (model<>'' OR (chat_id=?6 AND turn_id=?7))",
+                params![task_id, turn.agent_id, provider, revision, turn.model.unwrap_or_default(), turn.chat_id, turn.turn_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -322,7 +324,7 @@ pub(crate) fn decide_in(
 
 fn requests_in(db: &Connection, only_pending: bool) -> StateResult<Vec<SpendRequest>> {
     let mut statement = db.prepare(&format!(
-        "SELECT state,detail FROM spend_requests_v1 {} ORDER BY created_at_ms DESC,id LIMIT 64",
+        "SELECT state,detail FROM spend_requests_v1 {} ORDER BY state='pending' DESC,created_at_ms DESC,id LIMIT 64",
         if only_pending {
             "WHERE state='pending'"
         } else {
@@ -518,6 +520,57 @@ mod tests {
         let mut every = requests_in(db, false).unwrap();
         assert_eq!(every.len(), 1);
         every.remove(0)
+    }
+
+    #[test]
+    fn an_unconfirmed_default_can_change_so_only_the_same_stage_is_covered() {
+        let db = database();
+        let keys = [key("billing", "r1")];
+        held(gate(&db, "stage-1", "start", None, &keys));
+        let first = only_request(&db);
+        decide_in(&db, &first.card.id, true, "owner", 11).unwrap();
+
+        cleared(gate(&db, "stage-1", "start", None, &keys));
+        let other_stage = gate(&db, "stage-2", "start", None, &keys);
+
+        held(other_stage);
+        held(gate(&db, "stage-1", "follow-up", None, &keys));
+        let pending = requests_in(&db, true).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert!(
+            pending
+                .iter()
+                .any(|request| request.card.chat_id == "stage-2")
+        );
+    }
+
+    #[test]
+    fn pending_requests_stay_visible_ahead_of_recent_decisions() {
+        let db = database();
+        let keys = [key("billing", "r1")];
+        held(gate(&db, "stage-1", "start", Some("m"), &keys));
+        let pending = only_request(&db);
+        db.execute("UPDATE spend_requests_v1 SET created_at_ms=1", [])
+            .unwrap();
+        for index in 0..64 {
+            held(gate(
+                &db,
+                "stage-2",
+                "start",
+                Some(&format!("model-{index}")),
+                &keys,
+            ));
+            db.execute(
+                "UPDATE spend_requests_v1 SET state='declined' WHERE chat_id='stage-2'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let listed = requests_in(&db, false).unwrap();
+
+        assert_eq!(listed[0].card.id, pending.card.id);
+        assert_eq!(listed.len(), 64);
     }
 
     #[test]

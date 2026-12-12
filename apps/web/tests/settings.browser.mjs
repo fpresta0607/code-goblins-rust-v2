@@ -43,7 +43,7 @@ const TEAM_MODELS = {
   selected: { model: "default" },
   price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 11, 12), currency: "USD" },
 };
-const KEYS = [{ provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] }];
+const KEYS = [{ provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: ["routing"] }, { provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] }];
 const update = (kind, id, name, from, to) => ({ kind, id, name, installed_version: from, available_version: to, summary: "faster tile resize", state: "ready", is_restart_required: false });
 const UPDATES = { app_version: "2.0.0", checked_at_ms: NOW, updates: [update("app", "goblins", "Goblins", "2.0.0", "2.0.1"), update("agent", "codex-acp", "Codex", "0.147.0", "0.148.0")] };
 const GIGABYTE = 1_000_000_000;
@@ -256,6 +256,11 @@ try {
   await keys.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(keys.getByRole("button", { name: "Add key for ElevenLabs", exact: true })).toBeVisible();
 
+  for (const key of KEYS) {
+    await expect(keys.locator(`[data-setting="key:${key.provider}"]`)).toContainText(`Only a spending limit on this key at ${key.provider_name} caps what you pay`);
+  }
+  await bothThemes(page, "settings-keys-desktop");
+
   await navRow(settings, "Storage").click();
   const storage = section(settings, "Storage");
   await expect(storage.getByText("Rebuildable data is cleared past this", { exact: true })).toBeVisible();
@@ -335,7 +340,7 @@ try {
   await page.setViewportSize(NARROW);
   await expect(section(settings, "Keys")).toBeVisible();
   await expect(settings.getByRole("navigation")).toBeHidden();
-  await picture(page, "settings-narrow-section");
+  await bothThemes(page, "settings-narrow-section");
   await settings.getByRole("button", { name: /^Settings\s*Back$/ }).click();
   await expect(navRow(settings, "Keys"), "back leaves focus on the section it came from").toBeFocused();
   await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeHidden();
@@ -350,6 +355,10 @@ try {
   await expect(crewOf(page)).toHaveCount(0);
   await settings.getByRole("navigation").waitFor();
   await bothThemes(page, "settings-phone-list");
+  await navRow(settings, "Keys").press("Enter");
+  await expect(section(settings, "Keys").getByRole("heading", { name: "Keys", exact: true })).toBeFocused();
+  await bothThemes(page, "settings-phone-keys");
+  await settings.getByRole("button", { name: /^Settings\s*Back$/ }).click();
   await navRow(settings, "Agents").click();
   await expect(section(settings, "Agents").getByText("2.1.228, plan, ready", { exact: true })).toBeVisible();
   await bothThemes(page, "settings-phone-agents");
