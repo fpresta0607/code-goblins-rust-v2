@@ -281,6 +281,40 @@ export function serveArchive() {
   return { archive, answers };
 }
 
+export const BACKUP_STATE_DIR = "/home/dana/.goblins";
+
+export function serveBackup() {
+  const unlanded = `${BACKUP_STATE_DIR}/worktrees/atlas/quest-7`;
+  const backup = { taken: [], plans: [] };
+  const take = (request) => {
+    const body = request.postDataJSON();
+    assert.deepEqual(Object.keys(body).sort(), ["operation_id", "path"], "a backup names its operation and its path alone");
+    backup.taken.push(body);
+    return {
+      body: {
+        operation_id: body.operation_id,
+        backup: body.path,
+        state_dir: BACKUP_STATE_DIR,
+        bytes: 14_000_000,
+        files: [{ path: "state.sqlite3", bytes: 14_000_000 }],
+        created_at_ms: Date.now(),
+        left_out: ["secrets"],
+        keys: "Saved keys are not in a backup.",
+      },
+    };
+  };
+  const plan = (request) => {
+    const isRemovingData = new URL(request.url()).searchParams.get("remove_data") === "true";
+    backup.plans.push(isRemovingData);
+    const removes = isRemovingData ? [{ path: `${BACKUP_STATE_DIR}/state.sqlite3`, what: "the engine's database; it is in the backup" }] : [];
+    const keeps = isRemovingData
+      ? [{ path: unlanded, why: "it holds commits that have not landed in its project" }]
+      : [{ path: BACKUP_STATE_DIR, why: "all engine data stays; --remove-data removes what the backup holds" }];
+    return { body: { state_dir: BACKUP_STATE_DIR, install_dir: null, remove_data: isRemovingData, removes, keeps, notes: ["No branch is removed in any repository."] } };
+  };
+  return { backup, unlanded, answers: { "/v2/storage/backup": take, "/v2/storage/uninstall-plan": plan } };
+}
+
 const galleryJson = (name) => JSON.parse(readFileSync(new URL(`../src/gallery/${name}`, import.meta.url), "utf8"));
 export const DECISION_MODEL = galleryJson("decision-model.json").decision_model;
 export const DECISION_MODEL_DECISIONS = galleryJson("decision-model-decisions.json").decisions;

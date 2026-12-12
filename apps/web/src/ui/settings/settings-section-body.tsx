@@ -100,6 +100,16 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
             onRetry: () => actions.onRetry("archive"),
             onRetryItem: () => actions.onRetry("archivedItem"),
           }}
+          backup={{
+            plan: data.uninstallPlan,
+            backup: data.backup,
+            isRemovingData: view.isRemovingData,
+            failure: failures.backup,
+            isBusy,
+            onBackUp: actions.onBackUp,
+            onRemoveDataChange: actions.onRemoveDataChange,
+            onRetryPlan: () => actions.onRetry("uninstallPlan"),
+          }}
         />
       );
     case "diagnostics":

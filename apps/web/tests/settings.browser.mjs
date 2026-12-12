@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { addProjectFiles } from "./feature-driver.mjs";
-import { ARCHIVED_MESSAGE, ARCHIVED_REPLY, createFixtureController, isUnservedRoute, origin, serveArchive, serveDecisionModel, servePhone, serveShows } from "./fixture-controller.mjs";
+import { ARCHIVED_MESSAGE, ARCHIVED_REPLY, BACKUP_STATE_DIR, createFixtureController, isUnservedRoute, origin, serveArchive, serveBackup, serveDecisionModel, servePhone, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -125,8 +125,10 @@ try {
   serveDecisionModel(fixture);
   let isKeysBroken = true;
   const archived = serveArchive();
+  const backedUp = serveBackup();
   const page = await openPage(fixture, {
     ...archived.answers,
+    ...backedUp.answers,
     "/v2/accounts": () => ({ body: { accounts: ACCOUNTS } }),
     "/v2/keys": () => (isKeysBroken ? { status: 500, body: { error: "The keychain did not answer" } } : { body: { keys: KEYS } }),
     "/v2/storage": () => ({ body: STORAGE }),
@@ -227,6 +229,29 @@ try {
   await confirm.getByRole("button", { name: "Delete forever", exact: true }).click();
   await expect(archive.getByText("No archived chats", { exact: true })).toBeVisible();
   assert.deepEqual(archived.archive.deletions.map((deletion) => deletion.through_month), ["2025-02"], "one confirmed delete names the opened item's month");
+
+  const backupGroup = storage.getByRole("group", { name: "Backup", exact: true });
+  const backUp = backupGroup.getByRole("group", { name: "Back up", exact: true }).getByRole("button", { name: "Back up", exact: true });
+  const backupFolder = backupGroup.getByRole("textbox", { name: "Backup folder", exact: true });
+  await expect(backUp, "nothing is backed up before a folder is named").toBeDisabled();
+  await backupFolder.fill(`${BACKUP_STATE_DIR}/inside`);
+  await expect(backupGroup.getByText("Outside Goblins data", { exact: true })).toBeVisible();
+  await expect(backUp, "a folder inside the engine data is refused before it is sent").toBeDisabled();
+  await backupFolder.fill("/media/disk/goblins backup");
+  await backUp.click();
+  await expect(backupGroup.getByText("Backed up 14 MB in /media/disk/goblins backup", { exact: true })).toBeVisible();
+  assert.deepEqual(backedUp.backup.taken.map((taken) => taken.path), ["/media/disk/goblins backup"], "one press sends one backup to the named folder");
+  await expect(backupGroup.getByLabel("Restore command", { exact: true })).toHaveText(`goblinsd --state-dir ${BACKUP_STATE_DIR} restore --from '/media/disk/goblins backup'`);
+  const uninstallCommand = backupGroup.getByLabel("Uninstall command", { exact: true });
+  await expect(uninstallCommand).toHaveText(`goblinsd --state-dir ${BACKUP_STATE_DIR} uninstall --backup <new backup folder> --confirm`);
+  await expect(backupGroup.getByText("all engine data stays; --remove-data removes what the backup holds", { exact: true })).toBeVisible();
+  await backupGroup.getByRole("checkbox", { name: "Remove data", exact: true }).click();
+  await expect(backupGroup.getByText(backedUp.unlanded, { exact: true }), "unlanded work is listed as kept").toBeVisible();
+  await expect(backupGroup.getByText("it holds commits that have not landed in its project", { exact: true })).toBeVisible();
+  await backupGroup.getByRole("textbox", { name: "Uninstall backup folder", exact: true }).fill("/media/disk/before-uninstall");
+  await expect(uninstallCommand).toHaveText(`goblinsd --state-dir ${BACKUP_STATE_DIR} uninstall --remove-data --backup /media/disk/before-uninstall --confirm`);
+  assert.deepEqual(backedUp.backup.plans, [false, true], "the plan is read again with the engine data");
+  await picture(page, "settings-backup-desktop-night");
 
   await navRow(settings, "Diagnostics").click();
   const diagnostics = section(settings, "Diagnostics");

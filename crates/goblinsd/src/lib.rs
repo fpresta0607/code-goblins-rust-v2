@@ -14,6 +14,7 @@ pub mod git_api;
 pub mod screens_api;
 pub mod sites_api;
 pub mod storage_api;
+pub mod storage_backup;
 pub mod updates_api;
 pub mod usage_api;
 
