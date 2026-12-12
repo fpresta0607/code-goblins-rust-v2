@@ -163,6 +163,17 @@ impl Engine {
         self.send(method, path, body, Some(OWNER_TOKEN)).await
     }
 
+    async fn assert_pending_while_chats_locked(&self, future: &mut (impl Future + Unpin)) {
+        self.application
+            .chats
+            .when_quiet(Path::new("/"), |_| async {
+                assert!(futures_util::poll!(future).is_pending());
+                Ok::<_, goblins_core::harness::HarnessError>(())
+            })
+            .await
+            .unwrap();
+    }
+
     async fn is_asked_to_stop(&self) -> bool {
         tokio::time::timeout(
             Duration::from_millis(100),
@@ -182,7 +193,22 @@ async fn drafts_and_the_tile_layout_survive_an_engine_restart_on_a_new_port() {
     let root = root();
     let first = Engine::start(root.path()).await;
     let drafts = json!([["ceo", "half a thought"]]).to_string();
-    let layout = json!({"tiles": ["ceo", "git"]}).to_string();
+    let layout = json!({
+        "root": {
+            "type": "tile",
+            "tile": {
+                "id": "report",
+                "content": {
+                    "kind": "artifact",
+                    "chatId": "ceo",
+                    "turnId": "release",
+                    "blockId": "release:2:1"
+                }
+            }
+        },
+        "maximizedId": "report"
+    })
+    .to_string();
     for (key, value) in [("goblins-drafts", &drafts), ("goblins-tiles", &layout)] {
         let (kept, body) = first
             .call(
@@ -345,10 +371,14 @@ async fn one_stop_owns_the_decision_and_a_dropped_attempt_releases_it() {
     let root = root();
     let engine = Engine::start(root.path()).await;
     let mut first = Box::pin(engine.call("POST", STOP, None));
-    assert!(futures_util::poll!(&mut first).is_pending());
+    engine.assert_pending_while_chats_locked(&mut first).await;
 
-    let (second, refusal) = engine.call("POST", STOP, None).await;
+    let concurrent = engine.call("POST", STOP, None);
+    let (second, refusal) = tokio::time::timeout(Duration::from_secs(5), concurrent)
+        .await
+        .expect("a concurrent stop must be refused without waiting for the first");
     drop(first);
+    assert!(!engine.sessions.store.shutdown.is_cancelled());
     let (finished, answer) = engine.call("POST", STOP, None).await;
 
     assert_eq!(second, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
@@ -734,7 +764,7 @@ async fn quiet_stop_waits_for_an_already_running_tick() {
     let root = root();
     let engine = Engine::start(root.path()).await;
     let mut ticking = Box::pin(goblinsd::control::tick(&engine.control));
-    assert!(futures_util::poll!(&mut ticking).is_pending());
+    engine.assert_pending_while_chats_locked(&mut ticking).await;
     let mut stopping = Box::pin(engine.call("POST", STOP, None));
     assert!(futures_util::poll!(&mut stopping).is_pending());
     engine.sessions.list().await.unwrap();

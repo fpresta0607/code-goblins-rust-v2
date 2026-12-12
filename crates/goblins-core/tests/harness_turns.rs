@@ -289,21 +289,6 @@ async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord
     .unwrap();
     chats.create(request).await.unwrap()
 }
-fn newest_descriptor(root: &Path) -> Value {
-    let terminals: Value =
-        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
-    let newest = terminals
-        .as_object()
-        .unwrap()
-        .values()
-        .max_by_key(|terminal| {
-            terminal["address"].as_str().unwrap()[1..]
-                .parse::<u32>()
-                .unwrap()
-        })
-        .unwrap();
-    serde_json::from_slice(&fs::read(newest["argv"][2].as_str().unwrap()).unwrap()).unwrap()
-}
 fn finish(root: &Path) {
     let path = root.join("terminals.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1453,7 +1438,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         .unwrap();
         chats.create(request).await.unwrap();
 
-        chats
+        let turn = chats
             .turn(
                 id,
                 TurnRequest {
@@ -1466,7 +1451,18 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         chats.tick().await.unwrap();
         sessions.tick().await.unwrap();
 
-        let launched = newest_descriptor(root.path());
+        let session = sessions.status(&turn.session_id).await.unwrap();
+        assert_eq!(
+            session.launch_state, "running",
+            "{id}: {:?}",
+            session.queue_reasons
+        );
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+        let path = terminals[session.address.unwrap()]["argv"][2]
+            .as_str()
+            .unwrap();
+        let launched: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(launched["options"]["sandbox"]["mode"], mode, "{id}");
         assert_eq!(
             launched["containment"].get("bubblewrap").is_some(),
@@ -1474,6 +1470,8 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
             "{id}"
         );
         assert_eq!(launched["containment"] == "uncontained", !contained, "{id}");
+        finish(root.path());
+        sessions.tick().await.unwrap();
     }
 }
 

@@ -1,11 +1,13 @@
 import { isGitSection, type GitSection } from "../ui/git/git-sections.ts";
 import { isSettingsSection, type SettingsSectionId } from "../ui/settings-sections.ts";
+import type { ArtifactView } from "../workspace-layout.ts";
 
 export type SplitDirection = "right" | "down";
 export type GitSelection = { kind: "change"; path: string } | { kind: "commit"; id: string } | { kind: "pull-request"; projectId: string; number: number };
 
 export type TileContent =
   | { kind: "goblin"; chatId: string }
+  | ArtifactView
   | { kind: "crew" }
   | { kind: "command-center" }
   | { kind: "settings"; section: SettingsSectionId | null }
@@ -151,6 +153,11 @@ export function isSameSelection(a: GitSelection | null, b: GitSelection | null):
 
 function readContent(value: unknown): TileContent | null {
   if (!isRecord(value)) return null;
+  if (value.kind === "artifact") {
+    const { chatId, turnId, blockId } = value;
+    if (typeof chatId !== "string" || !chatId || typeof turnId !== "string" || !turnId || typeof blockId !== "string" || !blockId) return null;
+    return { kind: "artifact", chatId, turnId, blockId };
+  }
   if (value.kind === "goblin" && typeof value.chatId === "string") return { kind: "goblin", chatId: value.chatId };
   if (value.kind === "command-center" || value.kind === "help" || value.kind === "crew") return { kind: value.kind };
   if (value.kind === "settings") return { kind: "settings", section: isSettingsSection(value.section) ? value.section : null };
