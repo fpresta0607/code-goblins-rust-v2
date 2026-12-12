@@ -17,6 +17,11 @@ EM_DASH = "\u2014"
 LOCK_FILES = ("Cargo.lock", "package-lock.json")
 PROCESS_CREATION = re.compile(r"\bCommand::new\(")
 ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
+RUST_TEST = re.compile(r"#\s*\[\s*(?:cfg\([^]]*\btest\b[^]]*\)|(?:\w+::)?test)\s*\]")
+RUST_WRITE = re.compile(r"\bfs::write\s*\(\s*&?([^,;]+),")
+RUST_CREATE = re.compile(r"\bFile::create(?:_new)?\s*\(\s*&?([^;]+?)\)\s*(?=[?;]|\.(?:unwrap|expect))")
+RUST_PERMISSIONS = re.compile(
+    r"\bset_permissions\s*\(\s*(?:&?([^,;]+?),\s*)?[\w:]*from_mode\s*\(\s*0o([0-7_]+)")
 WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
 EARLY_EXIT_READER = re.compile(
     r"(?<!\|)\|(?!\|)\s*((?:head\b|grep\b(?:\s+-\S+)*?\s+(?:-[A-Za-z]*[qm]|--quiet|--max-count))[^\n;|)]*)")
@@ -350,6 +355,30 @@ def markdown_files(paths):
 
 def engine_source(path):
     return re.match(r"crates/[^/]+/src/", path) is not None
+
+
+def in_process_executables(texts):
+    found = {}
+    for path, text in texts.items():
+        if not re.fullmatch(r"crates/[^/]+/(?:tests|src)/.+\.rs", path):
+            continue
+        if engine_source(path) and "/tests/" not in path and not path.endswith("/tests.rs"):
+            start = RUST_TEST.search(text)
+            if not start:
+                continue
+            text = text[start.start():]
+        count = 0
+        for function in re.split(r"\bfn\s+\w+", text):
+            for target, mode in RUST_PERMISSIONS.findall(function):
+                if not int(mode, 8) & 0o111:
+                    continue
+                created = RUST_CREATE.findall(function)
+                written = RUST_WRITE.findall(function) + created
+                if (not target and created) or target.strip() in (name.strip() for name in written):
+                    count += 1
+        if count:
+            found[path] = count
+    return found
 
 
 def web_source(path):
@@ -755,6 +784,37 @@ class RepositoryRuleTests(unittest.TestCase):
         found = call_counts(tracked_text(), engine_source, ENGINE_SLEEP)
         self.assert_no_problems(ratchet_problems("engine_sleep", RECORD["engine_sleep"], found,
             "Engine code must not add sleeps; wait on an event, channel or deadline instead, or raise the record only with the owner's approval."))
+
+    def test_in_process_executable_matching(self):
+        executable = "std::fs::set_permissions(tool, fs::Permissions::from_mode(0o500)).unwrap();"
+        write = "fs::write(&tool, body).unwrap();"
+        texts = {
+            "crates/core/tests/peer.rs": write + executable,
+            "crates/core/tests/agents/main.rs": executable + "File::create(&tool).unwrap();",
+            "crates/core/src/adapter.rs": "#[cfg(test)]\nmod tests {\n" + write + executable + "}",
+            "crates/core/src/tests.rs": "let f = File::create(dir.join(name))?;\n"
+                "f.set_permissions(Permissions::from_mode(0o755))?;",
+            "crates/core/tests/tools.rs": "fs::write(dir.join(name), data)?;\n"
+                "fs::set_permissions(\n dir.join(name),\n Permissions::from_mode(0o700),\n)?;",
+            "crates/core/tests/data.rs": write + executable.replace("0o500", "0o600"),
+            "crates/core/tests/directory.rs": write + executable.replace("tool", "folder"),
+            "crates/core/tests/separate.rs": "fn a() {" + write + "} fn b() {" + executable + "}",
+            "crates/core/tests/child.rs": 'Command::new("/bin/sh");' + executable,
+            "crates/core/src/install.rs": write + executable + "#[cfg(test)]\nmod tests {}",
+            "crates/core/tests/script.py": write + executable,
+        }
+        self.assertEqual(in_process_executables(texts), {
+            "crates/core/tests/peer.rs": 1,
+            "crates/core/tests/agents/main.rs": 1,
+            "crates/core/src/adapter.rs": 1,
+            "crates/core/src/tests.rs": 1,
+            "crates/core/tests/tools.rs": 1,
+        })
+
+    def test_in_process_executables_do_not_grow(self):
+        found = in_process_executables(tracked_text())
+        self.assert_no_problems(ratchet_problems("in_process_executables", RECORD["in_process_executables"], found,
+            "Write test executables through support::write_executable so a concurrent fork cannot inherit a writer."))
 
     def test_web_timer_matching(self):
         texts = {

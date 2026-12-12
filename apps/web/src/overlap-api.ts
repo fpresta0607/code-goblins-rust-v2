@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 
 export const MAX_REASON_BYTES = 512;
 export const MAX_PATH_BYTES = 4096;
 export const MAX_FILES = 512;
 export const MAX_RANGES = 64;
-export const MAX_REPORTED = 512;
+export const MAX_REPORTED = 256;
 export const MAX_OVERLAPS = 512;
 export const MAX_LINE = 10_000_000;
 export const MAX_MARGIN_LINES = 1000;
@@ -34,7 +35,7 @@ const path = plainLine(MAX_PATH_BYTES);
 
 const lineRangeSchema = z.object({ first_line: z.number().int().min(1).max(MAX_LINE), line_count: z.number().int().min(0).max(MAX_LINE) }).strict();
 export type LineRange = z.infer<typeof lineRangeSchema>;
-const lines = z.array(lineRangeSchema).max(MAX_RANGES);
+const lines = boundedArray(lineRangeSchema, MAX_RANGES);
 
 export const assignmentSchema = z.discriminatedUnion("choice", [
   z.object({ choice: z.literal("new"), behind: z.null().optional(), reason }).strict(),
@@ -79,9 +80,9 @@ const editsSchema = z
     observed_by_chat_id: id.nullable(),
     is_incomplete: z.boolean(),
     incomplete_reason: reason.nullish(),
-    files: z.array(changedFileSchema).max(MAX_FILES),
-    reported: z.array(reportedSchema).max(MAX_REPORTED),
-    overlaps: z.array(overlapSchema).max(MAX_OVERLAPS),
+    files: boundedArray(changedFileSchema, MAX_FILES),
+    reported: boundedArray(reportedSchema, MAX_REPORTED),
+    overlaps: boundedArray(overlapSchema, MAX_OVERLAPS),
   })
   .strict()
   .refine(({ files, overlaps }) => isUnique(files.map((file) => file.path)) && isUnique(overlaps.map((overlap) => overlap.id)));
