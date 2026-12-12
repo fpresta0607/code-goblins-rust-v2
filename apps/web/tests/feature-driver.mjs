@@ -7,7 +7,7 @@ import GIT_HOSTING from "../src/gallery/git-hosting.json" with { type: "json" };
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
-import { elicitationCard, keyCard, POSSIBLE_MERGE_REMOVAL, serveOwnerCards, signInCard } from "./fixture-controller.mjs";
+import { budgetCard, elicitationCard, keyCard, POSSIBLE_MERGE_REMOVAL, serveOwnerCards, signInCard } from "./fixture-controller.mjs";
 import { createSetup } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
@@ -1302,6 +1302,31 @@ const FIXTURE_STATES = {
   "waiting-elicitation": (fixture) => {
     addCeo(fixture);
     serveOwnerCards(fixture, [elicitationCard("ask-code", { kind: "field", title: "OpenRouter key for project Atlas", receives: "Gemini CLI receives what you type" })]);
+  },
+  "waiting-budget": (fixture) => {
+    addCeo(fixture);
+    fixture.tasks.push({
+      id: "fix-parser",
+      project_id: "atlas",
+      title: "Fix the parser",
+      state: "needs_attention",
+      worktree: null,
+      worktree_project_id: "task-fix-parser",
+      steps: [{ id: "build", kind: "implement", state: "completed", chat_id: null }],
+      repairs_used: 2,
+      is_budget_spent: true,
+      repairs_by_signature: {},
+      freshness_restarts: 0,
+      gate_id: null,
+      verified_fingerprint: null,
+      plan: null,
+      review: null,
+      cleanup: "retained",
+      last_error: "The task stopped: its standard checking allows 2 automatic repairs and all of them are used, yet the last check still failed. Inspect the gate or review before making another code change.",
+      created_at_ms: 9,
+      updated_at_ms: 10,
+    });
+    serveOwnerCards(fixture, [budgetCard("budget-fix-parser")]);
   },
   "waiting-key": (fixture) => {
     addCeo(fixture);

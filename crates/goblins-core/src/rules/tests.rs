@@ -28,6 +28,13 @@ fn the_three_rule_kinds_parse_with_features_and_risk_paths() {
 }
 
 #[test]
+fn a_rules_file_names_the_folders_of_its_built_product() {
+    let file = rules(serde_json::json!({"product": ["dist", "target/release"]})).unwrap();
+
+    assert_eq!(file.product, ["dist", "target/release"]);
+}
+
+#[test]
 fn an_invalid_rules_file_is_refused_with_its_reason() {
     let cases = [
         (
@@ -97,6 +104,22 @@ fn an_invalid_rules_file_is_refused_with_its_reason() {
         (
             serde_json::json!({"rules": [{"id": "a", "name": "A", "kind": "forbidden_text", "text": "x", "except": ["*a*b*c*d*e*f*g*h?i"]}]}),
             "at most 8 other wildcards",
+        ),
+        (
+            serde_json::json!({"product": ["dist/*"]}),
+            "must be a plain folder",
+        ),
+        (
+            serde_json::json!({"product": ["build/.git"]}),
+            "must be a plain folder",
+        ),
+        (
+            serde_json::json!({"product": ["../source"]}),
+            "not a relative path pattern",
+        ),
+        (
+            serde_json::json!({"product": (0..17).map(|n| format!("out{n}")).collect::<Vec<_>>()}),
+            "more than 16 product folders",
         ),
     ];
     for (value, reason) in cases {
@@ -373,6 +396,7 @@ fn base_rules(
             ("area".to_owned(), vec!["src".to_owned()]),
             ("skipped".to_owned(), vec!["generated".to_owned()]),
         ]),
+        product: Vec::new(),
     }
 }
 

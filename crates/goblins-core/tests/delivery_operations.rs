@@ -313,7 +313,15 @@ impl Fixture {
         path: Option<&Path>,
         checking: Value,
     ) {
-        let stored = json!({"record":{"id":task_id,"project_id":"source","state":"ready","updated_at_ms":1,
+        let steps = [
+            "verify",
+            "review",
+            "product_test",
+            "security_review",
+            "adversarial_test",
+        ]
+        .map(|kind| json!({"id":kind, "kind":kind, "state":"completed"}));
+        let stored = json!({"record":{"id":task_id,"project_id":"source","state":"ready","updated_at_ms":1,"steps":steps,"gate_id":"verified",
             "worktree_project_id":worktree_project_id,"worktree":path.map(|path| json!({"path":path})),"checking":checking}});
         Connection::open(self.root.join("state/state.sqlite3"))
             .unwrap()
@@ -988,6 +996,10 @@ async fn run_case(name: &str, root: PathBuf) {
             git(&fixture.repo, &["add", "notes.md"]);
             git(&fixture.repo, &["commit", "--quiet", "-m", "Later change"]);
             let head = fixture.pass_gate("verified-again").await;
+            Connection::open(fixture.root.join("state/state.sqlite3"))
+                .unwrap()
+                .execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.gate_id','verified-again') WHERE id='sign-in-fix'", [])
+                .unwrap();
             fixture
                 .gates
                 .ship(
@@ -1108,6 +1120,79 @@ async fn run_case(name: &str, root: PathBuf) {
                     .is_empty()
             );
             assert_eq!(fixture.gh_count("merge"), 0);
+        }
+        "test_delivery_needs_completed_stages_and_a_ready_task" => {
+            fixture.own_checkout("notes", "project", None, critical());
+            let db = Connection::open(fixture.root.join("state/state.sqlite3")).unwrap();
+            db.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.steps[4].state','pending') WHERE id='notes'", []).unwrap();
+
+            let incomplete = fixture
+                .gates
+                .ship("project", fixture.ship_request("incomplete"))
+                .await
+                .unwrap_err();
+            db.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.steps[4].state','completed','$.record.checking.tier','standard') WHERE id='notes'", []).unwrap();
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+            db.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','verifying') WHERE id='notes'", []).unwrap();
+            let blocked = fixture
+                .refused_merge(fixture.merge_request("merge", "ship"))
+                .await;
+
+            assert!(
+                incomplete
+                    .to_string()
+                    .contains("every required checking stage")
+            );
+            assert!(blocked.contains("only a ready task"), "{blocked}");
+            assert_eq!(fixture.gh_count("merge"), 0);
+        }
+        "test_delivery_needs_the_gate_the_task_itself_passed" => {
+            fixture.own_checkout("notes", "project", None, critical());
+            assert_eq!(fixture.pass_gate("other").await, fixture.head);
+            let mut other = fixture.ship_request("ship-other");
+            other.gate_id = "other".into();
+
+            let before = fixture.calls("gh").len();
+            let refused = fixture.gates.ship("project", other).await.unwrap_err();
+            let untouched = fixture.calls("gh").len();
+            let shipped = fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+
+            assert!(
+                refused
+                    .to_string()
+                    .contains("the task or its merge train entry passed"),
+                "{refused:#}"
+            );
+            assert_eq!(untouched, before);
+            assert_eq!(shipped.gate_id, "verified");
+        }
+        "test_a_deep_task_that_skipped_its_product_test_ships" => {
+            fixture.own_checkout(
+                "notes",
+                "project",
+                None,
+                json!({"tier":"deep","reasons":[],"skipped":[{"stage":"product_test","reason":"no built product to test"}]}),
+            );
+            Connection::open(fixture.root.join("state/state.sqlite3"))
+                .unwrap()
+                .execute("UPDATE autonomous_tasks_v1 SET stored=json_remove(stored,'$.record.steps[2]') WHERE id='notes'", [])
+                .unwrap();
+
+            let shipped = fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+
+            assert_eq!(shipped.gate_id, "verified");
         }
         "test_standard_task_merges_without_the_owner" => {
             fixture.own_checkout(
@@ -1248,6 +1333,21 @@ fn test_merge_refuses_critical_worktree_registered_under_another_project() {
 #[test]
 fn test_no_bridge_tool_or_away_decision_records_a_merge_decision() {
     isolated_case("test_no_bridge_tool_or_away_decision_records_a_merge_decision");
+}
+
+#[test]
+fn test_delivery_needs_completed_stages_and_a_ready_task() {
+    isolated_case("test_delivery_needs_completed_stages_and_a_ready_task");
+}
+
+#[test]
+fn test_delivery_needs_the_gate_the_task_itself_passed() {
+    isolated_case("test_delivery_needs_the_gate_the_task_itself_passed");
+}
+
+#[test]
+fn test_a_deep_task_that_skipped_its_product_test_ships() {
+    isolated_case("test_a_deep_task_that_skipped_its_product_test_ships");
 }
 
 #[test]

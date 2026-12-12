@@ -422,6 +422,16 @@ impl Fixture {
         panic!("the task never reached its {kind:?} stage");
     }
 
+    async fn stage_running(&self, task_id: &str, kind: TaskStepKind) -> TaskStepRecord {
+        for _ in 0..20 {
+            let step = self.stage(task_id, kind).await;
+            if step.state == goblins_core::tasks::TaskStepState::Running {
+                return step;
+            }
+        }
+        panic!("the {kind:?} stage did not start");
+    }
+
     async fn settle_stage(&self, task_id: &str, kind: TaskStepKind, message: &str) {
         let step = self.stage(task_id, kind).await;
         let (chat_id, turn_id) = (step.chat_id.unwrap(), step.turn_id.unwrap());
@@ -553,15 +563,61 @@ impl Fixture {
             .path
     }
 
+    fn unrouted_task(&self, id: &str) -> goblins_core::tasks::CreateTask {
+        use goblins_core::{
+            gates::RunGate,
+            harness::{ChatCreateRequest, HarnessKind},
+            resources::ResourceRequest,
+            tasks::{CreateTask, RepairBudget},
+        };
+        let project = self.root.path().join("project");
+        let resources = || ResourceRequest {
+            memory_bytes: 1024 * 1024,
+            disk_bytes: 0,
+            ..Default::default()
+        };
+        let profile = |id: &str, model: &str| ChatCreateRequest {
+            id: id.into(),
+            title: None,
+            kind: HarnessKind::Codex,
+            executable: "/bin/true".into(),
+            cwd: project.clone(),
+            model: Some(model.into()),
+            resources: resources(),
+            priority: 0,
+            environment: Default::default(),
+            options: Default::default(),
+        };
+        CreateTask {
+            id: id.into(),
+            project_id: "project".into(),
+            title: "Check the notes".into(),
+            instruction: "Check the notes and change nothing.".into(),
+            base: "HEAD".into(),
+            worker: profile(&format!("{id}-worker"), "build"),
+            reviewer: profile(&format!("{id}-review"), "review"),
+            implementer: None,
+            repairer: None,
+            adversary: Some(profile(&format!("{id}-adversary"), "adversary")),
+            adversary_unresolved: None,
+            skills: Vec::new(),
+            routing: Default::default(),
+            gate: RunGate {
+                id: "verify-template".into(),
+                argv: vec!["/bin/true".into()],
+                resources: resources(),
+                priority: 0,
+                environment_digest: "route-v1".into(),
+            },
+            repair_budget: RepairBudget::default(),
+            tiering: Default::default(),
+        }
+    }
+
     async fn verified_critical_head(&self) -> (String, Value, String) {
-        self.ok(
-            "POST",
-            "/v2/tasks",
-            json!({"id":"sign-in","project_id":"project","title":"Fix the sign-in","instruction":"Fix the sign-in check.",
-                "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},
-                "touches":["src/auth/login.rs"]}),
-        )
-        .await;
+        let mut request = self.unrouted_task("sign-in");
+        request.tiering.touches = vec!["src/auth/login.rs".into()];
+        self.application.tasks.create(request).await.unwrap();
         self.settle_stage("sign-in", TaskStepKind::Plan, "Change the sign-in check.")
             .await;
         self.settle_stage("sign-in", TaskStepKind::Implement, "Changed it.")
@@ -704,6 +760,11 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
 #[tokio::test]
 async fn a_deep_quests_product_test_parses_against_the_web_contract() {
     let f = Fixture::new().await;
+    commit_rules(
+        &f.project(),
+        r#"{"product":["dist"]}"#,
+        "Declare the built product",
+    );
     f.ok(
         "POST",
         "/v2/tasks",
@@ -715,15 +776,59 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
         .await;
     f.settle_stage("deep", TaskStepKind::Implement, "Nothing to change.")
         .await;
+    let verify = f.stage_running("deep", TaskStepKind::Verify).await;
+    let project = f
+        .application
+        .tasks
+        .get("deep")
+        .await
+        .unwrap()
+        .worktree_project_id;
+    let gate = f
+        .application
+        .gates
+        .get(&project, verify.gate_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let command = f
+        .root
+        .path()
+        .join("state/gates")
+        .join(&project)
+        .join("product-builds")
+        .join(&gate.session_id)
+        .join("dist/check");
+    fs::write(&command, "#!/bin/sh\nprintf 'TODO\\n'\n").unwrap();
+    fs::set_permissions(command, fs::Permissions::from_mode(0o755)).unwrap();
     f.pass_gate("deep").await;
     f.settle_stage("deep", TaskStepKind::Review, APPROVED_REVIEW)
         .await;
-    f.settle_stage(
-        "deep",
-        TaskStepKind::ProductTest,
-        r#"{"verdict":"approved","summary":"The notes read as asked.","findings":[],"attachments":[{"name":"notes","text":"TODO\n"}]}"#,
-    )
-    .await;
+    let step = f.stage_running("deep", TaskStepKind::ProductTest).await;
+    let tester = goblins_core::bridge::BridgeScope {
+        chat_id: step.chat_id.unwrap(),
+        project_id: project,
+        server_ids: Default::default(),
+        browser_ids: Default::default(),
+        read_only: true,
+    };
+    let run = f
+        .application
+        .bridge
+        .call(
+            &tester,
+            goblins_core::bridge::AgentToolCall {
+                name: "goblins_product".into(),
+                arguments: json!({"path":"dist/check","args":[]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let verdict = json!({"verdict":"approved","summary":"The notes read as asked.","findings":[],"attachments":[{"name":"notes","text":run["output"], "receipt_id":run["receipt_id"]}]});
+    f.settle_stage("deep", TaskStepKind::ProductTest, &verdict.to_string())
+        .await;
     f.tick().await;
 
     let (status, report) = f.call("GET", "/v2/tasks/deep/checks", None).await;
@@ -775,6 +880,71 @@ impl Fixture {
             TaskState::Ready
         );
     }
+}
+
+#[tokio::test]
+async fn test_a_spent_repair_budget_raises_one_card_for_the_owner_until_the_quest_resumes() {
+    let f = Fixture::new().await;
+    let created = f
+        .create_task("spent", "Add a banned word to the notes.")
+        .await;
+    assert_eq!(created["checking"]["tier"], "standard");
+    f.settle_stage("spent", TaskStepKind::Plan, "Write the notes.")
+        .await;
+    f.stage("spent", TaskStepKind::Implement).await;
+    fs::write(
+        f.worktree("spent").await.join("notes.txt"),
+        "a BANNED word\n",
+    )
+    .unwrap();
+    f.settle_stage("spent", TaskStepKind::Implement, "Wrote the notes.")
+        .await;
+    let before = f.call("GET", "/v2/cards", None).await.1;
+
+    f.pass_gate("spent").await;
+    f.settle_stage("spent", TaskStepKind::Repair, "Tried again.")
+        .await;
+    f.pass_gate("spent").await;
+    let midway = f.call("GET", "/v2/cards", None).await.1;
+    f.settle_stage("spent", TaskStepKind::Repair, "Tried again.")
+        .await;
+    f.pass_gate("spent").await;
+
+    let stopped = f.application.tasks.get("spent").await.unwrap();
+    let (status, listed) = f.call("GET", "/v2/cards", None).await;
+    assert_eq!(stopped.state, TaskState::NeedsAttention);
+    assert_eq!(before["cards"], json!([]));
+    assert_eq!(midway["cards"], json!([]));
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let [card] = listed["cards"].as_array().unwrap().as_slice() else {
+        panic!("{listed}");
+    };
+    assert_eq!(card["kind"], "budget_spent");
+    assert_eq!(
+        (&card["task_id"], &card["project_id"], &card["title"]),
+        (
+            &json!("spent"),
+            &json!("project"),
+            &json!("Check the notes")
+        )
+    );
+    assert_eq!(
+        (&card["tier"], &card["repairs"]),
+        (&json!("standard"), &json!(2))
+    );
+    assert_eq!(
+        card["why"],
+        "Its standard checking allows 2 automatic repairs and all of them are used, yet the last check still failed. Nothing more changes until you look at it."
+    );
+
+    f.ok(
+        "POST",
+        "/v2/tasks/spent/resume",
+        json!({"reset_repair_budget": false}),
+    )
+    .await;
+
+    assert_eq!(f.call("GET", "/v2/cards", None).await.1["cards"], json!([]));
 }
 
 #[tokio::test]
@@ -1306,59 +1476,12 @@ async fn test_both_removal_routes_discard_ignored_files_only_when_that_worktree_
 
 #[tokio::test]
 async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_policy() {
-    use goblins_core::{
-        gates::RunGate,
-        harness::{ChatCreateRequest, HarnessKind},
-        resources::ResourceRequest,
-        tasks::{CreateTask, RepairBudget},
-    };
     let f = Fixture::new().await;
     f.create_task("routed", "Check the notes and change nothing.")
         .await;
-    let project = f.root.path().join("project");
-    let resources = || ResourceRequest {
-        memory_bytes: 1024 * 1024,
-        disk_bytes: 0,
-        ..Default::default()
-    };
-    let profile = |id: &str, model: &str| ChatCreateRequest {
-        id: id.into(),
-        title: None,
-        kind: HarnessKind::Codex,
-        executable: "/bin/true".into(),
-        cwd: project.clone(),
-        model: Some(model.into()),
-        resources: resources(),
-        priority: 0,
-        environment: Default::default(),
-        options: Default::default(),
-    };
     f.application
         .tasks
-        .create(CreateTask {
-            id: "unrouted".into(),
-            project_id: "project".into(),
-            title: "Check the notes".into(),
-            instruction: "Check the notes and change nothing.".into(),
-            base: "HEAD".into(),
-            worker: profile("unrouted-worker", "build"),
-            reviewer: profile("unrouted-review", "review"),
-            implementer: None,
-            repairer: None,
-            adversary: None,
-            adversary_unresolved: None,
-            skills: Vec::new(),
-            routing: Default::default(),
-            gate: RunGate {
-                id: "verify-template".into(),
-                argv: vec!["/bin/true".into()],
-                resources: resources(),
-                priority: 0,
-                environment_digest: "route-v1".into(),
-            },
-            repair_budget: RepairBudget::default(),
-            tiering: Default::default(),
-        })
+        .create(f.unrouted_task("unrouted"))
         .await
         .unwrap();
 

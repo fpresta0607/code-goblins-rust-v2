@@ -1,5 +1,5 @@
 use crate::{
-    checking::{self, CheckStage, CheckingTier, TierDecision, TierRequest},
+    checking::{self, CheckStage, CheckingTier, SkippedStage, TierDecision, TierRequest},
     delivery_policy::classify,
     gates::GateRecord,
     projects::git_read,
@@ -96,6 +96,8 @@ pub struct Evidence {
 pub struct AttachmentDigest {
     pub name: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_picture: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +139,8 @@ pub struct QuestChecks {
     pub tier: Option<CheckingTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStage>,
     pub stages: Vec<QuestStage>,
 }
 
@@ -318,13 +322,25 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
     if let Ok(Some((_, file))) = &base_rules {
         risk_paths.extend(file.risk_patterns());
     }
-    let decision = checking::decide_for_classes(
+    let mut decision = checking::decide_for_classes(
         classify(input.instruction),
         &input.tiering.classes,
         &changes.paths,
         changes.lines,
         &risk_paths,
     );
+    if changes.has_uncountable_changes
+        && !crate::delivery_policy::tier_policy(decision.tier).allows_uncountable_changes
+        && let Some(tier) = CheckingTier::ALL.into_iter().find(|tier| {
+            *tier > decision.tier
+                && crate::delivery_policy::tier_policy(*tier).allows_uncountable_changes
+        })
+    {
+        decision = TierDecision {
+            tier,
+            reasons: vec!["the diff includes a binary file or one too large to measure".into()],
+        };
+    }
     let mut recorder = Recorder {
         gate: input.gate,
         commit: clean_commit(input.repo, input.gate).await?,
@@ -747,7 +763,7 @@ fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord
     };
     let outcome = match gate.status.as_str() {
         "passed" => CheckOutcome::Passed(ran),
-        "failed" => CheckOutcome::Failed(ran),
+        "failed" | "product_unavailable" => CheckOutcome::Failed(ran),
         status => return not_run(format!("Verification is {status}")),
     };
     QuestCheck {
@@ -787,6 +803,30 @@ fn review_check(
         .as_deref()
         .filter(|_| is_finished)
         .and_then(|summary| parse_review(summary).ok());
+    let review = match review {
+        Some(_) if step.kind == TaskStepKind::ProductTest => {
+            Err("The product test has no validated run receipt".into())
+        }
+        Some(review)
+            if review
+                .attachments
+                .iter()
+                .any(|attachment| attachment.picture.is_some()) =>
+        {
+            Err("The review picture has no validated provenance".into())
+        }
+        review => Ok(review),
+    };
+    verified_review_check(step, receipt, commit, review)
+}
+
+pub(crate) fn verified_review_check(
+    step: &TaskStepRecord,
+    receipt: Option<String>,
+    commit: Option<String>,
+    review: Result<Option<TaskReview>, String>,
+) -> QuestCheck {
+    let is_finished = step.state == TaskStepState::Completed;
     let check = |summary: String, outcome: CheckOutcome| QuestCheck {
         id: CheckSource::Review(step.kind).id(),
         name: step.kind.name().into(),
@@ -797,7 +837,21 @@ fn review_check(
         outcome,
     };
     match (review, receipt) {
-        (Some(review), Some(_))
+        (Err(reason), Some(receipt_id)) => check(
+            reason.clone(),
+            CheckOutcome::Failed(Ran {
+                commit,
+                evidence: Evidence {
+                    receipt_id,
+                    command: None,
+                    output: None,
+                    findings: vec![reason],
+                    decisions_needed: Vec::new(),
+                    attachments: Vec::new(),
+                },
+            }),
+        ),
+        (Ok(Some(review)), Some(_))
             if step.kind == TaskStepKind::ProductTest
                 && review.verdict == ReviewVerdict::Approved
                 && review.attachments.is_empty() =>
@@ -807,7 +861,7 @@ fn review_check(
                 CheckOutcome::NotRun,
             )
         }
-        (Some(review), Some(receipt_id)) => {
+        (Ok(Some(review)), Some(receipt_id)) => {
             let ran = Ran {
                 commit,
                 evidence: Evidence {
@@ -819,9 +873,19 @@ fn review_check(
                     attachments: review
                         .attachments
                         .into_iter()
-                        .map(|attachment| AttachmentDigest {
-                            sha256: hex::encode(Sha256::digest(attachment.text.as_bytes())),
-                            name: attachment.name,
+                        .map(|attachment| match attachment.picture {
+                            Some(picture) => AttachmentDigest {
+                                name: attachment.name,
+                                sha256: picture,
+                                is_picture: true,
+                            },
+                            None => AttachmentDigest {
+                                name: attachment.name,
+                                sha256: hex::encode(Sha256::digest(
+                                    attachment.text.unwrap_or_default().as_bytes(),
+                                )),
+                                is_picture: false,
+                            },
                         })
                         .collect(),
                 },
@@ -841,6 +905,7 @@ fn review_check(
 
 pub(crate) fn report(
     tier: Option<CheckingTier>,
+    skipped: &[SkippedStage],
     steps: &[TaskStepRecord],
     written: &BTreeMap<String, Vec<QuestCheck>>,
     gates: &BTreeMap<String, GateRecord>,
@@ -881,7 +946,10 @@ pub(crate) fn report(
                     }
                     checks
                 }
-                kind if kind.is_review() => vec![review_check(&steps[..index], step, written)],
+                kind if kind.is_review() => written
+                    .get(&step.id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![review_check(&steps[..index], step, written)]),
                 TaskStepKind::Plan => tier
                     .and_then(|tier| {
                         acceptance_check(
@@ -901,6 +969,7 @@ pub(crate) fn report(
         tier_note: tier
             .is_none()
             .then(|| "This task was created before checking tiers, so no tier was recorded".into()),
+        skipped: skipped.to_vec(),
         stages,
     }
 }
@@ -1199,6 +1268,7 @@ mod tests {
         ];
         let report = report(
             Some(CheckingTier::Standard),
+            &[],
             &steps,
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -1220,7 +1290,7 @@ mod tests {
 
     #[test]
     fn a_task_without_a_recorded_tier_answers_and_says_so() {
-        let report = report(None, &[], &BTreeMap::new(), &BTreeMap::new(), None);
+        let report = report(None, &[], &[], &BTreeMap::new(), &BTreeMap::new(), None);
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["tier"], serde_json::Value::Null);
         assert!(

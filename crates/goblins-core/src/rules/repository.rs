@@ -76,6 +76,7 @@ pub(crate) async fn read_at(repo: &Repo, commit: &str) -> Result<Option<BaseFile
 pub(crate) struct Changes {
     pub paths: Vec<String>,
     pub lines: u32,
+    pub has_uncountable_changes: bool,
     pub nested_repositories: Vec<String>,
     pub base_blobs: BTreeMap<String, String>,
 }
@@ -101,6 +102,38 @@ fn base_blobs(raw: &[u8]) -> Result<BTreeMap<String, String>> {
 fn count_lines(bytes: &[u8]) -> u64 {
     let breaks = bytes.iter().filter(|byte| **byte == b'\n').count() as u64;
     breaks + u64::from(bytes.last().is_some_and(|last| *last != b'\n'))
+}
+
+async fn worktree_lines(repo: &Repo, path: &str) -> Result<Option<u64>> {
+    Ok(
+        match read_worktree(repo.path(), path, MAX_CHECKED_FILE_BYTES).await? {
+            FileState::Present { content, .. } if !content.contains(&0) => {
+                Some(count_lines(&content))
+            }
+            FileState::Present { .. } | FileState::TooLarge { .. } => None,
+            FileState::Deleted => Some(0),
+        },
+    )
+}
+
+async fn base_lines(repo: &Repo, blob: Option<&String>) -> Result<Option<u64>> {
+    let Some(blob) = blob else {
+        return Ok(Some(0));
+    };
+    let size = git_read(repo, &["cat-file", "-s", blob], 64)
+        .await?
+        .checked()?;
+    if std::str::from_utf8(&size)?.trim().parse::<u64>()? > MAX_CHECKED_FILE_BYTES {
+        return Ok(None);
+    }
+    let content = git_read(
+        repo,
+        &["cat-file", "blob", blob],
+        MAX_CHECKED_FILE_BYTES as usize,
+    )
+    .await?
+    .checked()?;
+    Ok((!content.contains(&0)).then(|| count_lines(&content)))
 }
 
 pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
@@ -141,17 +174,20 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
     .checked()?;
     let mut paths = BTreeSet::new();
     let mut lines = 0_u64;
+    let mut unmeasured = Vec::new();
     for record in split_names(&numstat)? {
         let mut fields = record.splitn(3, '\t');
         let (added, deleted) = (fields.next(), fields.next());
         let path = fields
             .next()
             .with_context(|| format!("Git reported an unreadable change: {record:?}"))?;
-        for count in [added, deleted].into_iter().flatten() {
-            lines += match count {
-                "-" => 0,
-                count => count.parse::<u64>()?,
-            };
+        match (added, deleted) {
+            (Some("-"), _) | (_, Some("-")) => unmeasured.push(path.to_owned()),
+            _ => {
+                for count in [added, deleted].into_iter().flatten() {
+                    lines += count.parse::<u64>()?;
+                }
+            }
         }
         paths.insert(path.to_owned());
     }
@@ -163,23 +199,48 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
     .await?
     .checked()?;
     let mut nested_repositories = Vec::new();
+    let mut has_uncountable_changes = false;
     for path in split_names(&untracked)? {
         if path.ends_with('/') {
             nested_repositories.push(path);
             continue;
         }
-        lines += match read_worktree(repo.path(), &path, MAX_CHECKED_FILE_BYTES).await? {
-            FileState::Present { content, .. } => count_lines(&content),
-            FileState::TooLarge { bytes, .. } => bytes,
-            FileState::Deleted => 0,
-        };
+        match worktree_lines(repo, &path).await? {
+            Some(count) => lines += count,
+            None => has_uncountable_changes = true,
+        }
         paths.insert(path);
+    }
+    let base_blobs = base_blobs(&raw)?;
+    for path in &unmeasured {
+        match (
+            worktree_lines(repo, path).await?,
+            base_lines(repo, base_blobs.get(path)).await?,
+        ) {
+            (Some(now), Some(before)) => lines += now + before,
+            _ => has_uncountable_changes = true,
+        }
+    }
+    if !has_uncountable_changes
+        && crate::delivery_policy::tier_policy(crate::checking::CheckingTier::Standard)
+            .max_changed_lines
+            .is_some_and(|limit| lines <= u64::from(limit))
+    {
+        for path in &paths {
+            if worktree_lines(repo, path).await?.is_none()
+                || base_lines(repo, base_blobs.get(path)).await?.is_none()
+            {
+                has_uncountable_changes = true;
+                break;
+            }
+        }
     }
     Ok(Changes {
         paths: paths.into_iter().collect(),
         lines: u32::try_from(lines).unwrap_or(u32::MAX),
         nested_repositories,
-        base_blobs: base_blobs(&raw)?,
+        has_uncountable_changes,
+        base_blobs,
     })
 }
 

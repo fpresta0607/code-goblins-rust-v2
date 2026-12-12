@@ -216,6 +216,7 @@ struct Fixture {
     source: PathBuf,
     goblin_commit: Option<(&'static str, &'static str)>,
     floor: Option<CheckingTier>,
+    parent: Option<String>,
     gate: Vec<String>,
     projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
@@ -347,6 +348,7 @@ impl Fixture {
             source,
             goblin_commit: None,
             floor: None,
+            parent: None,
             gate: vec!["/bin/true".into()],
             projects,
             sessions,
@@ -489,7 +491,26 @@ impl Fixture {
     }
 
     async fn finish_gate(&self, task_id: &str) {
-        self.running(task_id, TaskStepKind::Verify).await;
+        let task = self.running(task_id, TaskStepKind::Verify).await;
+        let gate = self
+            .gates
+            .get(
+                &task.worktree_project_id,
+                task.steps.last().unwrap().gate_id.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        let dist = self
+            .root
+            .join("state/gates")
+            .join(&task.worktree_project_id)
+            .join("product-builds")
+            .join(gate.session_id)
+            .join("dist");
+        if dist.is_dir() {
+            fs::write(dist.join("check"), "#!/bin/sh\nprintf 'the line\\n'\n").unwrap();
+            fs::set_permissions(dist.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
         self.finish_live_terminals();
         self.tick().await;
     }
@@ -537,11 +558,21 @@ impl Fixture {
                 },
                 reviewer: ChatCreateRequest {
                     model: Some("review-model".into()),
+                    options: goblins_core::harness::HarnessOptions {
+                        mcp_bridge: Some(goblins_core::harness::McpBridgeConfig {
+                            command: "/bin/true".into(),
+                            args: Vec::new(),
+                        }),
+                        ..Default::default()
+                    },
                     ..self.profile_in(&format!("{task_id}-review"), source)
                 },
                 implementer: None,
                 repairer: None,
-                adversary: None,
+                adversary: Some(ChatCreateRequest {
+                    model: Some("adversary-model".into()),
+                    ..self.profile_in(&format!("{task_id}-adversary"), source)
+                }),
                 adversary_unresolved: None,
                 skills: Vec::new(),
                 routing: Default::default(),
@@ -555,6 +586,7 @@ impl Fixture {
                 repair_budget: RepairBudget::default(),
                 tiering: TierRequest {
                     floor: self.floor,
+                    parent: self.parent.clone(),
                     ..Default::default()
                 },
             })
@@ -592,11 +624,34 @@ impl Fixture {
             }
             let kind = task.steps.last().unwrap().kind;
             let verdict = if kind == TaskStepKind::ProductTest {
-                PRODUCT_TESTED
+                let testing = self.running(task_id, kind).await;
+                let run = self
+                    .bridge
+                    .call(
+                        &BridgeScope {
+                            chat_id: testing.steps.last().unwrap().chat_id.clone().unwrap(),
+                            project_id: testing.worktree_project_id,
+                            server_ids: BTreeSet::new(),
+                            browser_ids: BTreeSet::new(),
+                            read_only: true,
+                        },
+                        AgentToolCall {
+                            name: "goblins_product".into(),
+                            arguments: json!({"path":"dist/check","args":[]})
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let mut approval: Value = serde_json::from_str(PRODUCT_TESTED).unwrap();
+                approval["attachments"][0]["receipt_id"] = run["receipt_id"].clone();
+                approval.to_string()
             } else {
-                PASSED_STAGE
+                PASSED_STAGE.to_owned()
             };
-            self.finish_chat(task_id, kind, verdict).await;
+            self.finish_chat(task_id, kind, &verdict).await;
         }
         let task = self.tasks.get(task_id).await.unwrap();
         assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
@@ -872,6 +927,18 @@ async fn run_case(name: &str, root: PathBuf) {
         "test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges" => {
             Box::pin(markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges(fixture))
                 .await
+        }
+        "test_a_child_whose_parent_rose_is_verified_again_before_it_lands" => {
+            Box::pin(a_child_whose_parent_rose_is_verified_again_before_it_lands(
+                fixture,
+            ))
+            .await
+        }
+        "test_reverification_blocks_shipping" => {
+            Box::pin(reverification_blocks_shipping(fixture)).await
+        }
+        "test_a_raised_parent_blocks_direct_merge" => {
+            Box::pin(a_raised_parent_blocks_direct_merge(fixture)).await
         }
         "test_the_update_waits_while_the_task_is_not_ready" => {
             Box::pin(the_update_waits_while_the_task_is_not_ready(fixture)).await
@@ -1949,6 +2016,18 @@ async fn hold_stops_merges_and_release_resumes_in_order(fixture: Fixture) {
 }
 
 async fn a_critical_head_waits_for_the_owner_and_a_train_update_asks_again(mut fixture: Fixture) {
+    fs::create_dir_all(fixture.source.join(".goblins")).unwrap();
+    fs::write(
+        fixture.source.join(".goblins/rules.json"),
+        r#"{"product":["dist"]}"#,
+    )
+    .unwrap();
+    git(&fixture.source, &["add", ".goblins/rules.json"]);
+    git(
+        &fixture.source,
+        &["commit", "--quiet", "-m", "Declare product"],
+    );
+    git(&fixture.source, &["push", "--quiet", "origin", "main"]);
     fixture.floor = Some(CheckingTier::Critical);
     let task = fixture.ready(PLANNED).await;
     let stages = task.steps.len();
@@ -2425,6 +2504,105 @@ async fn markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges(fix
     assert_eq!(fixture.gh_calls("merge"), 0);
 }
 
+async fn a_child_whose_parent_rose_is_verified_again_before_it_lands(mut fixture: Fixture) {
+    let source = fixture.source.clone();
+    fixture
+        .ready_task("parent", "source", &source, PLANNED)
+        .await;
+    fixture.parent = Some("parent".into());
+    let child = fixture.ready(PLANNED).await;
+    fixture
+        .database()
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.checking.tier','critical') WHERE id='parent'",
+            [],
+        )
+        .unwrap();
+
+    let refused = fixture
+        .tasks
+        .land(
+            "task",
+            LandRequest {
+                id: "land-notes".into(),
+                evidence: None,
+            },
+            Lander::Owner,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(child.checking.unwrap().tier, CheckingTier::Standard);
+    assert!(
+        refused.to_string().contains("higher inherited tier"),
+        "{refused:#}"
+    );
+    let task = fixture.tasks.get("task").await.unwrap();
+    assert_ne!(task.state, TaskState::Ready);
+    assert_eq!(task.checking.unwrap().tier, CheckingTier::Critical);
+    assert!(fixture.tasks.landing("land-notes").await.is_err());
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
+async fn reverification_blocks_shipping(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    fixture.land("task", "land-notes").await;
+    fixture
+        .ticked_until("land-notes", EntryState::Shipping)
+        .await;
+    fixture.database().execute(
+        "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','verifying') WHERE id='task'", [],
+    ).unwrap();
+
+    fixture.tasks.tick_landing().await.unwrap();
+
+    let entry = fixture.tasks.landing("land-notes").await.unwrap();
+    assert_eq!(entry.state, EntryState::Failed, "{entry:?}");
+    assert_eq!(fixture.gh_calls("create"), 0);
+}
+
+async fn a_raised_parent_blocks_direct_merge(mut fixture: Fixture) {
+    let source = fixture.source.clone();
+    fixture
+        .ready_task("parent", "source", &source, PLANNED)
+        .await;
+    fixture.parent = Some("parent".into());
+    fixture.ready(PLANNED).await;
+    fixture.land("task", "land-notes").await;
+    let waiting = fixture
+        .ticked_until("land-notes", EntryState::Merging)
+        .await;
+    fixture.database().execute(
+        "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.checking.tier','critical') WHERE id='parent'", [],
+    ).unwrap();
+
+    let refused = fixture
+        .gates
+        .merge(
+            &waiting.worktree_project_id,
+            MergeRequest {
+                operation_id: "owner-merge".into(),
+                ship_operation_id: waiting.operation("ship"),
+                gate_id: waiting.gate_id.clone().unwrap(),
+                expected_head: waiting.head.clone().unwrap(),
+                auto: false,
+                ready: true,
+                subject: None,
+                body: None,
+            },
+        )
+        .await;
+    fixture.tasks.tick_landing().await.unwrap();
+
+    assert!(refused.unwrap_err().to_string().contains("inherited tier"));
+    assert_eq!(fixture.task().await.state, TaskState::Verifying);
+    assert_eq!(
+        fixture.tasks.landing("land-notes").await.unwrap().state,
+        EntryState::Failed
+    );
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
 async fn the_update_waits_while_the_task_is_not_ready(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let source = fixture.source.clone();
@@ -2443,9 +2621,14 @@ async fn the_update_waits_while_the_task_is_not_ready(fixture: Fixture) {
         )
         .unwrap();
 
-    fixture.tick().await;
+    fixture.tasks.tick_landing().await.unwrap();
     let waiting = fixture.tasks.landing("land-notes").await.unwrap();
+    fixture.tick().await;
+    let invalidated = fixture.tasks.landing("land-notes").await.unwrap();
 
+    assert_eq!(fixture.task().await.state, TaskState::Verifying);
+    assert_eq!(invalidated.state, EntryState::Failed);
+    assert!(invalidated.reason.unwrap().contains("verification again"));
     assert_eq!(waiting.state, EntryState::Updating);
     assert_eq!(waiting.head, updating.head);
     assert!(
@@ -2748,6 +2931,21 @@ fn test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files()
 #[test]
 fn test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges() {
     isolated_case("test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges");
+}
+
+#[test]
+fn test_a_child_whose_parent_rose_is_verified_again_before_it_lands() {
+    isolated_case("test_a_child_whose_parent_rose_is_verified_again_before_it_lands");
+}
+
+#[test]
+fn test_reverification_blocks_shipping() {
+    isolated_case("test_reverification_blocks_shipping");
+}
+
+#[test]
+fn test_a_raised_parent_blocks_direct_merge() {
+    isolated_case("test_a_raised_parent_blocks_direct_merge");
 }
 
 #[test]

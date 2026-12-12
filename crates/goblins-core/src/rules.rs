@@ -40,6 +40,8 @@ pub struct RulesFile {
     pub risk_paths: Vec<String>,
     #[serde(default)]
     pub features: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub product: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +215,20 @@ impl RulesFile {
                 .try_for_each(|entry| validate_pattern(entry))?;
         }
         self.validate_scope(&self.risk_paths)?;
+        ensure!(
+            self.product.len() <= crate::harness::MAX_PRODUCT_FOLDERS,
+            "{RULES_PATH} names more than {} product folders",
+            crate::harness::MAX_PRODUCT_FOLDERS
+        );
+        for folder in &self.product {
+            validate_pattern(folder)?;
+            ensure!(
+                !folder.contains(['*', '?', '['])
+                    && !folder.split('/').any(|segment| segment == ".git"),
+                "{RULES_PATH}: the product folder {} must be a plain folder of the worktree",
+                shown(folder)
+            );
+        }
         let mut ids = BTreeSet::new();
         for rule in &self.rules {
             validate_id(rule.id())
@@ -705,6 +721,7 @@ pub enum Loosening {
         feature: String,
         path: String,
     },
+    ProductPathsChanged,
 }
 
 impl std::fmt::Display for Loosening {
@@ -743,6 +760,7 @@ impl std::fmt::Display for Loosening {
             Self::FeaturePathRemoved { feature, path } => {
                 write!(formatter, "the feature {feature} loses {}", shown(path))
             }
+            Self::ProductPathsChanged => formatter.write_str("the built product paths change"),
         }
     }
 }
@@ -753,6 +771,9 @@ fn missing_from<'a>(kept: &'a [String], from: &'a [String]) -> impl Iterator<Ite
 
 pub fn classify_rule_change(before: &RulesFile, after: &RulesFile) -> Vec<Loosening> {
     let mut found = Vec::new();
+    if before.product != after.product {
+        found.push(Loosening::ProductPathsChanged);
+    }
     for old in &before.rules {
         let rule = old.id().to_owned();
         let Some(new) = after.rules.iter().find(|new| new.id() == old.id()) else {
@@ -904,7 +925,7 @@ pub fn review_rules_edit(
     }
     let mut findings = loosenings;
     findings.push(format!(
-        "only the owner raises a count, removes a rule or adds an exception: record the owner's decision {digest} to accept this edit"
+        "record the owner's decision {digest} to accept this protected rules edit"
     ));
     RulesEdit {
         verdict: RuleVerdict {

@@ -538,6 +538,11 @@ impl GateService {
         let url = ship.url.context("created PR has no URL")?;
         let repo = self.projects.repo(&project.cwd).await?;
         let source = repo.source_checkout();
+        let project = project_id.to_owned();
+        let gate = request.gate_id.clone();
+        self.store
+            .call(move |db, _| crate::tasks::authorize_delivery(db, &project, &gate, None))
+            .await?;
         let snapshot = pr_snapshot(source, &url).await?;
         ensure!(
             snapshot["headRefOid"].as_str() == Some(request.expected_head.as_str()),
@@ -779,6 +784,15 @@ impl GateService {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
+                if kind == "merge" {
+                    let gate = data["gate_id"]
+                        .as_str()
+                        .ok_or_else(|| StateError::InvalidInput("the merge needs a gate".into()))?;
+                    let head = data["head"]
+                        .as_str()
+                        .ok_or_else(|| StateError::InvalidInput("the merge needs a head".into()))?;
+                    crate::tasks::authorize_delivery(&tx, &project, gate, Some(head))?;
+                }
                 crate::away::record_act(
                     &tx,
                     &crate::away::Act::Delivery {
