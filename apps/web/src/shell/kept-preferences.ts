@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { boundedArray } from "../bounded-array.ts";
+import { boundedRecord } from "../bounded-record.ts";
 import { ownerSessionRefused } from "../owner-session.ts";
 import { isWithinKeptBytes } from "../kept-limits.ts";
 import { ATTACHMENT_STORAGE_KEY } from "../chat-attachments.ts";
-import { DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY } from "../chat-drafts.ts";
+import { DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY, STORED_DRAFT_COUNT } from "../chat-drafts.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
 const PATH = "/v2/ui-state";
@@ -13,9 +15,12 @@ const KINDS: readonly { whole: string; prefix: string }[] = [
   { whole: EDIT_STORAGE_KEY, prefix: "edits." },
   { whole: ATTACHMENT_STORAGE_KEY, prefix: "files." },
 ];
-const chatRows = z.array(z.tuple([z.string()]).rest(z.unknown()));
+const MAX_ENTRIES = 256;
+const chatRow = boundedArray(z.unknown(), 4, 2).pipe(z.tuple([z.string()]).rest(z.unknown()));
+const chatRows = boundedArray(chatRow, STORED_DRAFT_COUNT);
+const mergedChatRows = boundedArray(chatRow, (MAX_ENTRIES + 1) * STORED_DRAFT_COUNT);
 const perChatSchema = z.object({ at: z.number(), entries: chatRows });
-const keptSchema = z.object({ entries: z.record(z.string(), z.string()), revisions: z.record(z.string(), z.string()) });
+const keptSchema = z.object({ entries: boundedRecord(z.string(), MAX_ENTRIES), revisions: boundedRecord(z.string(), 10_000) });
 
 class Conflict extends Error {
   readonly saved: string;
@@ -109,17 +114,21 @@ export type KeptPreferences = {
 
 const chatKeyPart = (chat: string) => [...chat].map((character) => (/[A-Za-z0-9-]/.test(character) ? character : `_${character.charCodeAt(0).toString(16).padStart(4, "0")}`)).join("");
 
-function chatsOf(value: string): Map<string, z.infer<typeof chatRows>> | null {
+function chatsOf(value: string, schema = chatRows): Map<string, z.infer<typeof chatRows>> | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(value);
   } catch {
     return null;
   }
-  const rows = chatRows.safeParse(parsed);
+  const rows = schema.safeParse(parsed);
   if (!rows.success) return null;
   const grouped = new Map<string, z.infer<typeof chatRows>>();
-  for (const entry of rows.data) grouped.set(entry[0], [...(grouped.get(entry[0]) ?? []), entry]);
+  for (const entry of rows.data) {
+    const group = grouped.get(entry[0]);
+    if (group) group.push(entry);
+    else grouped.set(entry[0], [entry]);
+  }
   return grouped;
 }
 
@@ -281,11 +290,13 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
       const ordered = restored.sort((one, other) => one.at - other.at).flatMap((chat) => chat.entries);
       const legacyKept = entries[whole];
       const legacyLocal = local.getItem(whole);
+      const keptRows = legacyKept === undefined ? null : chatsOf(legacyKept);
+      const localRows = legacyLocal === null ? null : chatsOf(legacyLocal);
+      if ((legacyKept !== undefined && !keptRows) || (legacyLocal !== null && !localRows)) setUnsaved(whole, true);
       const pending = new Set<string>();
       migrating.set(whole, pending);
       const merged = [...ordered];
-      for (const [legacy, isLocal] of [[legacyKept, false], [legacyLocal, true]] as const) {
-        const grouped = legacy === undefined || legacy === null ? null : chatsOf(legacy);
+      for (const [grouped, isLocal] of [[keptRows, false], [localRows, true]] as const) {
         if (!grouped) continue;
         for (const [chat, chatEntries] of grouped) {
           const key = chatKey(prefix, chat);
@@ -314,8 +325,8 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
         }
       }
       memory.set(whole, JSON.stringify(merged));
-      if (legacyLocal !== null && chatsOf(legacyLocal)?.size === 0) forget(whole);
-      if (legacyKept !== undefined) {
+      if (localRows?.size === 0) forget(whole);
+      if (keptRows) {
         if (pending.size > 0) legacyEngineKeys.add(whole);
         else waiting.set(whole, "");
       }
@@ -336,7 +347,7 @@ export async function openKeptPreferences(engine: KeptEngine, local: PreferenceS
       local.setItem(key, value);
       return;
     }
-    const rows = chatsOf(memory.get(kind.whole) ?? "[]") ?? new Map<string, z.infer<typeof chatRows>>();
+    const rows = chatsOf(memory.get(kind.whole) ?? "[]", mergedChatRows) ?? new Map<string, z.infer<typeof chatRows>>();
     for (const chat of rows.keys()) {
       if (chatKey(kind.prefix, chat) === key) {
         rows.delete(chat);

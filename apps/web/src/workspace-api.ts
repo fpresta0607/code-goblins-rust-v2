@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import {
   ApiError,
   createClient,
@@ -6,10 +7,10 @@ import {
   object,
   type ResourceRequest,
   type Session,
-} from "./client";
-import { fileNameHeader, type StoredAttachment } from "./chat-attachments";
-import { observeJournal } from "./agui-observation";
-import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes";
+} from "./client.ts";
+import { fileNameHeader, MAX_ATTACHMENTS, type StoredAttachment } from "./chat-attachments.ts";
+import { observeJournal } from "./agui-observation.ts";
+import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes.ts";
 
 export interface SshProfile {
   id: string; label: string; hostname: string; username: string; port: number;
@@ -145,7 +146,7 @@ const proposalSummarySchema = z.object({
   plan_id: z.string(),
   title: z.string(),
   node_count: z.number(),
-  project_ids: z.array(z.string()),
+  project_ids: boundedArray(z.string(), 32),
   revision: z.number().int().positive().optional(),
   ...proposalAnswerFields,
 });
@@ -392,25 +393,36 @@ const ceoStatusSchema = z.object({
   ceo: z.object({ project_id: z.string(), chat_id: z.string() }).nullable(),
   wake: z.object({ last_error: z.string().nullable() }).optional(),
 });
-export type OwnerDecision = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
-export interface DecisionAnnotation {
-  target: string;
-  label: string;
-  note: string;
-}
-export type OwnerAnswer = OwnerDecision | { kind: "annotated"; decision: OwnerDecision; annotations: DecisionAnnotation[] };
-export interface OwnerQuestion {
-  can_attach?: boolean;
-  chat_id?: string;
-  corrections?: { revision: number; text: string; created_at_ms: number }[];
-  id: string;
-  project_id: string;
-  prompt: string;
-  choices: string[];
-  recommended: number | null;
-  answer: OwnerAnswer | null;
-  created_at_ms: number;
-}
+
+const ownerDecisionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("choice"), index: z.number().int().nonnegative() }),
+  z.object({ kind: z.literal("custom"), text: z.string() }),
+  z.object({ kind: z.literal("skip") }),
+]);
+const annotationSchema = z.object({ target: z.string(), label: z.string(), note: z.string() });
+const ownerAnswerSchema = z.union([
+  ownerDecisionSchema,
+  z.object({ kind: z.literal("annotated"), decision: ownerDecisionSchema, annotations: boundedArray(annotationSchema, 16, 1) }),
+]);
+const correctionSchema = z.object({ revision: z.number().int().positive(), text: z.string(), created_at_ms: z.number() });
+const ownerQuestionSchema = z.object({
+  can_attach: z.boolean().optional(),
+  chat_id: z.string().optional(),
+  corrections: boundedArray(correctionSchema, 1024).optional(),
+  id: z.string(),
+  project_id: z.string(),
+  prompt: z.string(),
+  choices: boundedArray(z.string(), 12),
+  recommended: z.number().int().nonnegative().nullable(),
+  answer: ownerAnswerSchema.nullable(),
+  created_at_ms: z.number(),
+});
+const questionsSchema = z.object({ questions: boundedArray(ownerQuestionSchema, 10_000) });
+export type OwnerDecision = z.infer<typeof ownerDecisionSchema>;
+export type DecisionAnnotation = z.infer<typeof annotationSchema>;
+export type OwnerAnswer = z.infer<typeof ownerAnswerSchema>;
+export type OwnerQuestion = z.infer<typeof ownerQuestionSchema>;
+
 export interface Approval {
   operation_id: string;
   project_id: string;
@@ -469,6 +481,8 @@ const attachmentSchema = z.object({
   kind: z.enum(["image", "text", "file"]),
   bytes: z.number().int().nonnegative(),
 });
+
+const answerAttachments = boundedArray(attachmentSchema.shape.id, MAX_ATTACHMENTS);
 
 /** Every pane uses this authenticated controller client; layout storage never owns runtime work. */
 export interface SpeechEntry { id: string; text: string; created_at_ms: number }
@@ -563,7 +577,7 @@ export function createWorkspaceClient(token: string) {
     accountQuotas: async (signal?: AbortSignal) =>
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
-      checked(z.object({ proposals: z.array(proposalSummarySchema) }), await request("/portfolio/proposals", undefined, signal)).proposals,
+      checked(z.object({ proposals: boundedArray(proposalSummarySchema, 128) }), await request("/portfolio/proposals", undefined, signal)).proposals,
     approveProposal: async (id: string) =>
       checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/approve`, {})).proposal,
     declineProposal: async (id: string, note: string | null) =>
@@ -868,9 +882,12 @@ export function createWorkspaceClient(token: string) {
     bindCeo: async (binding: CeoBinding) => record<CeoBinding>(await request("/portfolio/ceo", binding), "ceo"),
     acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
     questions: async (signal?: AbortSignal) =>
-      list<OwnerQuestion>(await request("/questions", undefined, signal), "questions"),
-    answerQuestion: (card: OwnerQuestion, answer: OwnerAnswer, attachments?: string[]) =>
-      request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, attachments?.length ? { answer, attachments } : answer),
+      checked(questionsSchema, await request("/questions", undefined, signal)).questions,
+    answerQuestion: async (card: OwnerQuestion, answer: OwnerAnswer, attachments?: string[]) => {
+      if (attachments?.length && !answerAttachments.safeParse(attachments).success)
+        throw new Error("An answer takes up to eight uploaded attachments.");
+      return request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, attachments?.length ? { answer, attachments } : answer);
+    },
     correctAnswer: (card: OwnerQuestion, revision: number, correction: string) =>
       request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, { expected_revision: revision, correction }),
     approvals: async (signal?: AbortSignal) =>
