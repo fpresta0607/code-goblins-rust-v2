@@ -65,6 +65,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/acp/registry", get(acp_registry))
         .route("/v2/setup", get(setup_status))
         .route("/v2/setup/prepare", post(prepare_setup))
+        .route("/v2/setup/parts", post(prepare_parts))
         .route("/v2/agents", get(agents))
         .route("/v2/agents/{id}", get(agent))
         .route("/v2/agents/{id}/models", get(agent_models))
@@ -384,11 +385,7 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
 /// Every dependency as found or missing with its version, whether a CEO is
 /// assigned, and how many projects are registered.
 async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    let mut dependencies = c.app.machine.programs().await;
-    dependencies.push(crate::setup::herdr_core(c.sessions.runtime_version().await));
-    dependencies.push(crate::setup::browser(c.app.sites.chromium().executable()).await);
-    let preparation = c.app.machine.plan(&dependencies);
-    dependencies.push(crate::setup::keyring(goblins_core::secrets::Host::running()?).await);
+    let (dependencies, preparation) = machine_report(&c).await?;
     let ceo = c.app.portfolio.ceo().await?;
     Ok(Json(json!({
         "dependencies": dependencies,
@@ -399,6 +396,49 @@ async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
             "chat_id": ceo.as_ref().map(|ceo| &ceo.chat_id)
         },
         "projects": {"registered": c.app.projects.list().await?.len()}
+    })))
+}
+
+async fn machine_report(
+    c: &Control,
+) -> ApiResult<(Vec<crate::setup::Dependency>, Vec<crate::setup::Step>)> {
+    let (mut dependencies, preparation) = c
+        .app
+        .machine
+        .report(
+            c.sessions.runtime_version().await,
+            c.app.sites.chromium().executable(),
+        )
+        .await;
+    dependencies.push(crate::setup::keyring(goblins_core::secrets::Host::running()?).await);
+    Ok((dependencies, preparation))
+}
+
+async fn prepare_parts(
+    State(c): State<Control>,
+    Json(request): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Installing Herdr Core and the browser")
+        .await?;
+    let (app, sessions) = (c.app.clone(), c.sessions.clone());
+    let prepared = tokio::spawn(async move {
+        let herdr = sessions.runtime_version().await;
+        app.machine
+            .press_parts(
+                &request.operation_id,
+                herdr,
+                app.sites.chromium().executable(),
+            )
+            .await
+    })
+    .await??;
+    let (dependencies, preparation) = machine_report(&c).await?;
+    Ok(Json(json!({
+        "prepared": prepared,
+        "dependencies": dependencies,
+        "preparation": preparation
     })))
 }
 

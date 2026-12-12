@@ -40,20 +40,25 @@ const CONTRACT_KINDS: [&str; 6] = [
     "history",
 ];
 
-fn write_executable(path: &Path, contents: &str) {
+fn shell(script: &str, path: &Path, input: &str) {
     let mut writer = Command::new("/bin/sh")
-        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .args(["-c", script])
         .arg(path)
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
         .spawn()
         .unwrap();
     writer
         .stdin
         .take()
         .unwrap()
-        .write_all(contents.as_bytes())
+        .write_all(input.as_bytes())
         .unwrap();
-    assert!(writer.wait().unwrap().success());
+    assert!(writer.wait().unwrap().success(), "{script}");
+}
+
+fn write_executable(path: &Path, contents: &str) {
+    shell("cat > \"$0\" && chmod 700 \"$0\"", path, contents);
 }
 
 struct Fixture {
@@ -1186,4 +1191,275 @@ async fn when_the_disk_runs_low_between_passes_a_pass_begins_long_before_it_is_d
         next_due_ms(&state),
         low + goblins_core::housekeeping::PASS_EVERY_MS
     );
+}
+
+fn state_of(fixture: &Fixture) -> std::path::PathBuf {
+    fixture.root.path().join("state").canonicalize().unwrap()
+}
+
+fn holds_question(database: &Path, id: &str) -> bool {
+    let db =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM owner_questions WHERE id=?1)",
+        [id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+async fn ask(fixture: &Fixture, id: &str) {
+    fixture
+        .application
+        .questions
+        .ask(goblins_core::questions::Question {
+            id: id.into(),
+            project_id: "one".into(),
+            prompt: "Keep this?".into(),
+            choices: vec!["Yes".into()],
+            recommended: Some(0),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_backup_from_settings_is_taken_while_the_engine_runs_and_restores() {
+    let fixture = Fixture::new().await;
+    ask(&fixture, "asked-before-the-backup").await;
+    let target = fixture.root.path().canonicalize().unwrap().join("backups");
+    fs::create_dir(&target).unwrap();
+    let path = target.join("first");
+
+    let (taken, backup) = fixture
+        .call(
+            "POST",
+            "/v2/storage/backup",
+            Some(json!({"operation_id": "backup-one", "path": path})),
+        )
+        .await;
+    ask(&fixture, "asked-after-the-backup").await;
+
+    assert_eq!(taken, StatusCode::OK, "{backup}");
+    assert_eq!(backup["operation_id"], "backup-one");
+    assert_eq!(backup["backup"], json!(path));
+    assert_eq!(backup["state_dir"], json!(state_of(&fixture)));
+    let files = backup["files"].as_array().unwrap();
+    let listed: u64 = files
+        .iter()
+        .map(|file| file["bytes"].as_u64().unwrap())
+        .sum();
+    assert!(listed > 0, "{backup}");
+    assert_eq!(backup["bytes"], listed);
+    assert!(backup["left_out"].is_array(), "{backup}");
+    assert!(backup["keys"].as_str().unwrap().contains("Saved keys"));
+    goblins_core::backup::verify(&path).unwrap();
+
+    let restored_state = fixture.root.path().join("restored");
+    goblins_core::backup::restore(&path, &restored_state).unwrap();
+    let database = restored_state.join(goblins_core::backup::DATABASE);
+    assert!(holds_question(&database, "asked-before-the-backup"));
+    assert!(!holds_question(&database, "asked-after-the-backup"));
+}
+
+#[tokio::test]
+async fn a_repeated_backup_press_answers_once_and_a_new_path_under_the_same_operation_is_refused() {
+    let fixture = Fixture::new().await;
+    let root = fixture.root.path().canonicalize().unwrap();
+    let path = root.join("pressed-once");
+    let body = json!({"operation_id": "backup-pressed", "path": path});
+
+    let (first, taken) = fixture
+        .call("POST", "/v2/storage/backup", Some(body.clone()))
+        .await;
+    let (again, repeated) = fixture.call("POST", "/v2/storage/backup", Some(body)).await;
+    let (moved, refused) = fixture
+        .call(
+            "POST",
+            "/v2/storage/backup",
+            Some(json!({"operation_id": "backup-pressed", "path": root.join("elsewhere")})),
+        )
+        .await;
+
+    assert_eq!(first, StatusCode::OK, "{taken}");
+    assert_eq!(again, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, taken);
+    assert_eq!(moved, StatusCode::CONFLICT, "{refused}");
+    assert!(!root.join("elsewhere").exists());
+}
+
+#[tokio::test]
+async fn a_backup_path_that_exists_is_relative_or_reaches_into_the_state_is_refused() {
+    let fixture = Fixture::new().await;
+    let root = fixture.root.path().canonicalize().unwrap();
+    let state = state_of(&fixture);
+    let taken = root.join("taken");
+    fs::create_dir(&taken).unwrap();
+    fs::write(taken.join("mine.txt"), "mine\n").unwrap();
+    std::os::unix::fs::symlink(&state, root.join("into-state")).unwrap();
+
+    for (index, (path, expected)) in [
+        (json!(taken), StatusCode::CONFLICT),
+        (json!("relative/backup"), StatusCode::BAD_REQUEST),
+        (json!(""), StatusCode::BAD_REQUEST),
+        (json!(state.join("backup")), StatusCode::BAD_REQUEST),
+        (
+            json!(root.join("into-state/backup")),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!(format!("{}/../backup", taken.display())),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!(root.join("missing/backup")), StatusCode::BAD_REQUEST),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, refused) = fixture
+            .call(
+                "POST",
+                "/v2/storage/backup",
+                Some(json!({"operation_id": format!("refused-{index}"), "path": path})),
+            )
+            .await;
+
+        assert_eq!(status, expected, "{path}: {refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty()),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(taken.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(fs::read_dir(&taken).unwrap().count(), 1);
+    assert!(!state.join("backup").exists());
+    assert!(!root.join("backup").exists());
+}
+
+#[tokio::test]
+async fn backup_and_the_uninstall_plan_refuse_a_caller_without_the_owner_token() {
+    let fixture = Fixture::new().await;
+    let path = fixture.root.path().join("no-token");
+
+    let (backup, _) = fixture
+        .send(
+            "POST",
+            "/v2/storage/backup",
+            Some(json!({"operation_id": "no-token", "path": path})),
+            None,
+        )
+        .await;
+    let (plan, _) = fixture
+        .send("GET", "/v2/storage/uninstall-plan", None, None)
+        .await;
+
+    assert_eq!(backup, StatusCode::FORBIDDEN);
+    assert_eq!(plan, StatusCode::FORBIDDEN);
+    assert!(!path.exists());
+}
+
+async fn a_project_with_worktrees(fixture: &Fixture) -> (std::path::PathBuf, std::path::PathBuf) {
+    let project = fixture.root.path().canonicalize().unwrap().join("project");
+    fs::create_dir(&project).unwrap();
+    shell(
+        "cd \"$0\" && git init -q -b main && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m first",
+        &project,
+        "",
+    );
+    let projects = &fixture.application.projects;
+    projects
+        .register(goblins_core::projects::RegisterProject {
+            id: "one".into(),
+            name: "One".into(),
+            cwd: project.clone(),
+        })
+        .await
+        .unwrap();
+    for id in ["clear", "unlanded"] {
+        projects.create_worktree("one", id, "HEAD").await.unwrap();
+    }
+    let unlanded = state_of(fixture).join("worktrees/one/unlanded");
+    shell(
+        "cd \"$0\" && echo work > work.txt && git add work.txt && git -c user.name=t -c user.email=t@example.com commit -q -m work",
+        &unlanded,
+        "",
+    );
+    (project, unlanded)
+}
+
+fn why_kept(plan: &Value, path: &Path) -> String {
+    plan["keeps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|keep| keep["path"] == json!(path))
+        .unwrap_or_else(|| panic!("{} is not listed as kept: {plan}", path.display()))["why"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn removed_paths(plan: &Value) -> Vec<String> {
+    plan["removes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|removal| removal["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_uninstall_plan_keeps_unlanded_work_and_the_project_and_removes_nothing() {
+    let fixture = Fixture::new().await;
+    let (project, unlanded) = a_project_with_worktrees(&fixture).await;
+    let state = state_of(&fixture);
+    let clear = state.join("worktrees/one/clear");
+
+    let (read, plan) = fixture
+        .call("GET", "/v2/storage/uninstall-plan?remove_data=true", None)
+        .await;
+    let (kept_data, plain) = fixture
+        .call("GET", "/v2/storage/uninstall-plan", None)
+        .await;
+
+    assert_eq!(read, StatusCode::OK, "{plan}");
+    assert_eq!(plan["state_dir"], json!(state));
+    assert_eq!(plan["remove_data"], true);
+    assert!(plan["install_dir"].is_null(), "{plan}");
+    assert!(why_kept(&plan, &unlanded).contains("have not landed"));
+    assert!(why_kept(&plan, &project).contains("never touched"));
+    let removes = removed_paths(&plan);
+    assert!(removes.contains(&clear.display().to_string()), "{plan}");
+    assert!(
+        removes.contains(&state.join("state.sqlite3").display().to_string()),
+        "{plan}"
+    );
+    assert!(!removes.contains(&unlanded.display().to_string()));
+    for removal in plan["removes"].as_array().unwrap() {
+        assert!(!removal["what"].as_str().unwrap().is_empty(), "{removal}");
+    }
+    assert!(
+        plan["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("No branch"))
+    );
+    assert!(clear.is_dir());
+    assert_eq!(
+        fs::read_to_string(unlanded.join("work.txt")).unwrap(),
+        "work\n"
+    );
+    assert!(state.join("state.sqlite3").is_file());
+
+    assert_eq!(kept_data, StatusCode::OK, "{plain}");
+    assert_eq!(plain["remove_data"], false);
+    assert!(removed_paths(&plain).is_empty(), "{plain}");
+    assert!(why_kept(&plain, &state).contains("engine data stays"));
 }

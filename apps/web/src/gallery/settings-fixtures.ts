@@ -3,6 +3,7 @@ import type {
   AgentModels,
   Archived,
   ArchivedUnit,
+  BackupTaken,
   AgentOverview,
   AvailableAgent,
   CeoChoice,
@@ -18,6 +19,7 @@ import type {
   ProviderKey,
   SignInMethod,
   StorageReport,
+  UninstallPlan,
   UpdatesReport,
   UsageReport,
 } from "../settings-api";
@@ -394,6 +396,40 @@ export const ARCHIVED_CHAT: Archived = {
     },
     { turn_id: "turn-2", messages: [], cut: "the reply could not be read: a part of its journal is missing from the archive" },
   ],
+};
+
+export const BACKUP_TAKEN: BackupTaken = {
+  operation_id: "backup-gallery",
+  backup: "/media/disk/goblins-backup",
+  state_dir: "/home/dana/.goblins",
+  bytes: 14_000_000,
+  files: [
+    { path: "archive/2026-11.sqlite3", bytes: 2_600_000 },
+    { path: "dispatch-policy.json", bytes: 1_200 },
+    { path: "installation.json", bytes: 400 },
+    { path: "state.sqlite3", bytes: 11_398_400 },
+  ],
+  created_at_ms: FIXTURE_NOW,
+  left_out: ["agents", "chats", "secrets", "worktrees"],
+};
+
+const STATE_DIR = "/home/dana/.goblins";
+
+export const UNINSTALL_PLAN: UninstallPlan = {
+  state_dir: STATE_DIR,
+  install_dir: "/home/dana/.local/share/goblins",
+  remove_data: true,
+  removes: [
+    { path: "/home/dana/.local/share/goblins/versions", what: "the installed engine versions" },
+    { path: `${STATE_DIR}/state.sqlite3`, what: "the engine's database with its write-ahead files; it is in the backup" },
+    { path: `${STATE_DIR}/worktrees/atlas/quest-3`, what: "a managed worktree with nothing unlanded, uncommitted or ignored in it" },
+  ],
+  keeps: [
+    { path: `${STATE_DIR}/worktrees/atlas/quest-7`, why: "it holds commits that have not landed in its project" },
+    { path: `${STATE_DIR}/secrets`, why: "saved keys; a backup does not hold them" },
+    { path: "/home/dana/projects/atlas", why: "a registered project's own repository is never touched" },
+  ],
+  notes: ["No branch is removed in any repository.", "This list was read while Goblins runs. The uninstall reads it again once Goblins has quit."],
 };
 
 export const DOCTOR: DoctorReport = {

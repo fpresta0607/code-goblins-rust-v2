@@ -101,19 +101,23 @@ pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass>
         .get()
         .await?;
     if !preference.is_automatic {
-        return Ok(AutomaticPass::default());
+        let pass = AutomaticPass::default();
+        control.app.automatic_refusals.record(&pass);
+        return Ok(pass);
     }
     control.app.away.owners_step(AUTOMATIC_STEP).await?;
-    Ok(
-        updates::apply_automatically(&control.app.agents, &report, preference, || {
-            may_update_by_itself(control)
-        })
-        .await,
-    )
+    let pass = updates::apply_automatically(&control.app.agents, &report, preference, || {
+        may_update_by_itself(control)
+    })
+    .await;
+    control.app.automatic_refusals.record(&pass);
+    Ok(pass)
 }
 
 async fn report(State(c): State<Control>) -> ApiResult<Json<UpdatesReport>> {
-    Ok(Json(check(&c).await?))
+    let mut report = check(&c).await?;
+    c.app.automatic_refusals.note(&mut report);
+    Ok(Json(report))
 }
 
 async fn apply_all(
@@ -150,7 +154,7 @@ async fn apply(
         Kind::App => {
             return Ok(refused(
                 StatusCode::CONFLICT,
-                "the app's signed update is applied by the desktop updater, which this build does not run yet".into(),
+                "the app's signed update is applied from the desktop app's Update Code Goblins menu item".into(),
             ));
         }
         Kind::TerminalService => {

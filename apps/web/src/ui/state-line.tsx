@@ -1,7 +1,7 @@
 import { Icon } from "../Icon";
 import { TextButton } from "./text-button";
 
-type StateLineProps = { kind: "loading" } | { kind: "note"; text: string } | { kind: "error"; text: string; onRetry?: () => void };
+type StateLineProps = { kind: "loading"; text?: string } | { kind: "note"; text: string } | { kind: "error"; text: string; onRetry?: () => void };
 
 /** The one line a group shows in place of its rows: loading, empty, not served yet, or failed. */
 export function StateLine(props: StateLineProps) {
@@ -13,7 +13,7 @@ export function StateLine(props: StateLineProps) {
           <i className="pip" />
           <i className="pip" />
         </span>
-        Loading
+        {props.text ?? "Loading"}
       </p>
     );
   }

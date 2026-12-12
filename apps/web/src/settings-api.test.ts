@@ -160,6 +160,29 @@ test("an update is applied by kind and id with its operation", async () => {
   });
 });
 
+test("a backup sends its operation and the path, and the plan is read with or without the engine data", async () => {
+  await withResponses([{ body: { ...fixtures.BACKUP_TAKEN, extra: "dropped" } }, { body: fixtures.UNINSTALL_PLAN }, { body: { ...fixtures.UNINSTALL_PLAN, remove_data: true } }], async (calls) => {
+    const client = createSettingsClient("token");
+    const taken = await client.backUp("backup-1", "/media/disk/goblins-backup");
+    assert.equal(calls[0].path, "/v2/storage/backup");
+    assert.equal(calls[0].options.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "backup-1", path: "/media/disk/goblins-backup" });
+    assert.deepEqual(taken, fixtures.BACKUP_TAKEN);
+    await client.uninstallPlan(false);
+    assert.equal(calls[1].path, "/v2/storage/uninstall-plan");
+    assert.equal((await client.uninstallPlan(true)).remove_data, true);
+    assert.equal(calls[2].path, "/v2/storage/uninstall-plan?remove_data=true");
+  });
+});
+
+test("a plan or backup naming a path that is not a full path is refused", async () => {
+  await withResponses([{ body: { ...fixtures.UNINSTALL_PLAN, keeps: [{ path: "relative", why: "kept" }] } }, { body: { ...fixtures.BACKUP_TAKEN, backup: "backup" } }], async () => {
+    const client = createSettingsClient("token");
+    await assert.rejects(client.uninstallPlan(false));
+    await assert.rejects(client.backUp("backup-1", "backup"));
+  });
+});
+
 test("an archived page is read by kind, the next page by its cursor, and keeps only what the list shows", async () => {
   const engine = { units: [{ kind: "chat", id: "chat-pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048, sha256: "ab".repeat(32) }], next: "[5,\"chat-pip\"]" };
   await withResponses([{ body: engine }], async (calls) => {
