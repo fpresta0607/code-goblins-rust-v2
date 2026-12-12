@@ -374,7 +374,7 @@ impl ChatService {
             .chain(&takeovers)
             .any(|turn| !turn.record.state.is_terminal())
         {
-            Some("Waiting for the current invocation to finish.".to_owned())
+            Some("Waiting for the goblin to finish its current turn.".to_owned())
         } else if turns
             .last()
             .is_some_and(|turn| turn.record.provider_session_id.is_none())

@@ -947,7 +947,7 @@ async fn send_next_chosen_while_a_turn_runs_is_no_leave_to_resume_after_it_is_ca
     chats.tick().await.unwrap();
     assert_eq!(
         queued(&chats).await[0].blocked_reason.as_deref(),
-        Some("Waiting for the current invocation to finish.")
+        Some("Waiting for the goblin to finish its current turn.")
     );
 
     chats
