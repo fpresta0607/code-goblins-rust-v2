@@ -2186,6 +2186,184 @@ async fn a_phone_cannot_run_a_command_in_a_chat_that_works_outside_the_sandbox()
 }
 
 #[tokio::test]
+async fn a_phone_cannot_answer_a_request_in_a_chat_that_works_outside_the_sandbox() {
+    use goblins_core::{decided_by::Client, harness::DecisionScope};
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+
+    let owner = async {
+        let card = next_card(&sessions, &chats).await;
+        let phone = || Client::Phone {
+            device_id: "phone-1".into(),
+        };
+        let mut refused = Vec::new();
+        for scope in [DecisionScope::Once, DecisionScope::Chat] {
+            refused.push(
+                chats
+                    .decide_permission(
+                        "acp-asks",
+                        &card.request.turn_id,
+                        &card.request.id,
+                        choose(1),
+                        scope,
+                        phone(),
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+        }
+        let is_still_waiting = chats.permissions().await.unwrap().len() == 1;
+        let granted = chats
+            .status("acp-asks")
+            .await
+            .unwrap()
+            .permissions
+            .allowed_in_chat
+            .len();
+        decide(&chats, &card, 1, DecisionScope::Once).await;
+        (refused, is_still_waiting, granted)
+    };
+    let (exit, (refused, is_still_waiting, granted)) = tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(
+        exit.unwrap(),
+        0,
+        "the desktop's answer still reaches the agent"
+    );
+    assert!(
+        refused
+            .iter()
+            .all(|error| matches!(error, goblins_core::harness::HarnessError::Forbidden(_))),
+        "{refused:?}"
+    );
+    assert!(is_still_waiting);
+    assert_eq!(granted, 0);
+}
+
+#[tokio::test]
+async fn replaying_an_outside_the_sandbox_command_needs_its_grant_to_be_live() {
+    let root = tempfile::tempdir().unwrap();
+    let (_sessions, chats) = services(root.path()).await;
+    create_goblin(&chats, root.path(), "chat-one").await;
+    let command = || goblins_core::harness::CommandRequest {
+        id: "again".into(),
+        command: "echo hi".into(),
+    };
+    let desktop = goblins_core::decided_by::Client::Desktop;
+    chats
+        .run_command("chat-one", command(), desktop.clone())
+        .await
+        .unwrap();
+    rusqlite::Connection::open(root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE full_access_grants_v2 SET ends_at_ms=1 WHERE chat_id='chat-one'",
+            [],
+        )
+        .unwrap();
+
+    let replay = chats.run_command("chat-one", command(), desktop).await;
+
+    assert!(
+        replay.is_err(),
+        "an expired grant cannot start a stored command again"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_answer_write_then_a_decline_leaves_no_grant_behind() {
+    use goblins_core::harness::DecisionScope;
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-no").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+    let permissions = launch.parent().unwrap().join("permissions");
+
+    let owner = async {
+        let card = next_card(&sessions, &chats).await;
+        fs::set_permissions(&permissions, fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = chats
+            .decide_permission(
+                "acp-asks",
+                &card.request.turn_id,
+                &card.request.id,
+                choose(1),
+                DecisionScope::Chat,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await;
+        fs::set_permissions(&permissions, fs::Permissions::from_mode(0o700)).unwrap();
+        let after_the_failure = chats
+            .status("acp-asks")
+            .await
+            .unwrap()
+            .permissions
+            .allowed_in_chat
+            .len();
+        decide(&chats, &card, 0, DecisionScope::Once).await;
+        let after_the_decline = chats
+            .status("acp-asks")
+            .await
+            .unwrap()
+            .permissions
+            .allowed_in_chat
+            .len();
+        (failed.is_err(), after_the_failure, after_the_decline)
+    };
+    let (exit, (failed, after_the_failure, after_the_decline)) =
+        tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0, "the agent asserts it was told no");
+    assert!(failed, "the answer could not be written");
+    assert_eq!(after_the_failure, 1);
+    assert_eq!(
+        after_the_decline, 0,
+        "the first attempt's grant does not outlive the decline"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_cannot_keep_more_grants_than_its_policy_file_can_hold() {
+    use goblins_core::harness::{DecisionScope, HarnessError};
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+    let database = || rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+
+    let owner = async {
+        let card = next_card(&sessions, &chats).await;
+        database()
+            .execute(
+                "INSERT INTO chat_allowed_operations_v1(chat_id,operation,allowed_at_ms,granted_by)
+                 VALUES('acp-asks', replace(hex(zeroblob(?1)),'0','x'), 0, 'earlier')",
+                [(512 * 1024 - 10) / 2],
+            )
+            .unwrap();
+        let refused = chats
+            .decide_permission(
+                "acp-asks",
+                &card.request.turn_id,
+                &card.request.id,
+                choose(1),
+                DecisionScope::Chat,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await;
+        let is_still_waiting = chats.permissions().await.unwrap().len() == 1;
+        decide(&chats, &card, 1, DecisionScope::Once).await;
+        (refused, is_still_waiting)
+    };
+    let (exit, (refused, is_still_waiting)) = tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0);
+    assert!(
+        matches!(refused, Err(HarnessError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert!(is_still_waiting);
+}
+
+#[tokio::test]
 async fn full_access_answers_without_a_card_only_after_the_owner_chooses_it() {
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;

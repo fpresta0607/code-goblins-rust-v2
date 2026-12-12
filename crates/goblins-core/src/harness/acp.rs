@@ -654,12 +654,14 @@ fn open_permission(
     let offers_allow = display
         .iter()
         .any(|option| option.kind == PermissionKind::AllowOnce);
-    let disposition =
-        match permission::disposition(&permission::policy(directory), reach.may_change, &described)
-        {
-            Disposition::Allow if !offers_allow => Disposition::Ask,
-            disposition => disposition,
-        };
+    let (policy, unreadable) = permission::policy(directory);
+    if let Some(line) = unreadable {
+        let _ = journal.emit("permission_notice", Some(line.into()), json!({}));
+    }
+    let disposition = match permission::disposition(&policy, reach.may_change, &described) {
+        Disposition::Allow if !offers_allow => Disposition::Ask,
+        disposition => disposition,
+    };
     let record = PermissionRequest {
         id: uuid::Uuid::new_v4().to_string(),
         turn_id: journal.turn_id.clone(),
@@ -1732,6 +1734,49 @@ mod tests {
             json!({"outcome":"selected","optionId":"deny"})
         );
         assert_eq!(waiting.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn a_policy_that_cannot_be_read_asks_and_says_so_in_one_plain_line() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let active = AtomicBool::new(true);
+        let waiting = AtomicUsize::new(0);
+        std::fs::write(
+            root.path().join(permission::POLICY_FILE),
+            vec![b'x'; 2 * 1024 * 1024],
+        )
+        .unwrap();
+        let here = reach(root.path(), true);
+        let owner = async {
+            let card = first_card(root.path()).await;
+            permission::answer(
+                root.path(),
+                "turn",
+                &card.id,
+                permission::PermissionDecision {
+                    option_index: Some(2),
+                },
+                true,
+            )
+            .unwrap();
+        };
+
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                resolve_permission(&request, &output, root.path(), &active, &waiting, &here),
+                owner
+            )
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            outcome(response),
+            json!({"outcome":"selected","optionId":"deny"})
+        );
+        let journal = std::fs::read_to_string(root.path().join("events.jsonl")).unwrap();
+        assert!(journal.contains(permission::POLICY_UNREADABLE), "{journal}");
     }
 
     #[tokio::test]

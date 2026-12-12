@@ -198,7 +198,7 @@ impl Fixture {
             ResourcePolicy {
                 host_memory_reserve_bytes: 0,
                 host_memory_reserve_percent: 0,
-                memory_budget_bytes: Some(64 * 1024 * 1024),
+                memory_budget_bytes: Some(8 * 1024 * 1024 * 1024),
                 cpu_slot_budget: Some(4),
                 max_concurrent_jobs: 4,
                 disk_floor_bytes: 0,
@@ -1138,18 +1138,7 @@ async fn revoking_a_device_closes_its_terminal_and_stream_within_a_second() {
     let f = Fixture::new().await;
     let port = f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
-    let project = f.root.path().join("project");
-    let (status, started) = f
-        .owner(
-            "POST",
-            "/v2/sessions",
-            Some(json!({"id":"shell","cwd":project,"argv":["/bin/echo","shell"],
-                "resources":{"memory_bytes":1048576,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"},
-                "priority":0})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
-    f.service.tick().await.unwrap();
+    assert_eq!(f.contained_session("shell").await, StatusCode::ACCEPTED);
     let (status, _, ticket) = f
         .phone(
             "POST",
@@ -1467,8 +1456,8 @@ async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the
     f.goblin_chat("outside", json!({"mode": "outside_sandbox"}))
         .await;
 
-    let raw_from_phone = f.start_shell("raw", Some(&phone)).await;
-    let raw_from_desktop = f.start_shell("raw-desk", None).await;
+    let raw_from_phone = f.start_raw("raw", Some(&phone)).await;
+    let raw_from_desktop = f.start_raw("raw-desk", None).await;
     let contained_from_phone = f.phone_command(&phone, "contained", "inside").await;
     let outside_from_phone = f.phone_command(&phone, "outside", "outside-phone").await;
     let (outside_from_desktop, again) = f
@@ -1484,6 +1473,72 @@ async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the
     assert_eq!(contained_from_phone, StatusCode::ACCEPTED);
     assert_eq!(outside_from_phone, StatusCode::FORBIDDEN);
     assert_eq!(outside_from_desktop, StatusCode::ACCEPTED, "{again}");
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn a_phone_types_into_and_attaches_to_only_sessions_that_run_inside_the_sandbox() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let project = f.root.path().join("project").canonicalize().unwrap();
+    let (granted, reply) = f
+        .owner(
+            "POST",
+            "/v2/chats/outside/outside-sandbox",
+            Some(json!({"cwd": project})),
+        )
+        .await;
+    assert_eq!(granted, StatusCode::OK, "{reply}");
+    f.goblin_chat("outside", json!({"mode": "outside_sandbox"}))
+        .await;
+    assert_eq!(f.contained_session("inside").await, StatusCode::ACCEPTED);
+    let (outside_started, _) = f
+        .owner(
+            "POST",
+            "/v2/chats/outside/commands",
+            Some(json!({"id": "outside-session", "command": "echo hi"})),
+        )
+        .await;
+    assert_eq!(outside_started, StatusCode::ACCEPTED);
+    assert_eq!(f.start_raw("raw-session", None).await, StatusCode::ACCEPTED);
+    f.service.tick().await.unwrap();
+    let send = |session: &'static str| {
+        let (f, credential) = (&f, phone.credential());
+        async move {
+            f.phone(
+                "POST",
+                &format!("/v2/sessions/{session}/send"),
+                &credential,
+                Some(json!({"operation_id": "typed", "text": "ls"})),
+            )
+            .await
+            .0
+        }
+    };
+
+    let ticket_inside = f.phone_ticket("inside", &phone).await.0;
+    let ticket_outside = f.phone_ticket("outside-session", &phone).await.0;
+    let ticket_raw = f.phone_ticket("raw-session", &phone).await.0;
+    let send_outside = send("outside-session").await;
+    let send_raw = send("raw-session").await;
+    let send_inside = send("inside").await;
+    let (_, desktop_ticket) = f
+        .owner(
+            "POST",
+            "/v2/sessions/outside-session/terminal/ticket",
+            Some(json!({"cols": 80, "rows": 24})),
+        )
+        .await;
+
+    assert_eq!(ticket_inside, StatusCode::OK);
+    assert_eq!(ticket_outside, StatusCode::FORBIDDEN);
+    assert_eq!(ticket_raw, StatusCode::FORBIDDEN);
+    assert_eq!(send_outside, StatusCode::FORBIDDEN);
+    assert_eq!(send_raw, StatusCode::FORBIDDEN);
+    assert_ne!(send_inside, StatusCode::FORBIDDEN);
+    assert!(desktop_ticket["ticket"].is_string(), "{desktop_ticket}");
     f.application.phone.stop().await;
 }
 
@@ -1936,7 +1991,29 @@ async fn the_pairing_routes_take_at_most_one_kibibyte() {
 }
 
 impl Fixture {
-    async fn start_shell(&self, id: &str, phone: Option<&Paired>) -> StatusCode {
+    async fn contained_session(&self, id: &str) -> StatusCode {
+        self.register_project().await;
+        let (_, chats) = self.owner("GET", "/v2/chats", None).await;
+        if chats["chats"]
+            .as_array()
+            .is_none_or(|chats| !chats.iter().any(|chat| chat["id"] == "contained"))
+        {
+            self.goblin_chat("contained", json!({"mode": "project_write"}))
+                .await;
+        }
+        let status = self
+            .owner(
+                "POST",
+                "/v2/chats/contained/commands",
+                Some(json!({"id": id, "command": "echo hi"})),
+            )
+            .await
+            .0;
+        self.service.tick().await.unwrap();
+        status
+    }
+
+    async fn start_raw(&self, id: &str, phone: Option<&Paired>) -> StatusCode {
         let body = json!({"id":id,"cwd":self.root.path().join("project"),"argv":["/bin/echo",id],
             "resources":{"memory_bytes":1048576,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"},
             "priority":0});
@@ -2011,7 +2088,7 @@ async fn moving_the_listener_ends_the_old_listeners_streams_and_sockets() {
     let f = Fixture::new().await;
     let first_port = f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
-    assert_eq!(f.start_shell("shell", None).await, StatusCode::ACCEPTED);
+    assert_eq!(f.contained_session("shell").await, StatusCode::ACCEPTED);
     let (status, ticket) = f.phone_ticket("shell", &phone).await;
     assert_eq!(status, StatusCode::OK);
     let (upgraded, terminal) = open_terminal(first_port, "shell", &ticket).await;
@@ -2047,7 +2124,7 @@ async fn a_phone_has_a_terminal_ticket_budget_of_its_own() {
     let f = Fixture::new().await;
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
-    assert_eq!(f.start_shell("shell", None).await, StatusCode::ACCEPTED);
+    assert_eq!(f.contained_session("shell").await, StatusCode::ACCEPTED);
 
     let mut minted = Vec::new();
     for _ in 0..16 {
@@ -2080,7 +2157,7 @@ async fn a_phone_entry_lists_the_running_sessions_that_phone_started() {
 
     let from_phone = f.phone_command(&phone, "contained", "from-phone").await;
     let from_other = f.phone_command(&other, "contained", "from-tablet").await;
-    let from_desk = f.start_shell("from-desk", None).await;
+    let from_desk = f.contained_session("from-desk").await;
     let (_, listed) = f.owner("GET", "/v2/phone", None).await;
     let entry = listed["devices"]
         .as_array()
@@ -2104,11 +2181,7 @@ async fn a_phone_entry_lists_the_running_sessions_that_phone_started() {
     assert_eq!(entry["sessions"], json!(["from-phone"]));
     assert_eq!(revoked, StatusCode::OK);
     assert_eq!(reply["device"]["sessions"], json!(["from-phone"]));
-    let state = still["session"]["launch_state"].as_str().unwrap();
-    assert!(
-        ["queued", "running"].contains(&state),
-        "revoking a phone ends none of its sessions: {state}"
-    );
+    assert_eq!(still["session"]["launch_state"], "running");
     f.application.phone.stop().await;
 }
 

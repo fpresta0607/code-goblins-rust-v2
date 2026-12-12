@@ -321,8 +321,17 @@ async fn read_session(
 async fn send_session(
     State(control): State<Control>,
     Path(id): Path<String>,
+    Extension(client): Extension<goblins_core::decided_by::Client>,
     Json(request): Json<SessionSendRequest>,
 ) -> ApiResult<Json<Value>> {
+    if matches!(client, goblins_core::decided_by::Client::Phone { .. })
+        && !control.app.chats.session_is_contained(&id).await?
+    {
+        return Err(goblins_core::harness::HarnessError::Forbidden(
+            "a phone can type only into a session that runs inside the sandbox".into(),
+        )
+        .into());
+    }
     Ok(Json(control.sessions.send(&id, request).await?))
 }
 

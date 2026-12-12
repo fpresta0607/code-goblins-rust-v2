@@ -71,6 +71,7 @@ CREATE TRIGGER chat_permissions_end_with_their_chat AFTER DELETE ON harness_chat
     DELETE FROM chat_permission_modes_v1 WHERE chat_id=OLD.id;
     DELETE FROM chat_allowed_operations_v1 WHERE chat_id=OLD.id;
 END;",
+        "ALTER TABLE chat_allowed_operations_v1 ADD COLUMN granted_by TEXT NOT NULL DEFAULT '';",
     ],
 };
 
@@ -104,6 +105,11 @@ struct StoredChat {
     updated_at_ms: i64,
 }
 const MAX_COMMAND: usize = 4096;
+
+enum Settled {
+    Refused(String),
+    Kept { changed: bool },
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredCommand {
@@ -1308,6 +1314,13 @@ impl ChatService {
                 "this chat does not allow owner-selected ACP permissions".into(),
             ));
         }
+        if matches!(client, crate::decided_by::Client::Phone { .. })
+            && chat.spec.options.sandbox.mode == SandboxMode::OutsideSandbox
+        {
+            return Err(HarnessError::Forbidden(
+                "a phone cannot answer a request in a chat that works outside the sandbox".into(),
+            ));
+        }
         let turn = load_turns(&self.store, chat_id)
             .await?
             .into_iter()
@@ -1340,15 +1353,15 @@ impl ChatService {
         }
         let keys: [String; 3] = [chat_id.into(), turn_id.into(), request_id.into()];
         let id = chat_id.to_owned();
-        let has_grants = !allowed_operations.is_empty();
-        let refusal = self
+        let request_key = request_id.to_owned();
+        let settled = self
             .store
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 if let Some(refusal) =
                     crate::away::owners_step_refusal(&tx, "Answering a permission request")?
                 {
-                    return Ok(Some(refusal));
+                    return Ok(Settled::Refused(refusal));
                 }
                 let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
                 crate::decided_by::record_overwriting(
@@ -1358,31 +1371,43 @@ impl ChatService {
                     &client,
                     clock.now_ms(),
                 )?;
+                let removed = tx.execute(
+                    "DELETE FROM chat_allowed_operations_v1 WHERE chat_id=?1 AND granted_by=?2",
+                    params![id, request_key],
+                )?;
+                let mut held: BTreeSet<String> = tx
+                    .prepare("SELECT operation FROM chat_allowed_operations_v1 WHERE chat_id=?1")?
+                    .query_map([&id], |row| row.get(0))?
+                    .collect::<std::result::Result<_, _>>()?;
+                let mut bytes: usize = held.iter().map(String::len).sum();
                 for operation in &allowed_operations {
-                    let held: i64 = tx.query_row(
-                        "SELECT count(*) FROM chat_allowed_operations_v1 WHERE chat_id=?1 AND operation<>?2",
-                        params![id, operation],
-                        |row| row.get(0),
-                    )?;
-                    if held as usize >= super::permission::MAX_GRANTS {
-                        return Ok(Some(
+                    if held.contains(operation) {
+                        continue;
+                    }
+                    bytes += operation.len();
+                    if held.len() >= super::permission::MAX_GRANTS
+                        || bytes > super::permission::MAX_GRANT_BYTES
+                    {
+                        return Ok(Settled::Refused(
                             "this chat already has as many allowed operations as it can keep; choose another mode to clear them".into(),
                         ));
                     }
                     tx.execute(
-                        "INSERT OR IGNORE INTO chat_allowed_operations_v1(chat_id,operation,allowed_at_ms) VALUES(?1,?2,?3)",
-                        params![id, operation, clock.now_ms()],
+                        "INSERT INTO chat_allowed_operations_v1(chat_id,operation,allowed_at_ms,granted_by) VALUES(?1,?2,?3,?4)",
+                        params![id, operation, clock.now_ms(), request_key],
                     )?;
+                    held.insert(operation.clone());
                 }
                 tx.commit()?;
-                Ok(None)
+                Ok(Settled::Kept { changed: removed > 0 || !allowed_operations.is_empty() })
             })
             .await?;
-        if let Some(refusal) = refusal {
-            return Err(HarnessError::Conflict(refusal));
-        }
-        if has_grants {
-            self.reach_running_turns(chat_id).await?;
+        match settled {
+            Settled::Refused(refusal) => return Err(HarnessError::Conflict(refusal)),
+            Settled::Kept { changed: true } => {
+                self.reach_running_turns(chat_id).await?;
+            }
+            Settled::Kept { changed: false } => {}
         }
         let answered = super::permission::write(&turn.directory, request_id, decision)?;
         let act = crate::away::Act::AnsweredPermission {
@@ -1395,6 +1420,36 @@ impl ChatService {
             .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
             .await?;
         Ok(answered)
+    }
+
+    pub async fn session_is_contained(&self, session_id: &str) -> Result<bool> {
+        let id = session_id.to_owned();
+        let mode: Option<String> = self
+            .store
+            .call(move |db, _| {
+                let command: Option<Option<String>> = db
+                    .query_row(
+                        "SELECT json_extract(stored,'$.record.sandbox') FROM chat_commands_v1 WHERE id=?1 LIMIT 1",
+                        [&id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(mode) = command {
+                    return Ok(mode);
+                }
+                Ok(db
+                    .query_row(
+                        "SELECT json_extract(c.stored,'$.spec.options.sandbox.mode')
+                         FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
+                         WHERE json_extract(t.stored,'$.session_request.id')=?1 LIMIT 1",
+                        [&id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten())
+            })
+            .await?;
+        Ok(mode.is_some_and(|mode| mode != "outside_sandbox"))
     }
 
     pub async fn run_command(
@@ -1448,6 +1503,10 @@ impl ChatService {
                     return Err(HarnessError::Conflict(
                         "command ID already describes a different command".into(),
                     ));
+                }
+                if stored.record.sandbox == SandboxMode::OutsideSandbox {
+                    self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
+                        .await?;
                 }
                 stored
             }

@@ -1861,6 +1861,12 @@ async fn terminal_ticket(
     Json(r): Json<TicketRequest>,
 ) -> ApiResult<Json<Value>> {
     ensure_dimensions(r.cols, r.rows)?;
+    if phone.is_some() && !c.app.chats.session_is_contained(&id).await? {
+        return Err(goblins_core::harness::HarnessError::Forbidden(
+            "a phone can attach only to a session that runs inside the sandbox".into(),
+        )
+        .into());
+    }
     let session = c.sessions.status(&id).await?;
     let _ = c.sessions.terminal_target(&id).await?;
     let observe = r.observe || !session.unresolved_operations.is_empty();
