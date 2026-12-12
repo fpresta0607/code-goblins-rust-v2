@@ -292,6 +292,7 @@ impl ChatService {
         project_id: &str,
         cwd: &Path,
         argv: &[String],
+        product_mounts: &[(PathBuf, PathBuf)],
     ) -> Result<Vec<String>> {
         let tools = self.tool_mounts().await?;
         self.sandbox
@@ -299,7 +300,10 @@ impl ChatService {
                 &self.projects,
                 &self.sessions.state_dir,
                 project_id,
-                cwd,
+                super::sandbox::GateWorkspace {
+                    cwd,
+                    product_mounts,
+                },
                 argv,
                 &tools,
             )

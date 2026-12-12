@@ -53,7 +53,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], spends: [], unreadables: [], events: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], spends: [], budgets: [], unreadables: [], events: [], ...parts });
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
@@ -116,6 +116,19 @@ test("an old shipped quest waits behind a new critical review and a failed landi
     landings: [landing("failed", "failed")],
   });
   assert.deepEqual(queue, ["landing:new", "landing:failed", "notice-landed-old"]);
+});
+
+test("budget cards, reviews and landings all wait before shipped notices", () => {
+  const budget = { kind: "budget_spent" as const, id: "budget-fix", task_id: "fix", project_id: "atlas", title: "Fix the parser", repairs: 2, why: "Its checking allows 2 automatic repairs and all of them are used.", created_at_ms: NOW };
+  const queue = ids({
+    budgets: [budget],
+    events: [
+      { kind: "shipped", id: "notice-landed-old", task_id: "old", title: "Done", created_at_ms: 1 },
+      { kind: "review", id: "review-new", entry_id: "new", project_id: "atlas", task_id: "search", title: "Search", head: "a".repeat(40), gate_id: "checks", sha256: "b".repeat(64), created_at_ms: NOW },
+    ],
+    landings: [landing("failed", "failed")],
+  });
+  assert.deepEqual(queue, ["budget:budget-fix", "landing:new", "landing:failed", "notice-landed-old"]);
 });
 
 test("a landing keeps its card id when its need changes", () => {
@@ -256,6 +269,7 @@ test("a spend request waits by its age beside the other cards", () => {
 
 test("a spend request and all owner decisions precede an older shipped notice", () => {
   const waiting = sources({
+    budgets: [{ kind: "budget_spent", id: "spent", task_id: "fix", project_id: "atlas", title: "Fix the parser", repairs: 2, why: "No repairs left.", created_at_ms: NOW - 1 }],
     spends: [{ kind: "spend", id: "request", task_id: "quest", quest: "Fix login", chat_id: "pip", agent_id: "pi-acp", agent_name: "Pi", provider: "openrouter", provider_name: "OpenRouter", created_at_ms: NOW }],
     events: [
       { kind: "shipped", id: "notice-landed", task_id: "done", title: "Done", created_at_ms: 1 },
@@ -267,7 +281,12 @@ test("a spend request and all owner decisions precede an older shipped notice", 
 
   const queue = ids(waiting);
 
-  assert.deepEqual(queue, ["spend:request", "landing:login", "notice-update", "notice-stopped", "notice-landed"]);
+  assert.deepEqual(queue, ["budget:spent", "spend:request", "landing:login", "notice-update", "notice-stopped", "notice-landed"]);
+});
+
+test("a quest whose repairs are used up waits by its age beside the other cards", () => {
+  const budget = { kind: "budget_spent" as const, id: "budget-fix", task_id: "fix", project_id: "atlas", title: "Fix the parser", repairs: 2, why: "Its checking allows 2 automatic repairs and all of them are used.", created_at_ms: NOW - 1000 };
+  assert.deepEqual(ids({ budgets: [budget], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["question:atlas:q", "budget:budget-fix"]);
 });
 
 test("a key the work needs waits by its age beside the other cards", () => {

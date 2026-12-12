@@ -54,6 +54,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
     case "sign-in":
     case "elicitation":
     case "spend":
+    case "budget":
     case "unreadable":
       return { title: summary.title, body: summary.detail };
     case "landing": {

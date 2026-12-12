@@ -56,6 +56,7 @@ export type FixtureState =
   | "waiting-spend"
   | "waiting-unreadable-card"
   | "waiting-elicitation"
+  | "waiting-budget"
   | "new-version";
 
 export type FeatureId =
@@ -557,6 +558,7 @@ export const FEATURES = {
   "sign-in-card": { name: "Sign-in card", mark: "sign-in-card", state: "waiting-sign-in", reach: WAITING_CARD },
   "key-card": { name: "Key card", mark: "key-card", state: "waiting-key", reach: WAITING_CARD },
   "spend-card": { name: "Spend card", mark: "spend-card", state: "waiting-spend", reach: WAITING_CARD },
+  "budget-card": { name: "Repairs used up card", mark: "budget-card", state: "waiting-budget", reach: WAITING_CARD },
   "elicitation-card": { name: "Question from an agent", mark: "elicitation-card", state: "waiting-elicitation", reach: WAITING_CARD },
   "unreadable-card": { name: "Card that cannot be shown", mark: "unreadable-card", state: "waiting-unreadable-card", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },

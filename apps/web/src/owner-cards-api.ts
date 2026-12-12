@@ -63,6 +63,21 @@ const keyCardSchema = z
   .strict();
 export type KeyCard = z.infer<typeof keyCardSchema>;
 
+const budgetCardSchema = z
+  .object({
+    kind: z.literal("budget_spent"),
+    id,
+    task_id: id,
+    project_id: id,
+    title: shown(MAX_LINE_BYTES),
+    tier: z.enum(["mechanical", "standard", "deep", "critical"]).optional(),
+    repairs: z.number().int().nonnegative().max(1000),
+    why: shown(MAX_TEXT_BYTES),
+    created_at_ms: time,
+  })
+  .strict();
+export type BudgetCard = z.infer<typeof budgetCardSchema>;
+
 const isHttpsOf = (url: string, host: string) => {
   const parsed = URL.canParse(url) ? new URL(url) : null;
   return parsed?.protocol === "https:" && parsed.hostname === host;
@@ -125,7 +140,7 @@ const eventSchema = z.discriminatedUnion("kind", [
 ]);
 export type EventCard = z.infer<typeof eventSchema>;
 
-const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, spendCardSchema, eventSchema]);
+const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, spendCardSchema, budgetCardSchema, eventSchema]);
 const listedCardSchema = z.unknown().refine((value) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return true;
   let count = 0;
@@ -139,7 +154,7 @@ const cardIdentitySchema = z.object({ id: z.unknown(), kind: z.unknown(), create
 export type UnreadableCard = {
   kind: "unreadable";
   id: string;
-  of: "sign_in" | "key" | "elicitation" | "spend" | null;
+  of: "sign_in" | "key" | "elicitation" | "spend" | "budget_spent" | null;
   can_decline: boolean;
   created_at_ms: number;
 };
@@ -150,7 +165,7 @@ function readListed(value: unknown, index: number): OwnerCard {
   if (read.success) return read.data;
   const raw = cardIdentitySchema.safeParse(value).data ?? {};
   const named = id.safeParse(raw.id);
-  const of = z.enum(["sign_in", "key", "elicitation", "spend"]).safeParse(raw.kind).data ?? null;
+  const of = z.enum(["sign_in", "key", "elicitation", "spend", "budget_spent"]).safeParse(raw.kind).data ?? null;
   return {
     kind: "unreadable",
     id: named.success ? named.data : `unreadable-${index}`,

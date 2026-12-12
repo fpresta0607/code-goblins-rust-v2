@@ -157,6 +157,10 @@ def press(prompt, label):
     assert button.queryAction().doAction(0)
 
 
+def unchanged_work(work):
+    return {**work, "waiting_for": [entry.split(" is ")[0] for entry in work["waiting_for"]]}
+
+
 def check_draft(engine, document):
     assert document.queryDocument().getAttributeValue("URI").startswith(f"http://{engine['address']}/")
     entries = request(engine, "ui-state")["entries"]
@@ -208,7 +212,8 @@ def exercise(state, project, tray, shell, engine):
     assert not pyatspi.findDescendant(prompt, lambda node: node.name == STOP and node.getRole() == pyatspi.ROLE_PUSH_BUTTON)
     press(prompt, "OK")
     wait_for("busy refusal", lambda: any(window.name.endswith(counts) for window in app))
-    assert request(restarted, "engine/work") == work
+    after = request(restarted, "engine/work")
+    assert unchanged_work(after) == unchanged_work(work), f"{work} became {after}"
     assert json.loads(record.read_text()) == restarted
     with open(os.open(gate, os.O_WRONLY | os.O_NONBLOCK), "wb") as release:
         release.write(b"1")

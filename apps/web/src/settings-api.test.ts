@@ -456,10 +456,20 @@ test("the product test, security review and adversarial test stages of a deep or
   );
 });
 
+test("quest checks accept up to 48 skipped stages with their reasons", () => {
+  const skipped = Array(48).fill({ stage: "review", reason: "Not needed for this tier" });
+  const report = { ...questFixtures.QUEST_CHECKS, skipped };
+
+  assert.deepEqual(questChecksSchema.parse(report).skipped, skipped);
+  assert.equal(questChecksSchema.safeParse({ ...report, skipped: [...skipped, skipped[0]] }).success, false);
+});
+
 test("a product test's attachments reach the screen by name and digest, and a digest that is not one is refused", () => {
-  const attachments = [{ name: "fixture output", sha256: "a".repeat(64) }];
+  const attachments = Array(8).fill({ name: "fixture output", sha256: "a".repeat(64), is_picture: true });
   const tested = { id: "review:product-test", name: "Product test", result: "passed", ran_by: { kind: "goblin", step_id: "test" }, evidence: { receipt_id: "verify-1", findings: [], attachments } };
   assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [tested] }])).stages[0].checks[0], tested);
+  const oversized = { ...tested, evidence: { ...tested.evidence, attachments: [...attachments, attachments[0]] } };
+  assert.equal(questChecksSchema.safeParse(stagesOf([{ ...PLAN_STAGE, checks: [oversized] }])).success, false);
   const forged = { ...tested, evidence: { ...tested.evidence, attachments: [{ name: "fixture output", sha256: "fixture ok" }] } };
   assert.equal(questChecksSchema.safeParse(stagesOf([{ ...PLAN_STAGE, checks: [forged] }])).success, false);
 });
