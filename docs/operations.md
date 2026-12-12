@@ -202,6 +202,11 @@ Reaching `ready` requires fresh deterministic evidence, the project's rules pass
 A task whose reviewer or adversary runs on the same harness, executable, agent arguments and model as its implementer is refused when it is created, and a profile that names no model counts as the same as any model on that agent, since the agent's default may be that model.
 After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, except the adversarial test, which runs on the dispatch policy's escalation lane when the reviewer is chosen automatically, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
 Each of them ends in the same JSON verdict as the review and is bound to the same fresh gate receipt; a stage that requests changes sends its findings to a repair, and every stage runs again after the repair's verification.
+A stage that refuses the same verified candidate twice, or reports the same finding on lines the repair left unchanged, stops the task instead of sending another repair.
+The finding match reads the reported lines, so a repair can dodge it by editing around those lines or rewording the finding; the tier's total and per-failure repair budgets still bound the task either way.
+When the base commit's `.goblins/rules.json` names no product folders, the task records its product test as skipped with the reason `no built product to test` when it is created, and the quest shows that reason beside its tier.
+The review and the adversarial test still run, and nothing reaches the repair budget.
+The base commit decides this, and a change to the product folders in a worktree needs the owner's decision, so an implementer cannot skip the product test by editing the declaration.
 The product tester has no access to the source or diff and uses `goblins_product` to run a program from the snapshot sealed by the gate.
 Each attachment in an approval names the run's `receipt_id` and a short `name`.
 The engine checks the receipt against the tester's chat, the project, the current gate and the snapshot digest.
@@ -211,6 +216,8 @@ Each stream can use up to 48 KiB after JSON escaping, and the entire verdict mus
 For a picture, use `goblins_computer` in the same chat to capture the quest's screen after the cited run finishes and put the picture's SHA-256 in `picture`.
 The check keeps each attachment's name and digest.
 An approval needs at least one attachment or the test counts as not run and the task stops for inspection.
+An approval must also cite a run that exited 0 and carry the output that run printed as `text`, and a picture counts only beside such a text attachment.
+Each run gets a 64 MiB `/tmp`, at most 64 processes and 4 GiB of address space, and a chat has one run at a time with four in all across the engine.
 
 This example shows both forms for a program that prints `fixture ok` and a newline.
 Replace `RUN_ID` and `PICTURE_SHA256` with the values returned by the tools.

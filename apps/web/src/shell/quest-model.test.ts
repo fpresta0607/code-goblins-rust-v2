@@ -138,6 +138,12 @@ test("a stage the report gives no checks, or leaves out, has no checks", () => {
   assert.deepEqual(ids(rows), [["plan"], ["build"], ["review"], ["test"]]);
 });
 
+test("a stage the engine skipped is named beside the tier with its reason", () => {
+  const skipped = { ...QUEST_CHECKS, tier: "deep", skipped: [{ stage: "product_test", reason: "no built product to test" }] } satisfies QuestChecks;
+  assert.equal(detail(ready(skipped)).tier, "Deep checking. Product test skipped: no built product to test");
+  assert.equal(detail(ready({ ...skipped, skipped: [] })).tier, "Deep checking");
+});
+
 test("the tier names how the quest is checked, and is absent until the engine reports it", () => {
   assert.equal(detail(ready(QUEST_CHECKS)).tier, "Standard checking");
   assert.equal(detail(ready({ ...QUEST_CHECKS, tier: "critical" })).tier, "Critical checking");

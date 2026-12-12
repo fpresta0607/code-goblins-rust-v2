@@ -1,5 +1,5 @@
 use crate::{
-    checking::{self, CheckStage, CheckingTier, TierDecision, TierRequest},
+    checking::{self, CheckStage, CheckingTier, SkippedStage, TierDecision, TierRequest},
     delivery_policy::classify,
     gates::GateRecord,
     projects::git_read,
@@ -139,6 +139,8 @@ pub struct QuestChecks {
     pub tier: Option<CheckingTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStage>,
     pub stages: Vec<QuestStage>,
 }
 
@@ -903,6 +905,7 @@ pub(crate) fn verified_review_check(
 
 pub(crate) fn report(
     tier: Option<CheckingTier>,
+    skipped: &[SkippedStage],
     steps: &[TaskStepRecord],
     written: &BTreeMap<String, Vec<QuestCheck>>,
     gates: &BTreeMap<String, GateRecord>,
@@ -966,6 +969,7 @@ pub(crate) fn report(
         tier_note: tier
             .is_none()
             .then(|| "This task was created before checking tiers, so no tier was recorded".into()),
+        skipped: skipped.to_vec(),
         stages,
     }
 }
@@ -1264,6 +1268,7 @@ mod tests {
         ];
         let report = report(
             Some(CheckingTier::Standard),
+            &[],
             &steps,
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -1285,7 +1290,7 @@ mod tests {
 
     #[test]
     fn a_task_without_a_recorded_tier_answers_and_says_so() {
-        let report = report(None, &[], &BTreeMap::new(), &BTreeMap::new(), None);
+        let report = report(None, &[], &[], &BTreeMap::new(), &BTreeMap::new(), None);
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["tier"], serde_json::Value::Null);
         assert!(

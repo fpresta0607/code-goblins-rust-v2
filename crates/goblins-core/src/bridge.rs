@@ -195,11 +195,15 @@ impl BridgeService {
             .tasks
             .lock()
             .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
-            .upgrade();
-        match tasks {
-            Some(tasks) => tasks.is_product_tester(&scope.chat_id).await,
-            None => Ok(false),
+            .clone();
+        if tasks.ptr_eq(&std::sync::Weak::new()) {
+            return Ok(false);
         }
+        tasks
+            .upgrade()
+            .context("task service is gone, so whether this chat tests a product is unknown")?
+            .is_product_tester(&scope.chat_id)
+            .await
     }
 
     async fn computer_allowed(&self, scope: &BridgeScope) -> Result<bool> {

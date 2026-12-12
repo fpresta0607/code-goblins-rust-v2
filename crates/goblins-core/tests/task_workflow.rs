@@ -3307,24 +3307,42 @@ async fn removing_a_worktree_never_runs_a_git_folder_an_agent_put_in_it_and_keep
 }
 
 #[tokio::test]
-async fn unreadable_base_rules_fail_the_gate_with_a_plain_finding() {
+async fn unparsable_base_rules_stop_the_task_before_its_gate_runs_and_spend_no_repair() {
     let fixture = Fixture::new().await;
     commit_files(&fixture.source, &[(".goblins/rules.json", "{not json")]);
     fixture.start().await;
 
-    fixture.gate_after_implementing(|_| {}).await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.tick().await;
 
     let task = fixture.active().await;
-    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
-    let verify = stage_checks(&fixture.checks().await, "verify", 0);
-    let rules = named_check(&verify, "engine:project-rules");
-    assert_eq!(rules["result"], "failed");
+    assert_eq!(
+        task.state,
+        TaskState::NeedsAttention,
+        "{:?}",
+        task.last_error
+    );
     assert!(
-        rules["evidence"]["findings"][0]
-            .as_str()
+        task.last_error
+            .as_deref()
             .unwrap()
-            .starts_with(".goblins/rules.json at the base commit could not be read"),
-        "{rules}"
+            .contains("is not a valid rules file"),
+        "{:?}",
+        task.last_error
+    );
+    assert_eq!(task.repairs_used, 0);
+    assert!(
+        fixture
+            .gates
+            .list(&task.worktree_project_id)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -3393,6 +3411,10 @@ async fn an_unreadable_rules_file_at_the_base_makes_a_task_critical() {
             .any(|reason| reason.contains("could not be read")),
         "{:?}",
         checking.reasons
+    );
+    assert!(
+        serde_json::to_value(&checking).unwrap()["skipped"].is_null(),
+        "{checking:?}"
     );
 }
 
@@ -4853,6 +4875,191 @@ async fn supplied_output_without_a_product_run_cannot_approve() {
     assert!(task.last_error.unwrap().contains("goblins_product"));
 }
 
+impl Fixture {
+    async fn approved_without_a_product(&self, tier: CheckingTier) {
+        self.tasks.create(self.product_request(tier)).await.unwrap();
+        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        self.finish_gate(0).await;
+        self.finish_chat(TaskStepKind::Review, Some(APPROVED)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_project_without_a_product_skips_its_product_test_says_why_and_keeps_the_other_stages() {
+    let skipped = json!([{"stage": "product_test", "reason": "no built product to test"}]);
+    let cases = [
+        (CheckingTier::Deep, vec![TaskStepKind::Review]),
+        (
+            CheckingTier::Critical,
+            vec![
+                TaskStepKind::Review,
+                TaskStepKind::SecurityReview,
+                TaskStepKind::AdversarialTest,
+            ],
+        ),
+    ];
+    for (tier, reviews) in cases {
+        let fixture = Fixture::new().await;
+        fixture.approved_without_a_product(tier).await;
+        for kind in &reviews[1..] {
+            fixture.finish_chat(*kind, Some(APPROVED)).await;
+        }
+
+        let task = fixture.active().await;
+
+        assert_eq!(
+            task.state,
+            TaskState::Ready,
+            "{tier:?} {:?}",
+            task.last_error
+        );
+        let mut expected = vec![
+            TaskStepKind::Plan,
+            TaskStepKind::Implement,
+            TaskStepKind::Verify,
+        ];
+        expected.extend(reviews);
+        assert_eq!(step_kinds(&task), expected, "{tier:?}");
+        assert_eq!(task.repairs_used, 0);
+        assert_eq!(
+            serde_json::to_value(task.checking.unwrap()).unwrap()["skipped"],
+            skipped
+        );
+        assert_eq!(fixture.checks().await["skipped"], skipped);
+    }
+}
+
+#[tokio::test]
+async fn an_implementer_removing_the_product_declaration_does_not_skip_the_product_test() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"product":["dist"]}"#),
+            (".gitignore", "/dist/\n"),
+        ],
+    );
+    fixture
+        .tasks
+        .create(fixture.product_request(CheckingTier::Deep))
+        .await
+        .unwrap();
+    fixture
+        .gate_producing(
+            |worktree| fs::write(worktree.join(".goblins/rules.json"), "{}").unwrap(),
+            &[("dist/check", PRODUCT_PROGRAM)],
+        )
+        .await;
+    let edit = named_check(
+        &stage_checks(&fixture.checks().await, "verify", 0),
+        "engine:rules-file",
+    );
+    let digest = edit["evidence"]["decisions_needed"][0]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture
+        .tasks
+        .rule_decisions()
+        .record("source", &digest)
+        .await
+        .unwrap();
+
+    fixture
+        .finish_chat(TaskStepKind::Repair, Some("Kept the declaration."))
+        .await;
+    fixture.finish_product_gate().await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+
+    let testing = fixture.wait_running(TaskStepKind::ProductTest).await;
+    assert!(
+        serde_json::to_value(testing.checking.unwrap()).unwrap()["skipped"].is_null(),
+        "the base commit still declares the product"
+    );
+    assert!(fixture.checks().await["skipped"].is_null());
+}
+
+#[tokio::test]
+async fn an_approval_rests_on_a_run_that_exited_zero_and_the_output_it_printed() {
+    let picture = hex::encode(Sha256::digest(b"product screen"));
+    let cases = [
+        (
+            "a run that failed",
+            "#!/bin/sh\nprintf 'boom\\n'\nexit 3\n",
+            true,
+        ),
+        ("a run that printed nothing", "#!/bin/sh\nexit 0\n", false),
+        ("a picture beside no output", PRODUCT_PROGRAM, false),
+    ];
+    for (name, program, cites_text) in cases {
+        let fixture = Fixture::new().await;
+        fixture
+            .reviewed_with(fixture.product_request(CheckingTier::Deep), program)
+            .await;
+        let testing = fixture.wait_running(TaskStepKind::ProductTest).await;
+        let run = fixture.run_product().await.unwrap();
+        took_picture(&fixture, &testing, &picture, now_ms() + 1);
+        let attachments = if cites_text {
+            json!([{"name": "the output", "text": run["output"], "receipt_id": run["receipt_id"]}])
+        } else {
+            json!([{"name": "the screen", "picture": picture, "receipt_id": run["receipt_id"]}])
+        };
+        let verdict = json!({
+            "verdict": "approved",
+            "summary": "It works.",
+            "findings": [],
+            "attachments": attachments
+        })
+        .to_string();
+
+        fixture
+            .finish_chat(TaskStepKind::ProductTest, Some(&verdict))
+            .await;
+
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::NeedsAttention, "{name}");
+        assert!(
+            task.last_error.unwrap().contains("goblins_product"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_read_only_chat_is_refused_when_the_task_service_is_gone() {
+    let Fixture { tasks, bridge, .. } = Fixture::new().await;
+    drop(tasks);
+    let scope = BridgeScope {
+        chat_id: "tester".into(),
+        project_id: "source".into(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: true,
+    };
+
+    let refused = bridge
+        .call(
+            &scope,
+            AgentToolCall {
+                name: "goblins_tools".into(),
+                arguments: Default::default(),
+            },
+        )
+        .await;
+
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("task service is gone"),
+    );
+}
+
 #[tokio::test]
 async fn a_repair_that_leaves_the_reported_lines_unchanged_stops_on_the_next_refusal() {
     for finding in [
@@ -5637,7 +5844,10 @@ async fn a_product_test_rests_on_a_picture_it_took_and_never_on_one_it_did_not()
             "verdict": "approved",
             "summary": "The screen shows the change.",
             "findings": [],
-            "attachments": [{"name": "the screen", "picture": attached, "receipt_id": run["receipt_id"]}]
+            "attachments": [
+                {"name": "the output", "text": run["output"], "receipt_id": run["receipt_id"]},
+                {"name": "the screen", "picture": attached, "receipt_id": run["receipt_id"]}
+            ]
         })
         .to_string();
 
@@ -5654,7 +5864,10 @@ async fn a_product_test_rests_on_a_picture_it_took_and_never_on_one_it_did_not()
             );
             assert_eq!(
                 product["evidence"]["attachments"],
-                json!([{"name": "the screen", "sha256": taken, "is_picture": true}])
+                json!([
+                    {"name": "the output", "sha256": hex::encode(Sha256::digest(b"fixture ok\n"))},
+                    {"name": "the screen", "sha256": taken, "is_picture": true}
+                ])
             );
         } else {
             let product = named_check(

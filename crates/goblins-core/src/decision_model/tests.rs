@@ -906,6 +906,7 @@ fn ordinary_checking() -> crate::checking::TaskTier {
             reasons: vec!["large diff: 512 lines exceeds 400".into()],
             gate_id: "verify".into(),
         }],
+        skipped: Vec::new(),
     }
 }
 

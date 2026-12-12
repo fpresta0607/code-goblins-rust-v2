@@ -149,7 +149,8 @@ export function questDetail(
       isReached: false,
       checks: ready(runOrder(stage.checks).map((check) => reportedCheck(check, kinds, goblins))),
     }));
-  const tier = report?.tier ? `${TIER_NAMES[report.tier]} checking` : (report?.tier_note ?? null);
+  const skipped = (report?.skipped ?? []).map((skip) => `${STAGE_NAMES[skip.stage] ?? skip.stage} skipped: ${skip.reason}`);
+  const tier = report?.tier ? [`${TIER_NAMES[report.tier]} checking`, ...skipped].join(". ") : (report?.tier_note ?? null);
   return { title: task.title, tier, rows: stageLayers([...started, ...planned]) };
 }
 

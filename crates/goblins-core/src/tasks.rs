@@ -5,7 +5,7 @@
 
 use crate::{
     bridge::{BridgeScope, BridgeService},
-    checking::{self, CheckingTier, TaskTier, TierRequest},
+    checking::{self, CheckStage, CheckingTier, SkippedStage, TaskTier, TierRequest},
     context::{ContextService, PackOrder, RedisAddress, TaskContext},
     controller::executable_path,
     delivery_policy::{DispatchChoice, FrozenSkill, classify, validate_skills},
@@ -319,18 +319,39 @@ pub(crate) fn authorize_delivery(
     merge_head: Option<&str>,
 ) -> crate::state::Result<()> {
     for owner in checkout_owner(db, project)? {
-        let (state, steps, parent, predecessors): (String, String, Option<String>, String) = db.query_row(
+        let (state, steps, parent, predecessors, own_gate): (
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+        ) = db.query_row(
             "SELECT json_extract(stored,'$.record.state'), coalesce(json_extract(stored,'$.record.steps'),'[]'),
-             json_extract(stored,'$.spec.tiering.parent'), coalesce(json_extract(stored,'$.predecessors'),'[]')
+             json_extract(stored,'$.spec.tiering.parent'), coalesce(json_extract(stored,'$.predecessors'),'[]'),
+             json_extract(stored,'$.record.gate_id')
              FROM autonomous_tasks_v1 WHERE id=?1", [&owner.task_id],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)))?;
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
         if state != "ready" {
             return Err(StateError::Conflict(
                 "only a ready task can ship or merge".into(),
             ));
         }
+        let is_own_gate = own_gate.as_deref() == Some(gate)
+            || db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM merge_train_v1 WHERE task_id=?1
+                AND json_extract(data,'$.gate_id')=?2 AND state NOT IN ('failed','removed'))",
+                params![owner.task_id, gate],
+                |row| row.get(0),
+            )?;
+        if !is_own_gate {
+            return Err(StateError::Conflict(
+                "only a verification the task or its merge train entry passed can ship or merge"
+                    .into(),
+            ));
+        }
         let tier = owner
             .checking
+            .as_ref()
             .map_or(CheckingTier::Critical, |checking| checking.tier);
         if lineage_floor(
             db,
@@ -357,7 +378,15 @@ pub(crate) fn authorize_delivery(
         if steps[verify..]
             .iter()
             .any(|step| step.state != TaskStepState::Completed)
-            || checking::next_tier_stage(tier, &passed).is_some()
+            || checking::next_tier_stage(
+                tier,
+                owner
+                    .checking
+                    .as_ref()
+                    .map_or(&[][..], |checking| checking.skipped.as_slice()),
+                &passed,
+            )
+            .is_some()
         {
             return Err(StateError::Conflict(
                 "the task has not completed every required checking stage".into(),
@@ -1054,6 +1083,10 @@ impl TaskService {
         };
         Ok(task_checks::report(
             tier,
+            task.record
+                .checking
+                .as_ref()
+                .map_or(&[][..], |checking| checking.skipped.as_slice()),
             &task.record.steps,
             &written,
             &gates,
@@ -1963,12 +1996,7 @@ impl TaskService {
                             .context("task worktree is missing")?,
                     )
                     .await?;
-                let product = match rules::read_at(&repo, &task.spec.base).await {
-                    Ok(Some(file)) => {
-                        rules::parse(&file.bytes).map_or_else(|_| Vec::new(), |rules| rules.product)
-                    }
-                    Ok(None) | Err(_) => Vec::new(),
-                };
+                let product = declared_product(&repo, &task.spec.base).await?;
                 // Reusing the exact request is a lookup if a previous dispatch
                 // committed; a lost coordinator reply cannot duplicate a gate.
                 let gate = self
@@ -2157,20 +2185,11 @@ impl TaskService {
             restrict_review(&mut request);
         }
         if kind == TaskStepKind::ProductTest {
-            let product = match rules::read_at(&repo, &task.spec.base).await? {
-                Some(file) => rules::parse(&file.bytes)?.product,
-                None => Vec::new(),
-            };
-            feedback = if product.is_empty() {
-                format!(
-                    "The project names no built product in {RULES_PATH}, so this sandbox holds no file of the worktree."
-                )
-            } else {
-                format!(
-                    "The verified product folders are {}. Call goblins_product with the relative path to the built program and its arguments to see its output.",
-                    product.join(", ")
-                )
-            };
+            let product = declared_product(&repo, &task.spec.base).await?;
+            feedback = format!(
+                "The verified product folders are {}. Call goblins_product with the relative path to the built program and its arguments to see its output.",
+                product.join(", ")
+            );
             request.options.sandbox.product = Some(Vec::new());
         }
         if is_review && kind != TaskStepKind::ProductTest {
@@ -2381,7 +2400,12 @@ impl TaskService {
                     .take_while(|step| step.kind != TaskStepKind::Verify)
                     .map(|step| step.kind)
                     .collect();
-                match checking::next_tier_stage(tier, &since_verify) {
+                let skipped = task
+                    .record
+                    .checking
+                    .as_ref()
+                    .map_or(&[][..], |checking| checking.skipped.as_slice());
+                match checking::next_tier_stage(tier, skipped, &since_verify) {
                     Some(next) => self.add_chat(task, next, String::new()).await?,
                     None => {
                         task.record.state = TaskState::Ready;
@@ -2536,19 +2560,23 @@ impl TaskService {
         let is_approved = review.verdict == ReviewVerdict::Approved;
         let attachments = review.attachments.clone();
         self.store.call(move |db, _| {
+            let mut has_output_receipt = false;
+            let has_attachments = !attachments.is_empty();
             for attachment in attachments {
                 let after = if kind == TaskStepKind::ProductTest && (is_approved || attachment.picture.is_some()) {
                     let text = attachment.text.map(|text| hex::encode(Sha256::digest(text.as_bytes())));
                     let finished: Option<i64> = db.query_row(
                         "SELECT finished_at_ms FROM product_runs_v1
                          WHERE id=?1 AND project_id=?2 AND chat_id=?3 AND gate_id=?4 AND product_digest=?5
-                           AND exit_code IS NOT NULL AND (?6 IS NULL OR ?6 IN (stdout_digest,stderr_digest))",
-                        params![attachment.receipt_id, project, chat, gate_id, product, text],
+                           AND exit_code IS NOT NULL AND (?6 IS NULL OR ?6 IN (stdout_digest,stderr_digest))
+                           AND (?7 OR exit_code=0)",
+                        params![attachment.receipt_id, project, chat, gate_id, product, text, !is_approved],
                         |row| row.get(0),
                     ).optional()?;
                     if finished.is_none() {
-                        return Err(StateError::Conflict("Run goblins_product in this chat for the current gate and snapshot. Cite its receipt_id and the output it returned.".into()));
+                        return Err(StateError::Conflict("Run goblins_product in this chat for the current gate and snapshot. Cite its receipt_id and the output it returned. An approval cites a run that exited 0.".into()));
                     }
+                    has_output_receipt |= text.is_some();
                     finished
                 } else {
                     None
@@ -2569,6 +2597,9 @@ impl TaskService {
                         )));
                     }
                 }
+            }
+            if kind == TaskStepKind::ProductTest && is_approved && has_attachments && !has_output_receipt {
+                return Err(StateError::Conflict("Run goblins_product in this chat for the current gate and snapshot. An approval cites the output a run that exited 0 printed, and a picture counts only beside it.".into()));
             }
             Ok(())
         }).await?;
@@ -3136,6 +3167,13 @@ fn repair_limits(task: &StoredTask) -> RepairBudget {
     }
 }
 
+async fn declared_product(repo: &Repo, base: &str) -> Result<Vec<String>> {
+    Ok(match rules::read_at(repo, base).await? {
+        Some(file) => rules::parse(&file.bytes)?.product,
+        None => Vec::new(),
+    })
+}
+
 async fn tier_at_creation(
     request: &CreateTask,
     source: &Repo,
@@ -3192,6 +3230,11 @@ async fn tier_at_creation(
     if let Some(reason) = unreadable {
         tier.tier = CheckingTier::Critical;
         tier.reasons.push(reason);
+    } else if project_rules.product.is_empty() {
+        tier.skipped.push(SkippedStage {
+            stage: CheckStage::ProductTest,
+            reason: checking::NO_PRODUCT_REASON.into(),
+        });
     }
     Ok(tier)
 }

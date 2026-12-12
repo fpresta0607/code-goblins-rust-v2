@@ -83,7 +83,17 @@ pub struct TaskTier {
     pub reasons: Vec<String>,
     #[serde(default)]
     pub raises: Vec<TierRaise>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStage>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedStage {
+    pub stage: CheckStage,
+    pub reason: String,
+}
+
+pub const NO_PRODUCT_REASON: &str = "no built product to test";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierRaise {
@@ -499,6 +509,7 @@ pub fn tier_at_creation(
         tier: decision.tier,
         reasons: decision.reasons,
         raises: Vec::new(),
+        skipped: Vec::new(),
     };
     if let Some(floor) = floor
         && floor > tier.tier
@@ -548,9 +559,19 @@ fn agent_stage(stage: CheckStage) -> Option<TaskStepKind> {
     }
 }
 
-pub fn next_tier_stage(tier: CheckingTier, passed: &[TaskStepKind]) -> Option<TaskStepKind> {
+pub fn next_tier_stage(
+    tier: CheckingTier,
+    skipped: &[SkippedStage],
+    passed: &[TaskStepKind],
+) -> Option<TaskStepKind> {
     std::iter::once(TaskStepKind::Review)
-        .chain(stages(tier).iter().copied().filter_map(agent_stage))
+        .chain(
+            stages(tier)
+                .iter()
+                .filter(|stage| !skipped.iter().any(|skip| skip.stage == **stage))
+                .copied()
+                .filter_map(agent_stage),
+        )
         .find(|kind| !passed.contains(kind))
 }
 
@@ -1063,6 +1084,7 @@ mod tests {
                         tier: start,
                         reasons: vec!["start".into()],
                         raises: Vec::new(),
+                        skipped: Vec::new(),
                     };
                     for (gate, proposed) in [("gate-1", first), ("gate-2", second)] {
                         let before = tier.tier;
@@ -1196,7 +1218,7 @@ mod tests {
                     .chain([Plan, Implement, Verify, Repair])
                     .collect();
 
-                let next = next_tier_stage(tier, &passed);
+                let next = next_tier_stage(tier, &[], &passed);
 
                 match next {
                     None => assert!(
@@ -1210,11 +1232,37 @@ mod tests {
                 }
             }
             let mut ran = Vec::new();
-            while let Some(kind) = next_tier_stage(tier, &ran) {
+            while let Some(kind) = next_tier_stage(tier, &[], &ran) {
                 assert!(ran.len() < agent_stages.len(), "{tier:?} never ends");
                 ran.push(kind);
             }
             assert_eq!(ran, required, "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn a_skipped_stage_is_never_the_next_stage_and_the_others_still_run() {
+        use TaskStepKind::*;
+        let skipped = [SkippedStage {
+            stage: CheckStage::ProductTest,
+            reason: NO_PRODUCT_REASON.into(),
+        }];
+        let cases: [(CheckingTier, &[TaskStepKind]); 3] = [
+            (CheckingTier::Standard, &[Review]),
+            (CheckingTier::Deep, &[Review]),
+            (
+                CheckingTier::Critical,
+                &[Review, SecurityReview, AdversarialTest],
+            ),
+        ];
+        for (tier, expected) in cases {
+            let mut ran = Vec::new();
+            while let Some(kind) = next_tier_stage(tier, &skipped, &ran) {
+                assert!(ran.len() < 4, "{tier:?} never ends");
+                ran.push(kind);
+            }
+
+            assert_eq!(ran, expected, "{tier:?}");
         }
     }
 }
