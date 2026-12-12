@@ -1,6 +1,9 @@
 import { openKeptPreferences, type KeptEngine, type KeptPreferences } from "./kept-preferences.ts";
 
-export type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
+export type PreferenceStorage = {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string, changedChat?: string) => void;
+};
 
 export function harmlessStorage(open: () => PreferenceStorage): PreferenceStorage {
   const unsaved = new Map<string, string>();
@@ -41,7 +44,7 @@ function forgetLocal(key: string): void {
 
 export const PREFERENCES: PreferenceStorage = {
   getItem: (key) => current.getItem(key),
-  setItem: (key, value) => current.setItem(key, value),
+  setItem: (key, value, changedChat) => current.setItem(key, value, changedChat),
 };
 
 export async function keepPreferencesInEngine(engine: KeptEngine): Promise<void> {

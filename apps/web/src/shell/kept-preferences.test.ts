@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MAX_KEPT_VALUE_BYTES } from "../kept-limits.ts";
-import { DRAFT_STORAGE_KEY } from "../chat-drafts.ts";
+import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT } from "../chat-drafts.ts";
 import { engineKeeper, openKeptPreferences, type KeptEngine } from "./kept-preferences.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
@@ -75,7 +75,7 @@ test("an edit to one chat sends that chat's entry only, and clearing it forgets 
 
   storage.setItem(DRAFT_STORAGE_KEY, '[["pip","kept"],["ceo","hello"]]');
   await answer();
-  storage.setItem(DRAFT_STORAGE_KEY, '[["pip","kept"]]');
+  createDraftStore(storage).write("ceo", "");
   await answer();
 
   assert.deepEqual(
@@ -195,14 +195,117 @@ test("a write the engine refused shows as unsaved until the next write of that e
   assert.deepEqual(heard, [true, false]);
 });
 
-test("leaving the page sends what is still waiting for the last send to land", async () => {
-  const { preferences, sent } = await opened();
+test("a failed first read keeps the browser copy and reports unsaved", async () => {
+  const local = memory({ [DRAFT_STORAGE_KEY]: '[["ceo","mine"]]' });
+  const fake = engine();
+  fake.keeper.read = async () => { throw new Error("offline"); };
 
+  const preferences = await openKeptPreferences(fake.keeper, local, local.forget);
+
+  assert.equal(preferences.isUnsaved(), true);
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), '[["ceo","mine"]]');
+  assert.deepEqual(fake.sent, []);
+});
+
+test("an acknowledgement only removes that chat from a partially migrated browser copy", async () => {
+  const local = memory({ [DRAFT_STORAGE_KEY]: '[["ceo","old"],["pip","older"]]' });
+  let isRefusing = true;
+  const fake = engine({}, () => isRefusing);
+  const preferences = await opening(local, fake, 2);
+  isRefusing = false;
+
+  createDraftStore(preferences.storage).write("pip", "new");
+  await fake.answer();
+
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), '[["ceo","old"]]');
+  assert.equal(preferences.isUnsaved(), true);
+  await fake.answer();
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), null);
+});
+
+test("leaving the page serializes the last edit and reports a refused final save", async () => {
+  let isRefusing = false;
+  const { preferences, sent, answer } = await opened({}, memory(), () => isRefusing);
   preferences.storage.setItem("goblins-tiles", "{1}");
   preferences.storage.setItem("goblins-tiles", "{2}");
+
   preferences.flush();
+  assert.deepEqual(sent, [["goblins-tiles", "{1}"]]);
+  await answer();
+  isRefusing = true;
+  await answer();
 
   assert.deepEqual(sent, [["goblins-tiles", "{1}"], ["goblins-tiles", "{2}"]]);
+  assert.equal(preferences.isUnsaved(), true);
+});
+
+test("a failed write still releases the newer final edit", async () => {
+  let isRefusing = true;
+  const { preferences, kept, answer } = await opened({}, memory(), () => isRefusing);
+  const drafts = createDraftStore(preferences.storage);
+  drafts.write("pip", "first");
+  drafts.write("pip", "second");
+
+  const flushed = preferences.flush();
+  await answer();
+  isRefusing = false;
+  await answer();
+  await flushed;
+
+  assert.deepEqual(JSON.parse(kept.get("draft.pip") ?? "{}").entries, [["pip", "second"]]);
+  assert.equal(preferences.isUnsaved(), false);
+});
+
+test("clearing a draft after a refused migration cannot restore the old engine copy", async () => {
+  let isRefusing = true;
+  const fake = engine({ [DRAFT_STORAGE_KEY]: '[["pip","old"]]' }, () => isRefusing);
+  const preferences = await opening(memory(), fake, 1);
+  isRefusing = false;
+
+  createDraftStore(preferences.storage).write("pip", "");
+  await fake.answer();
+  await fake.answer();
+
+  assert.equal(fake.kept.size, 0);
+  assert.equal(preferences.isUnsaved(), false);
+});
+
+test("local eviction preserves the engine entry until an explicit clear", async () => {
+  const { preferences, kept, answer } = await opened({ "draft.old": stored(1, ["old", "first"]) });
+  const drafts = createDraftStore(preferences.storage);
+
+  for (let index = 0; index < STORED_DRAFT_COUNT; index++) {
+    drafts.write("chat-" + index, "new");
+    await answer();
+  }
+  await answer();
+
+  assert.equal(kept.has("draft.old"), true);
+  drafts.write("old", "");
+  await answer();
+  assert.equal(kept.has("draft.old"), false);
+});
+
+test("maximum length chat ids have distinct bounded keys that survive restart and clear", { timeout: 5000 }, async () => {
+  const ids = ["_.".repeat(47) + "ab", "_.".repeat(47) + "ac"];
+  const local = memory({ [DRAFT_STORAGE_KEY]: JSON.stringify(ids.map((id) => [id, id])) });
+  const kept = new Map<string, string>();
+  const keeper: KeptEngine = {
+    read: async () => Object.fromEntries(kept),
+    keep: async (key, value) => { if (value) kept.set(key, value); else kept.delete(key); },
+  };
+
+  const first = await openKeptPreferences(keeper, local, local.forget);
+  const restored = await openKeptPreferences(keeper, memory(), () => {});
+
+  assert.equal(first.isUnsaved(), false);
+  assert.equal(kept.size, 2);
+  for (const key of kept.keys()) assert.match(key, /^draft\.[a-zA-Z0-9_.-]{1,58}$/);
+  const drafts = createDraftStore(restored.storage);
+  for (const id of ids) assert.equal(drafts.read(id), id);
+  drafts.write(ids[0], "");
+  await restored.flush();
+  assert.equal(kept.size, 1);
 });
 
 test("entries do not wait for each other", async () => {
