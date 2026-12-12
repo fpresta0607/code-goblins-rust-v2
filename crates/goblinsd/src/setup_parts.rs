@@ -49,12 +49,14 @@ impl Pinned {
     }
 }
 
+type PressResults = HashMap<(String, Option<Kind>), Prepared>;
+
 #[derive(Clone)]
 pub struct Parts {
     pub folder: PathBuf,
     pub herdr_core: Option<Pinned>,
     pub fetch: Arc<dyn Fetch>,
-    pressed: Arc<tokio::sync::Mutex<HashMap<(String, Option<Kind>), Prepared>>>,
+    pressed: Arc<tokio::sync::Mutex<PressResults>>,
 }
 
 impl std::fmt::Debug for Parts {
