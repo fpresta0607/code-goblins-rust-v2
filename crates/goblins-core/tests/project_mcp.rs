@@ -631,8 +631,163 @@ async fn cleanup_preserves_clean_detached_commits_until_the_source_contains_them
     );
 }
 
+fn git_at(cwd: &std::path::Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["-c", "user.name=Fixture"])
+        .args(["-c", "user.email=fixture@example.invalid"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+async fn squash_fixture() -> (Fixture, PathBuf, String) {
+    let fixture = Fixture::new().await;
+    let root = fixture.project.clone();
+    git_at(&root, &["init", "--initial-branch=main", "-q"]);
+    fs::write(root.join("shared.txt"), "one\ntwo\nthree\n").unwrap();
+    git_at(&root, &["add", "."]);
+    git_at(&root, &["commit", "-qm", "base"]);
+    let worktree = fixture
+        .projects
+        .create_worktree("project", "task", "HEAD")
+        .await
+        .unwrap();
+    fs::write(worktree.path.join("shared.txt"), "one\nTWO\nthree\n").unwrap();
+    git_at(&worktree.path, &["commit", "-qam", "edit shared"]);
+    fs::write(worktree.path.join("added.txt"), "new file\n").unwrap();
+    git_at(&worktree.path, &["add", "added.txt"]);
+    git_at(&worktree.path, &["commit", "-qm", "add a file"]);
+    let tip = git_at(&worktree.path, &["rev-parse", "HEAD"]);
+    fs::write(root.join("elsewhere.txt"), "unrelated\n").unwrap();
+    git_at(&root, &["add", "elsewhere.txt"]);
+    git_at(&root, &["commit", "-qm", "someone else landed first"]);
+    (fixture, worktree.path, tip)
+}
+
+fn is_ancestor(root: &std::path::Path, tip: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["merge-base", "--is-ancestor", tip, "HEAD"])
+        .status()
+        .unwrap()
+        .success()
+}
+
 #[tokio::test]
-async fn cleanup_removes_a_squash_landed_worktree_only_with_a_completed_merge_receipt() {
+async fn cleanup_removes_a_worktree_whose_change_landed_by_squash_without_a_receipt() {
+    let (fixture, worktree, tip) = squash_fixture().await;
+    let root = fixture.project.clone();
+    git_at(&root, &["merge", "--squash", &tip]);
+    git_at(&root, &["commit", "-qm", "squash landed"]);
+    fs::write(root.join("shared.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+    git_at(&root, &["commit", "-qam", "a later change beside it"]);
+    assert!(!is_ancestor(&root, &tip));
+
+    let removed = fixture
+        .projects
+        .remove_worktree("project", "task", None)
+        .await
+        .unwrap();
+
+    assert_eq!(removed.state, "removed");
+    assert!(!worktree.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("added.txt")).unwrap(),
+        "new file\n"
+    );
+}
+
+#[tokio::test]
+async fn cleanup_keeps_a_worktree_whose_squash_left_part_of_the_change_out() {
+    for left_out in ["added.txt", "shared.txt"] {
+        let (fixture, worktree, tip) = squash_fixture().await;
+        let root = fixture.project.clone();
+        let landed = if left_out == "added.txt" {
+            "shared.txt"
+        } else {
+            "added.txt"
+        };
+        git_at(&root, &["checkout", &tip, "--", landed]);
+        git_at(&root, &["commit", "-qm", "partial squash"]);
+
+        let retained = fixture
+            .projects
+            .remove_worktree("project", "task", None)
+            .await
+            .unwrap();
+
+        assert_eq!(retained.state, "cleanup_pending", "{left_out}");
+        assert_eq!(git_at(&worktree, &["rev-parse", "HEAD"]), tip);
+        assert!(worktree.join(left_out).is_file(), "{left_out}");
+    }
+}
+
+#[tokio::test]
+async fn cleanup_keeps_a_worktree_whose_squash_was_reverted_or_rewritten() {
+    for follow_up in ["revert", "rewrite"] {
+        let (fixture, worktree, tip) = squash_fixture().await;
+        let root = fixture.project.clone();
+        git_at(&root, &["merge", "--squash", &tip]);
+        git_at(&root, &["commit", "-qm", "squash landed"]);
+        if follow_up == "revert" {
+            git_at(&root, &["revert", "--no-edit", "HEAD"]);
+        } else {
+            fs::write(root.join("shared.txt"), "one\nzwei\nthree\n").unwrap();
+            git_at(&root, &["commit", "-qam", "rewrote the landed line"]);
+        }
+
+        let retained = fixture
+            .projects
+            .remove_worktree("project", "task", None)
+            .await
+            .unwrap();
+
+        assert_eq!(retained.state, "cleanup_pending", "{follow_up}");
+        assert_eq!(
+            fs::read_to_string(worktree.join("shared.txt")).unwrap(),
+            "one\nTWO\nthree\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cleanup_keeps_uncommitted_work_in_a_squash_landed_worktree() {
+    for unsaved in ["untracked", "modified"] {
+        let (fixture, worktree, tip) = squash_fixture().await;
+        let root = fixture.project.clone();
+        git_at(&root, &["merge", "--squash", &tip]);
+        git_at(&root, &["commit", "-qm", "squash landed"]);
+        let draft = if unsaved == "untracked" {
+            worktree.join("draft.txt")
+        } else {
+            worktree.join("added.txt")
+        };
+        fs::write(&draft, "not committed\n").unwrap();
+
+        let retained = fixture
+            .projects
+            .remove_worktree("project", "task", None)
+            .await
+            .unwrap();
+
+        assert_eq!(retained.state, "cleanup_pending", "{unsaved}");
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "not committed\n");
+    }
+}
+
+#[tokio::test]
+async fn cleanup_removes_a_squash_landed_worktree_with_a_completed_merge_receipt_when_git_cannot_prove_it()
+ {
     let fixture = Fixture::new().await;
     let git = |cwd: &std::path::Path, args: &[&str]| {
         let output = Command::new("git")
@@ -682,6 +837,8 @@ async fn cleanup_removes_a_squash_landed_worktree_only_with_a_completed_merge_re
     }
     git(root, &["merge", "--squash", &heads[0]]);
     git(root, &["commit", "-qm", "squash landed"]);
+    fs::write(root.join("landed.txt"), "changed after landing\n").unwrap();
+    git(root, &["commit", "-qam", "rewrote the landed file"]);
     assert!(
         !Command::new("git")
             .arg("-C")
