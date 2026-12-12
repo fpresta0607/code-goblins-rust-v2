@@ -263,7 +263,8 @@ const NEXT_CHANGE = press("Next card", { within: "whats-new" });
 const OPEN_PHONE = section("Phone");
 const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
 const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
-const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
+const ADD_PROJECTS: readonly Step[] = [CONTINUE, press("Yes"), press("Add 2 projects")];
+const FINISH_FIRST_RUN: readonly Step[] = [...ADD_PROJECTS, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
 const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cover the expired case" };
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
@@ -580,8 +581,8 @@ export const FEATURES = {
   "first-run-ceo": {
     name: "Who runs your CEO",
     mark: "first-run-ceo",
-    state: "first-run",
-    reach: everywhere([CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE]),
+    state: "first-run-new",
+    reach: everywhere(ADD_PROJECTS),
   },
   "sign-in-terminal": { name: "Sign-in in a terminal", mark: "sign-in-terminal", state: "signing-in", reach: SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE },
   "sign-in-link": { name: "Sign-in link", mark: "sign-in-link", state: "signing-in", reach: SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE },

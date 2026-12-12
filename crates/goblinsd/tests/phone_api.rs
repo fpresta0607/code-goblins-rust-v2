@@ -1032,6 +1032,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("GET", "/v2/phone"),
         ("POST", "/v2/phone/devices/{id}/revoke"),
         ("POST", "/v2/mobile/pairing"),
+        ("POST", "/v2/mobile/pairing/ceo"),
         ("POST", "/v2/workers/enrollments"),
         ("POST", "/v2/workers/{id}/revoke"),
         ("POST", "/v2/tasks/{id}/cleanup"),
@@ -1345,14 +1346,20 @@ impl Fixture {
         assert_eq!(status, StatusCode::OK, "{reply}");
     }
 
-    async fn assign_ceo(&self) {
+    async fn configure_ceo(&self) {
         let (_, catalog) = self.owner("GET", "/v2/catalog", None).await;
         let profile = json!({"id":"ceo","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+        let (status, reply) = self.owner(
+            "POST",
+            "/v2/catalog",
+            Some(json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}})),
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+
+    async fn assign_ceo(&self) {
+        self.configure_ceo().await;
         for (path, body) in [
-            (
-                "/v2/catalog",
-                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
-            ),
             (
                 "/v2/chats",
                 json!({"id":"ceo","project_id":"project","selection":{"mode":"explicit","profile_id":"ceo"}}),
@@ -1640,6 +1647,81 @@ async fn an_attached_answer_requires_the_asking_chats_upload_and_is_delivered_on
             .message_queue
             .is_empty()
     );
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn the_ceo_grant_opens_only_the_conversation_and_never_grants_its_folder() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    f.configure_ceo().await;
+    let (status, setup) = f
+        .owner(
+            "POST",
+            "/v2/portfolio/ceo/setup",
+            Some(json!({"profile_id":"ceo"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{setup}");
+    let home = setup["ceo"]["project_id"].as_str().unwrap();
+    let phone = f.pair_phone("Pixel").await;
+    let (_, _, projects) = f
+        .phone("GET", "/v2/projects", &phone.credential(), None)
+        .await;
+    assert_eq!(json_of(&projects)["projects"], json!([]));
+    let (status, _, _) = f
+        .phone(
+            "GET",
+            &format!("/v2/projects/{home}/files"),
+            &phone.credential(),
+            None,
+        )
+        .await;
+    assert!(!status.is_success());
+
+    for path in ["/v2/mobile/pairing", "/v2/mobile/pairing/ceo"] {
+        let (status, _) = f
+            .owner(
+                "POST",
+                path,
+                Some(json!({"label":"Phone","project_ids":[home]})),
+            )
+            .await;
+        assert!(!status.is_success());
+    }
+    let (issued, ticket) = f
+        .owner(
+            "POST",
+            "/v2/mobile/pairing/ceo",
+            Some(json!({"label":"Phone","project_ids":[]})),
+        )
+        .await;
+    assert_eq!(issued, StatusCode::OK);
+    assert_eq!(ticket["ticket"]["device"]["project_ids"], json!([]));
+    let (paired, headers, _) = f
+        .phone(
+            "POST",
+            "/api/pair",
+            &[],
+            Some(json!({"code":ticket["ticket"]["code"]})),
+        )
+        .await;
+    assert_eq!(paired, StatusCode::OK);
+    let cookie = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let (status, _, chat) = f
+        .phone("GET", "/api/ceo", &[("cookie", cookie)], None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_of(&chat)["chat_id"], setup["ceo"]["chat_id"]);
+    let (_, _, dashboard) = f
+        .phone("GET", "/api/status", &[("cookie", cookie)], None)
+        .await;
+    assert_eq!(json_of(&dashboard)["projects"], json!([]));
     f.application.phone.stop().await;
 }
 

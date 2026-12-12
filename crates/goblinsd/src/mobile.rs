@@ -211,12 +211,9 @@ async fn authorized_ceo(
         .await
         .map_err(|_| internal())?
         .ok_or_else(forbidden)?;
-    if !device.permits(&binding.project_id) {
-        return Err(forbidden());
-    }
-    let project = app
+    let directory = app
         .projects
-        .get(&binding.project_id)
+        .ceo_directory(&binding.project_id)
         .await
         .map_err(|_| forbidden())?;
     let chat = app
@@ -224,7 +221,7 @@ async fn authorized_ceo(
         .status(&binding.chat_id)
         .await
         .map_err(|_| internal())?;
-    if chat.cwd != project.cwd {
+    if chat.cwd != directory {
         return Err(forbidden());
     }
     Ok(chat)

@@ -14,10 +14,8 @@ type ProjectFolderSources = {
   isNeeded: boolean;
   isBusy: boolean;
   failure?: string;
-  selectedId: string | null;
   press: (intent: PressIntent<FirstRunStep>, send: (operationId: string) => Promise<void>) => Promise<boolean>;
   refresh: () => void;
-  onSelect: (projectId: string) => void;
   onBack: () => void;
   onContinue: () => void;
 };
@@ -34,9 +32,9 @@ const saying = (words: string, send: (operationId: string) => Promise<unknown>) 
   }
 };
 
-export function useProjectFolders({ token, api, projects, isNeeded, isBusy, failure, selectedId, press, refresh, onSelect, onBack, onContinue }: ProjectFolderSources): ProjectsView {
+export function useProjectFolders({ token, api, projects, isNeeded, isBusy, failure, press, refresh, onBack, onContinue }: ProjectFolderSources): ProjectsView {
   const client = useMemo(() => createFolderClient(token), [token]);
-  const [chosenView, setView] = useState<Shown | null>(null);
+  const [view, setView] = useState<Shown>("offer");
   const [folder, setFolder] = useState<Folder | null>(null);
   const [browsePath, setBrowsePath] = useState("");
   const [typed, setTyped] = useState("");
@@ -44,7 +42,6 @@ export function useProjectFolders({ token, api, projects, isNeeded, isBusy, fail
   const [newName, setNewName] = useState("");
   const [refused, setRefused] = useState<string>();
   const [pressedIn, setPressedIn] = useState<Shown>();
-  const view: Shown = chosenView ?? (projects.length > 0 ? "choice" : "offer");
   const places = useLoadable(isNeeded ? client.places : null, "places");
   const browsed = useLoadable(isNeeded && view === "browse" ? (signal) => client.contents(browsePath, signal) : null, `browse ${browsePath}`);
   const opened = useLoadable(isNeeded && view === "repositories" && folder ? (signal) => client.contents(folder.path, signal) : null, `folder ${folder?.path}`);
@@ -80,27 +77,18 @@ export function useProjectFolders({ token, api, projects, isNeeded, isBusy, fail
     open(folder?.path ?? known?.suggested?.path ?? known?.shortcuts[0]?.path ?? "~");
     show("browse");
   };
-  const register = (name: string, cwd: string, onAdded: (projectId: string) => void = () => {}) =>
+  const register = (name: string, cwd: string) =>
     send(`folder:${cwd}`, `Could not add ${name}`, async (projectId) => {
       await api.registerProject({ id: projectId, name, cwd });
-      onAdded(projectId);
+      refresh();
     });
-  const chooseProject = (projectId: string) => {
-    onSelect(projectId);
-    show("choice");
-  };
 
   const add = async () => {
     setTicks(ticked);
-    const added: string[] = [];
-    for (const row of rows.filter((candidate) => ticked.has(candidate.path))) {
-      const isAdded = await register(row.name, row.path, (projectId) => {
-        added.push(projectId);
-        refresh();
-      });
-      if (!isAdded) return;
+    for (const row of rows) {
+      if (ticked.has(row.path) && !(await register(row.name, row.path))) return;
     }
-    if (added.length > 0) chooseProject(added[0]);
+    onContinue();
   };
   const start = async (contents: FolderContents) => {
     const name = newName.trim();
@@ -112,11 +100,8 @@ export function useProjectFolders({ token, api, projects, isNeeded, isBusy, fail
       made = await client.start(contents.folder.path, name);
     });
     if (!isMade || !made) return;
-    await register(name, made.path, (projectId) => {
-      refresh();
-      chooseProject(projectId);
-    });
-    opened.reload();
+    if (await register(name, made.path)) onContinue();
+    else opened.reload();
   };
 
   if (view === "browse") {
@@ -154,22 +139,10 @@ export function useProjectFolders({ token, api, projects, isNeeded, isBusy, fail
       },
       onAdd: () => void add(),
       onStart: () => contents && !isBusy && void start(contents),
-      onDone: () => show("choice"),
+      onDone: onContinue,
       onChoose: choose,
       onRetry: opened.reload,
       onBack: () => show("offer"),
-    };
-  }
-  if (view === "choice") {
-    return {
-      kind: "choice",
-      projects: projects.map((project) => ({ id: project.id, name: project.name })),
-      selectedId,
-      failure: shownFailure,
-      onSelect,
-      onAddMore: () => show(folder ? "repositories" : "offer"),
-      onBack,
-      onContinue,
     };
   }
   return {
@@ -187,6 +160,6 @@ export function useProjectFolders({ token, api, projects, isNeeded, isBusy, fail
         places.reload();
       }),
     onRetry: places.reload,
-    onBack: projects.length > 0 ? () => show("choice") : onBack,
+    onBack,
   };
 }

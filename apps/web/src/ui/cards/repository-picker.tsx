@@ -45,7 +45,8 @@ export function RepositoryPicker({
 }: RepositoryPickerProps) {
   const listed = repositories.status === "ready" ? repositories.data : null;
   const isEmpty = listed?.length === 0 && !isAllAdded;
-  const count = ticked.size;
+  const count = listed?.filter((row) => ticked.has(row.path)).length ?? 0;
+  const shouldStart = isEmpty && newName.trim().length > 0;
   return (
     <>
       <p className="font-semibold wrap-anywhere">{folder.shown}</p>
@@ -72,18 +73,18 @@ export function RepositoryPicker({
         <TextButton disabled={isBusy} onClick={onChoose}>
           Choose another
         </TextButton>
-        {isAllAdded && (
-          <Keycap autoFocus onClick={onDone}>
+        {listed && count === 0 && !shouldStart && (
+          <Keycap autoFocus={!isEmpty} disabled={isBusy} onClick={onDone}>
             Continue
           </Keycap>
         )}
-        {isEmpty && (
-          <Keycap disabled={isBusy || !newName.trim()} onClick={onStart}>
+        {shouldStart && (
+          <Keycap disabled={isBusy} onClick={onStart}>
             Start a project
           </Keycap>
         )}
-        {listed !== null && listed.length > 0 && (
-          <Keycap autoFocus disabled={isBusy || count === 0} onClick={onAdd}>
+        {count > 0 && (
+          <Keycap autoFocus disabled={isBusy} onClick={onAdd}>
             {count === 1 ? "Add 1 project" : `Add ${count} projects`}
           </Keycap>
         )}

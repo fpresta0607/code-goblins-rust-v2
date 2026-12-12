@@ -2,17 +2,13 @@ import type { HTMLAttributes } from "react";
 import { DialogueFrame } from "../dialogue-frame";
 import { CardHeader } from "./card-header";
 import { FolderBrowser, type FolderBrowserProps } from "./folder-browser";
-import { ProjectChoice, type ProjectChoiceProps } from "./project-choice";
 import { ProjectsOffer, type ProjectsOfferProps } from "./projects-offer";
 import { RepositoryPicker, type RepositoryPickerProps } from "./repository-picker";
-
-export type SetupProject = { id: string; name: string };
 
 export type ProjectsView =
   | ({ kind: "offer" } & ProjectsOfferProps)
   | ({ kind: "browse" } & FolderBrowserProps)
-  | ({ kind: "repositories" } & RepositoryPickerProps)
-  | ({ kind: "choice" } & ProjectChoiceProps);
+  | ({ kind: "repositories" } & RepositoryPickerProps);
 
 type SetupProjectsCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & { view: ProjectsView };
 
@@ -23,7 +19,6 @@ export function SetupProjectsCard({ view, "data-feature": feature }: SetupProjec
       {view.kind === "offer" && <ProjectsOffer {...view} />}
       {view.kind === "browse" && <FolderBrowser {...view} />}
       {view.kind === "repositories" && <RepositoryPicker {...view} />}
-      {view.kind === "choice" && <ProjectChoice {...view} />}
     </DialogueFrame>
   );
 }

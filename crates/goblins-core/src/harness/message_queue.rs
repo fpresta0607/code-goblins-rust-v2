@@ -223,7 +223,7 @@ impl ChatService {
             true => None,
             false => Some(
                 self.projects
-                    .owner_of(&stored_chat.spec.cwd)
+                    .attachment_scope(&stored_chat.spec.cwd)
                     .await?
                     .ok_or_else(|| {
                         HarnessError::Invalid(

@@ -28,7 +28,7 @@ use goblins_core::{
         RuntimeSupport,
     },
     mcp::McpService,
-    projects::ProjectService,
+    projects::{CEO_HOME_ID, ProjectService},
     resources::ResourceRequest,
     secrets::{Host, SecretStore, StoreChoice},
     session::SessionService,
@@ -623,34 +623,40 @@ impl Application {
     /// Freeze an eligible route into a typed native request. The browser never
     /// supplies executable argv, credentials, or a controller bearer token.
     pub async fn resolve_chat(&self, request: CreateChat) -> Result<ChatCreateRequest> {
-        self.resolve_chat_for(request, None, None).await
+        let project = self.projects.get(&request.project_id).await?;
+        let route = Self::route_request(&request, project.cwd, None);
+        self.resolve_chat_for(request, route, None).await
     }
 
-    async fn route_request(
-        &self,
+    pub(crate) async fn resolve_ceo(&self, request: CreateChat) -> Result<ChatCreateRequest> {
+        let home = self.projects.ceo_directory(&request.project_id).await?;
+        let route = Self::route_request(&request, home, None);
+        self.resolve_chat_for(request, route, None).await
+    }
+
+    fn route_request(
         request: &CreateChat,
+        project_dir: PathBuf,
         capability: Option<Capability>,
-    ) -> Result<RouteRequest> {
-        let project = self.projects.get(&request.project_id).await?;
+    ) -> RouteRequest {
         let mut required_capabilities = BTreeSet::from([Capability::StructuredChat]);
         required_capabilities.extend(capability);
-        Ok(RouteRequest {
-            project_dir: project.cwd,
+        RouteRequest {
+            project_dir,
             selection: request.selection.clone(),
             execution_target: request.execution_target,
             required_capabilities,
             required_mcp_server_ids: request.required_mcp_server_ids.clone(),
             browser_profile_id: request.browser_profile_id.clone(),
-        })
+        }
     }
 
     async fn resolve_chat_for(
         &self,
         request: CreateChat,
-        capability: Option<Capability>,
+        route: RouteRequest,
         expected_revision: Option<u64>,
     ) -> Result<ChatCreateRequest> {
-        let route = self.route_request(&request, capability).await?;
         let decision = self.catalog.route(&route).await?;
         anyhow::ensure!(
             expected_revision.is_none_or(|revision| revision == decision.catalog_revision),
@@ -679,16 +685,18 @@ impl Application {
                 ),
             "effort is unavailable on this harness profile"
         );
-        let descriptor = self
-            .bridge
-            .prepare(BridgeScope {
-                chat_id: request.id.clone(),
-                project_id: request.project_id,
-                server_ids: resolved.mcp_servers.iter().map(|s| s.id.clone()).collect(),
-                browser_ids: resolved.browser.iter().map(|b| b.id.clone()).collect(),
-                read_only: false,
-            })
-            .await?;
+        let scope = BridgeScope {
+            chat_id: request.id.clone(),
+            project_id: request.project_id,
+            server_ids: resolved.mcp_servers.iter().map(|s| s.id.clone()).collect(),
+            browser_ids: resolved.browser.iter().map(|b| b.id.clone()).collect(),
+            read_only: false,
+        };
+        let descriptor = if scope.project_id == CEO_HOME_ID {
+            self.bridge.prepare_ceo(scope).await?
+        } else {
+            self.bridge.prepare(scope).await?
+        };
         let options = HarnessOptions {
             effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {
@@ -844,8 +852,9 @@ impl Application {
         capability: Capability,
         policy: Option<(&DispatchPolicy, &[String], &[DispatchChoice])>,
     ) -> Result<(ChatCreateRequest, Option<DispatchChoice>)> {
+        let project = self.projects.get(&chat.project_id).await?;
+        let mut route = Self::route_request(&chat, project.cwd, Some(capability));
         if let Some((policy, order, exclude)) = policy {
-            let route = self.route_request(&chat, Some(capability)).await?;
             let approved_profiles = policy.approved_profiles(order)?;
             let decision = self
                 .catalog
@@ -862,15 +871,13 @@ impl Application {
             };
             chat.model = Some(choice.model.clone());
             chat.effort = choice.effort;
+            route.selection = chat.selection.clone();
             let request = self
-                .resolve_chat_for(chat, Some(capability), Some(decision.catalog_revision))
+                .resolve_chat_for(chat, route, Some(decision.catalog_revision))
                 .await?;
             Ok((request, Some(choice)))
         } else {
-            Ok((
-                self.resolve_chat_for(chat, Some(capability), None).await?,
-                None,
-            ))
+            Ok((self.resolve_chat_for(chat, route, None).await?, None))
         }
     }
 

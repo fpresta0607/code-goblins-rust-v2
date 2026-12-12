@@ -65,6 +65,9 @@ async function assertShown(scope, texts, label) {
 
 async function assertBrowserSetup(page, label) {
   const card = (name) => page.getByRole("group", { name: `Setup: ${name}`, exact: true });
+  await assertNamed(card("repositories"), "button", ["Add 2 projects"], label);
+  await assertNamed(card("no repositories ticked"), "button", ["Continue"], label);
+  await assertNamed(card("empty folder"), "button", ["Continue"], label);
   const unavailable = card("computer missing programs");
   await assertShown(unavailable, ["Browser", "Browser previews are unavailable without a working Bubblewrap sandbox"], label);
   assert.equal(await unavailable.getByRole("button", { name: "Download" }).count(), 0);

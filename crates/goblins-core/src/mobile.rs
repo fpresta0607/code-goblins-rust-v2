@@ -1,7 +1,7 @@
 //! Revocable, project-scoped mobile credentials. Only hashes are persisted.
 //! The public gateway never receives the controller's owner token.
 use crate::{
-    projects::validate_id,
+    projects::{CEO_HOME_ID, validate_id},
     state::{Result, Schema, StateError, StateStore},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -144,17 +144,17 @@ impl MobileService {
         if request.label.is_empty()
             || request.label.len() > 128
             || request.label.chars().any(char::is_control)
-            || request.project_ids.is_empty()
+            || (!portfolio_ceo && request.project_ids.is_empty())
             || request.project_ids.len() > 32
             || request
                 .project_ids
                 .iter()
-                .any(|id| validate_id(id).is_err())
+                .any(|id| id == CEO_HOME_ID || validate_id(id).is_err())
             || request.project_ids.iter().collect::<BTreeSet<_>>().len()
                 != request.project_ids.len()
         {
             return Err(invalid(
-                "pairing requires a device label and 1-32 distinct project grants",
+                "pairing requires a device label and up to 32 distinct projects, with at least one project or CEO access",
             ));
         }
         request.project_ids.sort();

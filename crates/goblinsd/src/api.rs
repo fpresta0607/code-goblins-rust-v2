@@ -30,7 +30,7 @@ use goblins_core::{
     integrations::{CatalogDocument, IntegrationError, RouteRequest, mcp_registry},
     mcp::McpCallRequest,
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
-    projects::{AddNote, NoteWriter, RegisterProject, WriteContext},
+    projects::{AddNote, CEO_HOME_ID, NoteWriter, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
@@ -624,30 +624,25 @@ async fn bind_ceo(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetupCeo {
-    project_id: String,
     profile_id: String,
 }
 
 async fn setup_ceo(State(c): State<Control>, Json(r): Json<SetupCeo>) -> ApiResult<Json<Value>> {
-    let project = c.app.projects.get(&r.project_id).await?;
     if let Some(existing) = c.app.portfolio.ceo().await? {
-        if existing.project_id != project.id {
-            return Err(anyhow::anyhow!("a CEO is already assigned to another project").into());
-        }
         return Ok(Json(json!({"ceo":existing})));
     }
     let id = format!("ceo-{}", Uuid::new_v4());
     let request: CreateChat = serde_json::from_value(json!({
         "id":id,
         "title":"Goblin CEO",
-        "project_id":project.id,
+        "project_id":CEO_HOME_ID,
         "selection":{"mode":"explicit","profile_id":r.profile_id},
         "execution_target":"local"
     }))?;
-    let launch = c.app.resolve_chat(request).await?;
-    let chat = c.app.chats.create_ceo(launch, project.id.clone()).await?;
+    let launch = c.app.resolve_ceo(request).await?;
+    let chat = c.app.chats.create_ceo(launch, CEO_HOME_ID.into()).await?;
     Ok(Json(
-        json!({"ceo":{"project_id":project.id,"chat_id":chat.id}}),
+        json!({"ceo":{"project_id":CEO_HOME_ID,"chat_id":chat.id}}),
     ))
 }
 
@@ -680,7 +675,7 @@ async fn succeed_ceo(
     let chat = c
         .app
         .chats
-        .create_ceo_successor(c.app.resolve_chat(request).await?)
+        .create_ceo_successor(c.app.resolve_ceo(request).await?)
         .await?;
     let successor = c.app.portfolio.succeed(current.clone(), chat.id).await?;
     Ok(Json(json!({"ceo":successor,"previous":current})))
@@ -696,7 +691,7 @@ async fn start_ceo(
     if existing != binding {
         return Err(anyhow::anyhow!("CEO assignment changed; refresh Home").into());
     }
-    c.app.projects.get(&existing.project_id).await?;
+    c.app.projects.ceo_directory(&existing.project_id).await?;
     let turn = c
         .app
         .chats
@@ -925,10 +920,7 @@ async fn mobile_ceo_pairing(
         .context("mobile gateway is not configured")?
         .origin()
         .to_owned();
-    let ceo = c.app.portfolio.ceo().await?.context("assign a CEO first")?;
-    if !request.project_ids.contains(&ceo.project_id) {
-        return Err(anyhow::anyhow!("include the CEO home project in the device grants").into());
-    }
+    c.app.portfolio.ceo().await?.context("assign a CEO first")?;
     for project in &request.project_ids {
         c.app.projects.get(project).await?;
     }
@@ -1434,7 +1426,7 @@ async fn chat_project(c: &Control, chat_id: &str) -> anyhow::Result<String> {
     let chat = c.app.chats.status(chat_id).await?;
     c.app
         .projects
-        .owner_of(&chat.cwd)
+        .attachment_scope(&chat.cwd)
         .await?
         .context("this chat's folder belongs to no registered project")
 }

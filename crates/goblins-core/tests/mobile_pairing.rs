@@ -108,6 +108,18 @@ async fn portfolio_ceo_access_requires_explicit_grant() {
     let elevated = mobile.issue_portfolio_ceo(request()).await.unwrap();
     assert!(!ordinary.device.portfolio_ceo);
     assert!(elevated.device.portfolio_ceo);
+    assert_eq!(elevated.device.project_ids, ordinary.device.project_ids);
+    let mut chat_only = request();
+    chat_only.project_ids.clear();
+    let chat_only = mobile.issue_portfolio_ceo(chat_only).await.unwrap();
+    let (chat_device, _) = mobile.redeem(chat_only.code).await.unwrap().unwrap();
+    assert!(chat_device.portfolio_ceo);
+    assert!(chat_device.project_ids.is_empty());
+    let mut reserved = request();
+    reserved
+        .project_ids
+        .push(goblins_core::projects::CEO_HOME_ID.into());
+    assert!(mobile.issue_portfolio_ceo(reserved).await.is_err());
     let (_, ordinary_token) = mobile.redeem(ordinary.code).await.unwrap().unwrap();
     let (device, elevated_token) = mobile.redeem(elevated.code).await.unwrap().unwrap();
     drop(mobile);

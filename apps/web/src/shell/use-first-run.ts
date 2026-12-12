@@ -29,7 +29,6 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
   const [step, setStep] = useState<FirstRunStep>("machine");
   const [hasPressedInstall, setPressedInstall] = useState(false);
   const [partsAttempt, setPartsAttempt] = useState(0);
-  const [chosenProjectId, setChosenProjectId] = useState<string | null>(null);
   const [runnerId, setRunnerId] = useState<string | null>(null);
   const [isMoreOpen, setMoreOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -40,7 +39,6 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
   const isMachineShown = step === "machine" && (hasPressedInstall || (machine.status === "ready" && machine.data.isWaiting));
   const shownStep: FirstRunStep = step === "machine" && !isMachineShown ? "agents" : step;
   const reported = mapLoadable(overview.state, setupAgents);
-  const projectId = ceo?.project_id ?? chosenProjectId;
   const isBusy = operation.busy !== null;
   const rows = reported.status === "ready" ? [...reported.data.shown, ...reported.data.more] : [];
   const nameOf = (agentId: string) => rows.find((agent) => agent.id === agentId)?.name ?? agentId;
@@ -135,10 +133,8 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
     isNeeded: isNeeded && step === "projects",
     isBusy,
     failure: failureOn("projects"),
-    selectedId: projectId,
     press: operation.press,
     refresh,
-    onSelect: setChosenProjectId,
     onBack: () => setStep("agents"),
     onContinue: () => setStep("ceo"),
   });
@@ -152,9 +148,9 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
       });
       return;
     }
-    if (projectId === null || runnerId === null) return;
-    void operation.press({ key: `setup:${projectId}:${runnerId}`, scope: "ceo" }, async () => {
-      const binding = await api.setupCeo(projectId, runnerId);
+    if (runnerId === null) return;
+    void operation.press({ key: `setup:${runnerId}`, scope: "ceo" }, async () => {
+      const binding = await api.setupCeo(runnerId);
       refresh();
       await api.startCeo(binding);
       refresh();
@@ -187,7 +183,7 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
     chooseRunner: setRunnerId,
     isSetUp: ceo !== null,
     isBusy,
-    canStart: !isBusy && (ceo !== null || (projectId !== null && runnerId !== null)),
+    canStart: !isBusy && (ceo !== null || runnerId !== null),
     failureOn,
     act,
     start,

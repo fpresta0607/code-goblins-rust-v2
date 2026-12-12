@@ -433,6 +433,17 @@ impl ChatService {
                 "project must be a UTF-8 directory".into(),
             ));
         }
+        if matches!(role, ChatRole::Goblin)
+            && request.cwd.starts_with(
+                self.sessions
+                    .state_dir
+                    .join(crate::projects::CEO_HOME_FOLDER),
+            )
+        {
+            return Err(HarnessError::Invalid(
+                "the CEO home is reserved for its conversation".into(),
+            ));
+        }
         request.executable = executable_path(&request.executable, &request.cwd)?;
         if let Some(bridge) = &mut request.options.mcp_bridge {
             bridge.command = executable_path(&bridge.command, &request.cwd)?;
@@ -526,6 +537,16 @@ impl ChatService {
                     project_to_bind: Some(project_id),
                 } = role
                 {
+                    if project_id == crate::projects::CEO_HOME_ID {
+                        tx.execute(
+                            "INSERT INTO projects_v1 VALUES(?1,'CEO',?2,?3)",
+                            params![project_id, value.spec.cwd.to_str(), now],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO project_archives_v1 VALUES(?1,'reserved CEO home')",
+                            [&project_id],
+                        )?;
+                    }
                     tx.execute(
                         "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,?1,?2)",
                         params![project_id, value.spec.id],
@@ -703,7 +724,7 @@ impl ChatService {
         };
         let project = match attachments.is_empty() {
             true => None,
-            false => self.projects.owner_of(&chat.spec.cwd).await?,
+            false => self.projects.attachment_scope(&chat.spec.cwd).await?,
         };
         let files = crate::attachments::sent_files(
             &self.store,

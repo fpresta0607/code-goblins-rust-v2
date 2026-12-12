@@ -1912,15 +1912,13 @@ export function createFixtureController() {
           ] };
         } else if (url.pathname === "/v2/portfolio/ceo" && method === "GET") value = { ceo: fixture.ceoFixture, wake: fixture.wake };
         else if (url.pathname === "/v2/portfolio/ceo/setup" && method === "POST") {
-          assert.deepEqual(Object.keys(body).sort(), ["profile_id", "project_id"]);
-          const project = projects.find((p) => p.id === body.project_id);
-          assert.ok(project, "the CEO is set up in a registered project");
+          assert.deepEqual(Object.keys(body), ["profile_id"]);
           const isReadyAgent = fixture.agents?.agents.some((agent) => agent.id === body.profile_id && agent.state === "ready");
           assert.ok(isReadyAgent || catalog.document.harnesses.some((harness) => harness.id === body.profile_id), "the CEO runs on a ready agent's profile");
           if (!fixture.ceoFixture) {
-            const chat = { id: "ceo-setup-chat", title: "Goblin CEO", kind: "claude_code", cwd: project.cwd, model: null, created_at_ms: Date.now(), updated_at_ms: Date.now(), turns: [], takeovers: [] };
+            const chat = { id: "ceo-setup-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/engine/ceo-home", model: null, created_at_ms: Date.now(), updated_at_ms: Date.now(), turns: [], takeovers: [] };
             chats.push(chat);
-            fixture.ceoFixture = { project_id: project.id, chat_id: chat.id };
+            fixture.ceoFixture = { project_id: "goblins-ceo-home", chat_id: chat.id };
           }
           value = { ceo: fixture.ceoFixture };
         } else if (url.pathname === "/v2/portfolio/ceo/start" && method === "POST") {

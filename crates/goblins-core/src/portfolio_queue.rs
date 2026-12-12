@@ -409,7 +409,7 @@ fn validate(spec: &PlanSpec) -> Result<()> {
                 .is_none_or(|task| task.contains_key("id"))
             || node.task["project_id"]
                 .as_str()
-                .is_none_or(|id| validate_id(id).is_err())
+                .is_none_or(|id| id == crate::projects::CEO_HOME_ID || validate_id(id).is_err())
             || node.task["title"]
                 .as_str()
                 .is_none_or(|title| title.trim().is_empty() || title.len() > 128)

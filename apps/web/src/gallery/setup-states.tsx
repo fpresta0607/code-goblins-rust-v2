@@ -107,8 +107,8 @@ export function SetupStates() {
         <SetupState name="a folder not added">
           <SetupProjectsFixture kind="repositories" failure="Could not add atlas" />
         </SetupState>
-        <SetupState name="nothing chosen yet">
-          <SetupProjectsFixture />
+        <SetupState name="no repositories ticked">
+          <SetupProjectsFixture kind="unticked" />
         </SetupState>
         <SetupState name="nothing chosen">
           <SetupCeoFixture initialId={null} />
@@ -117,7 +117,7 @@ export function SetupStates() {
           <SetupCeoFixture choices={ready([])} initialId={null} />
         </SetupState>
         <SetupState name="start failed">
-          <SetupCeoFixture failure="a CEO is already assigned to another project" />
+          <SetupCeoFixture failure="Could not start the CEO" />
         </SetupState>
         <SetupState name="set up, not started">
           <SetupCeoFixture isSetUp initialId={null} failure="the CEO's agent did not answer" />

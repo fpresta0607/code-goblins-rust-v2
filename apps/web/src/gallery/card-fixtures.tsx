@@ -5,7 +5,6 @@ import type { ReportLine } from "../ui/cards/report-row";
 import type { ProposalStage } from "../ui/cards/plan-proposal";
 import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
-import type { SetupProject } from "../ui/cards/setup-projects-card";
 import type { SetupAgents } from "../shell/first-run-cards";
 import type { FolderContents, Places } from "../folders-api";
 import type { CeoChoice } from "../ui/cards/setup-ceo-card";
@@ -100,11 +99,6 @@ export const SETUP_AGENTS_EVERY_STATE: SetupAgents = {
   ],
   more: [],
 };
-
-export const SETUP_PROJECTS: readonly SetupProject[] = [
-  { id: "atlas", name: "atlas" },
-  { id: "shop-api", name: "shop-api" },
-];
 
 const inDev = (name: string, changedAt: number | null) => ({ name, path: `/mnt/c/dev/${name}`, shown: `C:\\dev\\${name}`, changed_at_ms: changedAt });
 

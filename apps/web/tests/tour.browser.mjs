@@ -123,8 +123,8 @@ async function finishFirstRun(page) {
   await page.getByText("First, your agents", { exact: true }).waitFor();
   await expect(tour).toHaveCount(0);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("radio", { name: /^Atlas/ }).click();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Yes", exact: true }).click();
+  await page.getByRole("button", { name: "Add 2 projects", exact: true }).click();
   await page.getByRole("radio", { name: "Claude Code", exact: true }).click();
   await expect(tour).toHaveCount(0);
   await page.getByRole("button", { name: "Start", exact: true }).click();

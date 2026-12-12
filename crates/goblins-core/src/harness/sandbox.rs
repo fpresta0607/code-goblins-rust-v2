@@ -788,9 +788,13 @@ pub(super) fn admit_project(state: &Path, cwd: &Path) -> Result<()> {
     let is_worktree = cwd
         .strip_prefix(state.join("worktrees"))
         .is_ok_and(|inside| inside.components().count() >= 2);
-    if state.starts_with(cwd) || (cwd.starts_with(state) && !is_worktree) {
+    if state.starts_with(cwd)
+        || (cwd.starts_with(state)
+            && !is_worktree
+            && cwd != state.join(crate::projects::CEO_HOME_FOLDER))
+    {
         return Err(HarnessError::Invalid(
-            "a sandboxed project cannot be inside or around the Goblins state folder, apart from the engine's own worktrees".into(),
+            "a sandboxed project cannot be inside or around the Goblins state folder, apart from managed worktrees and the CEO home".into(),
         ));
     }
     validate_path(cwd)
@@ -2232,6 +2236,8 @@ print('all of it was held')";
             (root.path().to_owned(), false),
             (state.clone(), false),
             (state.join("secrets"), false),
+            (state.join("ceo-home"), true),
+            (state.join("ceo-home/other"), false),
             (state.join("agents/other-agent/home/default"), false),
             (state.join("worktrees/project-a"), false),
         ] {

@@ -1298,6 +1298,17 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .0
         .is_success()
     );
+    let (_, existing) = f
+        .call(
+            "POST",
+            "/v2/portfolio/ceo/setup",
+            Some(json!({"profile_id":"ceo"})),
+        )
+        .await;
+    assert_eq!(
+        existing["ceo"],
+        json!({"project_id":"project","chat_id":"ceo"})
+    );
     let host = "mobile.example";
     let origin = "https://mobile.example";
     assert_eq!(
@@ -1417,11 +1428,15 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .call(
             "POST",
             "/v2/mobile/pairing/ceo",
-            Some(json!({"label":"Owner phone","project_ids":["project"]})),
+            Some(json!({"label":"Owner phone","project_ids":["other"]})),
         )
         .await;
     assert!(status.is_success(), "{elevated}");
     assert_eq!(elevated["ticket"]["device"]["portfolio_ceo"], true);
+    assert_eq!(
+        elevated["ticket"]["device"]["project_ids"],
+        json!(["other"])
+    );
     let (status, headers, _) = call(
         &gateway,
         "POST",
@@ -1809,7 +1824,6 @@ async fn orchestration_observations_are_scoped_and_replayable() {
 #[tokio::test]
 async fn ceo_setup_and_start_are_idempotent() {
     let f = Fixture::new().await;
-    f.register().await;
     let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
     let profile = json!({"id":"ceo-fixture","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
     let (status, updated) = f
@@ -1822,7 +1836,15 @@ async fn ceo_setup_and_start_are_idempotent() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
-    let request = json!({"project_id":"project","profile_id":"ceo-fixture"});
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/portfolio/ceo/setup",
+            Some(json!({"project_id":"project","profile_id":"ceo-fixture"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let request = json!({"profile_id":"ceo-fixture"});
     let (status, first) = f
         .call("POST", "/v2/portfolio/ceo/setup", Some(request.clone()))
         .await;
@@ -1837,6 +1859,42 @@ async fn ceo_setup_and_start_are_idempotent() {
     assert_eq!(chats["chats"].as_array().unwrap().len(), 1);
     assert_eq!(chats["chats"][0]["turns"], json!([]));
 
+    let home_id = binding["project_id"].as_str().unwrap();
+    let home = f.service.state_dir.join("ceo-home");
+    assert!(home.is_dir());
+    assert_eq!(chats["chats"][0]["cwd"], json!(home));
+    assert_eq!(
+        f.call("GET", "/v2/projects", None).await.1["projects"],
+        json!([])
+    );
+    for (path, body) in [
+        (
+            "/v2/projects",
+            json!({"id":"other","name":"Other","cwd":home}),
+        ),
+        (
+            "/v2/projects",
+            json!({"id":home_id,"name":"Other","cwd":f.project}),
+        ),
+        (
+            "/v2/chats",
+            json!({"id":"worker","project_id":home_id,"selection":{"mode":"explicit","profile_id":"ceo-fixture"}}),
+        ),
+    ] {
+        assert!(!f.call("POST", path, Some(body)).await.0.is_success());
+    }
+    f.register().await;
+    for read_only in [false, true] {
+        let scope = goblins_core::bridge::BridgeScope {
+            chat_id: "other".into(),
+            project_id: home_id.into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only,
+        };
+        assert!(f.application.bridge.prepare(scope).await.is_err());
+    }
+
     // The playbook is read-only guidance, available only to the assigned CEO.
     // It must neither start a new turn nor expose the CEO's procedures to
     // ordinary workers or a read-only bridge.
@@ -1845,18 +1903,25 @@ async fn ceo_setup_and_start_are_idempotent() {
         ("ordinary-worker", false, false),
         ("read-only-reviewer", true, false),
     ] {
-        let descriptor = f
-            .application
-            .bridge
-            .prepare(goblins_core::bridge::BridgeScope {
-                chat_id: chat_id.into(),
-                project_id: "project".into(),
-                server_ids: Default::default(),
-                browser_ids: Default::default(),
-                read_only,
-            })
-            .await
-            .unwrap();
+        let descriptor = if allowed {
+            f.service
+                .state_dir
+                .join("bridges")
+                .join(chat_id)
+                .join("bridge.json")
+        } else {
+            f.application
+                .bridge
+                .prepare(goblins_core::bridge::BridgeScope {
+                    chat_id: chat_id.into(),
+                    project_id: "project".into(),
+                    server_ids: Default::default(),
+                    browser_ids: Default::default(),
+                    read_only,
+                })
+                .await
+                .unwrap()
+        };
         let descriptor: Value = serde_json::from_slice(&fs::read(descriptor).unwrap()).unwrap();
         let token = descriptor["capability_token"].as_str().unwrap();
         for (args, valid) in [
@@ -1911,6 +1976,28 @@ async fn ceo_setup_and_start_are_idempotent() {
         )
         .await;
     assert!(!status.is_success());
+    let (status, next) = f.call(
+        "POST",
+        "/v2/portfolio/ceo/successor",
+        Some(json!({"project_id":home_id,"chat_id":binding["chat_id"],"profile_id":"ceo-fixture"})),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    assert_ne!(next["ceo"]["chat_id"], binding["chat_id"]);
+    assert_eq!(next["ceo"]["project_id"], home_id);
+    let previous = f
+        .service
+        .state_dir
+        .join("bridges")
+        .join(binding["chat_id"].as_str().unwrap())
+        .join("bridge.json");
+    let descriptor: Value = serde_json::from_slice(&fs::read(previous).unwrap()).unwrap();
+    assert!(
+        f.application
+            .bridge
+            .authenticate(descriptor["capability_token"].as_str().unwrap())
+            .await
+            .is_err()
+    );
     assert_eq!(f.runtime()["terminals"], json!([]));
 }
 
@@ -2386,7 +2473,7 @@ async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_gra
         .call(
             "POST",
             "/v2/portfolio/ceo/setup",
-            Some(json!({"project_id":"project","profile_id":"ceo-fixture"})),
+            Some(json!({"profile_id":"ceo-fixture"})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{setup}");
@@ -2396,18 +2483,25 @@ async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_gra
         ("ordinary-worker", false),
         ("read-only-reviewer", true),
     ] {
-        let path = f
-            .application
-            .bridge
-            .prepare(goblins_core::bridge::BridgeScope {
-                chat_id: chat_id.into(),
-                project_id: "project".into(),
-                server_ids: Default::default(),
-                browser_ids: Default::default(),
-                read_only,
-            })
-            .await
-            .unwrap();
+        let path = if chat_id == setup["ceo"]["chat_id"] {
+            f.service
+                .state_dir
+                .join("bridges")
+                .join(chat_id)
+                .join("bridge.json")
+        } else {
+            f.application
+                .bridge
+                .prepare(goblins_core::bridge::BridgeScope {
+                    chat_id: chat_id.into(),
+                    project_id: "project".into(),
+                    server_ids: Default::default(),
+                    browser_ids: Default::default(),
+                    read_only,
+                })
+                .await
+                .unwrap()
+        };
         let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         tokens.push(descriptor["capability_token"].as_str().unwrap().to_owned());
     }
@@ -2425,6 +2519,7 @@ async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_gra
         assert!(!status.is_success());
     }
     for bad in [
+        json!({"id":"a","playbook_id":"design-work","project_id":setup["ceo"]["project_id"],"objective":"x"}),
         json!({"id":"a","playbook_id":"missing","project_id":"project","objective":"x"}),
         json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":" "}),
         json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":"x","approved":true}),

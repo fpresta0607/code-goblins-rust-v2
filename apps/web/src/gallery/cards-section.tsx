@@ -92,7 +92,7 @@ export function CardsSection() {
           <div className="col-span-2">
             <SetupAgentsFixture />
           </div>
-          <SetupProjectsFixture initialId="atlas" />
+          <SetupProjectsFixture kind="repositories" />
           <SetupCeoFixture />
         </div>
       </GalleryGroup>

@@ -37,8 +37,8 @@ export function MobileDevicesPane() {
         <label>Device name<input value={label} maxLength={128} onChange={event => setLabel(event.target.value)} placeholder="My phone" required /></label>
         <p>Select only the projects this device may access.</p>
         {projects.map(project => <label className="check" key={project.id}><input type="checkbox" checked={scope.includes(project.id)} onChange={event => { const checked = event.target.checked; setScope(current => checked ? [...current, project.id] : current.filter(id => id !== project.id)); }} />{project.name}</label>)}
-        <label className="check"><input type="checkbox" checked={portfolioCeo} onChange={event => setPortfolioCeo(event.target.checked)} />Allow CEO conversation (portfolio-wide context; include the CEO home project)</label>
-        <button className="primary" disabled={!connected || busy || !label.trim() || !scope.length || scope.length > 32}>Create one-time code</button>
+        <label className="check"><input type="checkbox" checked={portfolioCeo} onChange={event => setPortfolioCeo(event.target.checked)} />Allow CEO conversation (portfolio-wide context)</label>
+        <button className="primary" disabled={!connected || busy || !label.trim() || (!portfolioCeo && !scope.length) || scope.length > 32}>Create one-time code</button>
       </form>
       {connected && !remote.error && ticket && <div className="compact-form"><p>Open {ticket.origin} on the phone and paste this code within ten minutes. Share it only with the intended device.</p>
         <label>Pairing code<input readOnly value={ticket.ticket.code} autoComplete="off" spellCheck={false} /></label>

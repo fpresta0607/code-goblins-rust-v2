@@ -23,6 +23,9 @@ use tokio::{
     sync::Mutex,
 };
 
+pub const CEO_HOME_ID: &str = "goblins-ceo-home";
+pub(crate) const CEO_HOME_FOLDER: &str = "ceo-home";
+
 pub(crate) const SCHEMA: Schema = Schema {
     module: "projects",
     migrations: &[
@@ -888,6 +891,22 @@ impl ProjectService {
         );
     }
 
+    pub async fn ceo_directory(&self, id: &str) -> Result<PathBuf> {
+        if id != CEO_HOME_ID {
+            return Ok(self.get(id).await?.cwd);
+        }
+        let home = self.state_dir.join(CEO_HOME_FOLDER);
+        private_dir(&home)?;
+        Ok(home)
+    }
+
+    pub async fn attachment_scope(&self, directory: &Path) -> Result<Option<String>> {
+        if directory == self.state_dir.join(CEO_HOME_FOLDER) {
+            return Ok(Some(CEO_HOME_ID.into()));
+        }
+        self.owner_of(directory).await
+    }
+
     pub async fn register(&self, request: RegisterProject) -> Result<Project> {
         validate_id(&request.id)?;
         bounded_text(&request.name, 128, false)?;
@@ -899,6 +918,10 @@ impl ProjectService {
         ensure!(
             cwd.is_dir() && cwd.to_str().is_some(),
             "project must be a UTF-8 directory"
+        );
+        ensure!(
+            request.id != CEO_HOME_ID && !cwd.starts_with(self.state_dir.join(CEO_HOME_FOLDER)),
+            "the CEO home is reserved for its conversation"
         );
         let _guard = self.mutations.lock().await;
         if let Some(previous) = self

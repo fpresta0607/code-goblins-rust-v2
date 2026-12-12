@@ -875,11 +875,10 @@ export function createWorkspaceClient(token: string) {
       const status = checked(ceoStatusSchema, await request("/portfolio/ceo", undefined, signal));
       return { ceo: status.ceo, wakeError: status.wake?.last_error ?? null };
     },
-    setupCeo: async (project_id: string, profile_id: string) =>
-      record<CeoBinding>(await request("/portfolio/ceo/setup", {project_id, profile_id}), "ceo"),
+    setupCeo: async (profile_id: string) =>
+      record<CeoBinding>(await request("/portfolio/ceo/setup", {profile_id}), "ceo"),
     startCeo: async (binding: CeoBinding) =>
       record<ChatTurn>(await request("/portfolio/ceo/start", binding), "turn"),
-    bindCeo: async (binding: CeoBinding) => record<CeoBinding>(await request("/portfolio/ceo", binding), "ceo"),
     acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
     questions: async (signal?: AbortSignal) =>
       checked(questionsSchema, await request("/questions", undefined, signal)).questions,

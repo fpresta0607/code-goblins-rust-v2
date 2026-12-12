@@ -444,24 +444,15 @@ try {
   setup.projectRegisterError = null;
   await press("Add 2 projects", projectsCard);
 
-  const choice = projectsCard.getByRole("radiogroup", { name: "CEO's project", exact: true });
-  await expect(choice.getByRole("radio")).toHaveText(["atlas", "shop-api"]);
-  await expect(choice.getByRole("radio", { name: "atlas" }), "the first ticked project is the CEO's").toHaveAttribute("aria-checked", "true");
+  await expect(projectsCard.getByRole("radio")).toHaveCount(0);
+  await expect(setupPage.getByText("Last, who runs your CEO", { exact: true })).toBeVisible();
   const registrations = setupPosts("/projects").map((request) => request.body);
   assert.equal(registrations[1].id, registrations[0].id, "a retried folder names the same project");
   assert.deepEqual(registrations.slice(1).map(({ name, cwd }) => ({ name, cwd })), [{ name: "atlas", cwd: "/mnt/c/dev/atlas" }, { name: "shop-api", cwd: "/mnt/c/dev/shop-api" }]);
-  const registered = registrations[1];
-  await press("Add more", projectsCard);
+  await press("Back", setupPage.locator('[data-feature="first-run-ceo"]'));
   await expect(choices, "only what is not a project yet is offered again").toHaveText(["old-site"]);
-  await press("Back", projectsCard);
-  await projectsCard.getByText("Is this your projects folder?", { exact: true }).waitFor();
-  await press("Back", projectsCard);
-  await choice.waitFor();
-  await setupPage.mouse.move(0, 0);
-  await review("first-run-projects", setupPage);
   await press("Continue", projectsCard);
 
-  await setupPage.getByText("Last, who runs your CEO", { exact: true }).waitFor();
   const runners = setupPage.getByRole("radiogroup", { name: "Who runs your CEO", exact: true });
   await expect(runners.getByRole("radio")).toHaveText(["Claude Code"]);
   await expect(runners.getByRole("radio", { checked: true })).toHaveCount(0);
@@ -480,9 +471,28 @@ try {
   await start.click();
   await setupCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).waitFor();
   await expect(setupPage.getByText("Last, who runs your CEO", { exact: true })).toHaveCount(0);
-  assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-acp" }]);
+  assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ profile_id: "claude-acp" }]);
   assert.equal(setupPosts("/portfolio/ceo/start").length, 2, "the CEO is started again only when the owner presses Start again");
   await setupPage.close();
+
+  const skipped = createFixtureController();
+  skipped.permissions = [];
+  skipped.question.answer = { kind: "skip" };
+  skipped.projects.length = 0;
+  skipped.agents = setup.agents;
+  const skippedPage = await openPage(skipped);
+  await skippedPage.goto(origin);
+  await press("Continue", skippedPage);
+  await press("Yes", skippedPage);
+  await expect(skippedPage.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await skippedPage.getByRole("checkbox", { name: "atlas", exact: true }).click();
+  await skippedPage.getByRole("checkbox", { name: "shop-api", exact: true }).click();
+  await press("Continue", skippedPage);
+  await skippedPage.getByRole("radio", { name: "Claude Code", exact: true }).click();
+  await press("Start", skippedPage);
+  await expect(skippedPage.getByRole("textbox", { name: /^Tell the CEO/ })).toBeVisible();
+  assert.equal(skipped.projects.length, 0);
+  await skippedPage.close();
 
   const bare = createFixtureController();
   bare.permissions = [];
@@ -513,7 +523,7 @@ try {
   assert.equal(barePosts("/project-folders/start").length, 0, "a name that is a path is not sent");
   await projectName.fill("shop");
   await projectName.press("Enter");
-  await expect(bareCard.getByRole("radio", { name: "shop" })).toHaveAttribute("aria-checked", "true");
+  await expect(barePage.getByText("Last, who runs your CEO", { exact: true })).toBeVisible();
   assert.deepEqual(barePosts("/project-folders/start").map((request) => request.body), [{ folder: "/mnt/c/Users/dana/Projects", name: "shop" }]);
   assert.deepEqual(barePosts("/projects").map((request) => request.body.cwd), ["/mnt/c/Users/dana/Projects/shop"]);
   await barePage.close();

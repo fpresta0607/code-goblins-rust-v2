@@ -8,7 +8,7 @@ use crate::{
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
     portfolio_queue::ProposalStatus,
-    projects::{ProjectService, validate_id},
+    projects::{CEO_HOME_ID, ProjectService, validate_id},
     state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
     tasks::{FollowUpRoute, NotRoutedReason, TaskService, WorktreeOwner},
@@ -271,8 +271,20 @@ impl BridgeService {
     }
 
     pub async fn prepare(&self, scope: BridgeScope) -> Result<PathBuf> {
-        validate_id(&scope.chat_id)?;
         self.projects.get(&scope.project_id).await?;
+        self.prepare_scope(scope).await
+    }
+
+    pub async fn prepare_ceo(&self, scope: BridgeScope) -> Result<PathBuf> {
+        ensure!(
+            scope.project_id == CEO_HOME_ID && !scope.read_only,
+            "invalid CEO scope"
+        );
+        self.prepare_scope(scope).await
+    }
+
+    async fn prepare_scope(&self, scope: BridgeScope) -> Result<PathBuf> {
+        validate_id(&scope.chat_id)?;
         for id in scope.server_ids.iter().chain(scope.browser_ids.iter()) {
             validate_id(id)?;
         }
@@ -397,7 +409,11 @@ impl BridgeService {
             })
             .await?
             .context("invalid or expired tool capability")?;
-        self.projects.get(&scope.project_id).await?;
+        if scope.project_id == CEO_HOME_ID {
+            self.ensure_overseer(&scope).await?;
+        } else {
+            self.projects.get(&scope.project_id).await?;
+        }
         Ok(scope)
     }
 
