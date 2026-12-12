@@ -121,6 +121,7 @@ struct ReviewNote {
     project_id: String,
     path: String,
     line: u32,
+    end_line: Option<u32>,
     head: Option<String>,
     text: String,
 }
@@ -727,7 +728,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         .collect::<rusqlite::Result<_>>()?;
     let notes = db
         .prepare(
-            "SELECT n.project_id,n.path,n.line,n.head,n.text FROM project_notes_v1 n
+            "SELECT n.project_id,n.path,n.line,n.head,n.text,n.end_line FROM project_notes_v1 n
              WHERE n.seq>?1 AND n.seq<=?2
                AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=n.project_id)
              ORDER BY n.seq",
@@ -737,6 +738,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
                 project_id: row.get(0)?,
                 path: row.get(1)?,
                 line: row.get(2)?,
+                end_line: row.get(5)?,
                 head: row.get(3)?,
                 text: row.get(4)?,
             })
@@ -1083,10 +1085,13 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
                 .notes
                 .iter()
                 .map(|note| {
+                    let location = match note.end_line {
+                        Some(end) if end != note.line => format!("lines {}-{end}", note.line),
+                        _ => format!("line {}", note.line),
+                    };
                     format!(
-                        "The owner left a review note on {} line {} in project {} at commit {}: {}.",
+                        "The owner left a review note on {} {location} in project {} at commit {}: {}.",
                         quoted(&note.path),
-                        note.line,
                         note.project_id,
                         note.head.as_deref().unwrap_or("none yet"),
                         quoted(&note.text)

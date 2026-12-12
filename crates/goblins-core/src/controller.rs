@@ -51,6 +51,14 @@ impl StateLock {
         }
         Ok(Self(lock))
     }
+
+    pub fn is_free(state_dir: &Path) -> Result<bool> {
+        match Self::take(state_dir) {
+            Ok(_lock) => Ok(true),
+            Err(error) if error.downcast_ref::<Held>().is_some() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 pub const LOCK_FILE: &str = "controller.lock";
@@ -198,5 +206,23 @@ fn is_executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_lock_reports_whether_an_engine_still_holds_it() {
+        let directory = tempfile::tempdir().unwrap();
+
+        let before = StateLock::is_free(directory.path()).unwrap();
+        let held = StateLock::take(directory.path()).unwrap();
+        let during = StateLock::is_free(directory.path()).unwrap();
+        drop(held);
+        let after = StateLock::is_free(directory.path()).unwrap();
+
+        assert_eq!((before, during, after), (true, false, true));
     }
 }

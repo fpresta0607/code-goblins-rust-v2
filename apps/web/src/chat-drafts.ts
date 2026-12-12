@@ -50,7 +50,7 @@ function readStoredEdits(storage: PreferenceStorage): StoredEdit[] {
 function storeDraft(storage: PreferenceStorage, chatId: string, text: string): void {
   const others = readStoredDrafts(storage).filter(([storedId]) => storedId !== chatId);
   const newestLast = text ? [...others, [chatId, text.slice(0, STORED_DRAFT_LENGTH)] as const] : others;
-  storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(newestLast.slice(-STORED_DRAFT_COUNT)));
+  storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(newestLast.slice(-STORED_DRAFT_COUNT)), chatId);
 }
 
 /** Unsent text per conversation. It outlives the view that shows it and, on this
@@ -86,13 +86,18 @@ export function createDraftStore(storage: PreferenceStorage) {
       return edits.get(chatId) ?? NO_EDITS;
     },
     writeEdit(chatId: string, messageId: string, edit: QueuedEdit | null): void {
-      const chatEdits = new Map(edits.get(chatId));
+      const stored = readStoredEdits(storage);
+      const chatEdits = new Map<string, QueuedEdit>();
+      for (const [id, message, text, revision] of stored) {
+        if (id === chatId) chatEdits.set(message, { text, revision });
+      }
       if (edit) chatEdits.set(messageId, { text: edit.text.slice(0, STORED_DRAFT_LENGTH), revision: edit.revision });
       else chatEdits.delete(messageId);
+      edits.delete(chatId);
       if (chatEdits.size > 0) edits.set(chatId, chatEdits);
-      else edits.delete(chatId);
-      const stored = [...edits].flatMap(([id, held]) => [...held].map(([message, { text, revision }]): StoredEdit => [id, message, text, revision]));
-      storage.setItem(EDIT_STORAGE_KEY, JSON.stringify(stored.slice(-STORED_DRAFT_COUNT)));
+      const others = stored.filter(([id]) => id !== chatId);
+      for (const [message, { text, revision }] of chatEdits) others.push([chatId, message, text, revision]);
+      storage.setItem(EDIT_STORAGE_KEY, JSON.stringify(others.slice(-STORED_DRAFT_COUNT)), chatId);
       notify();
     },
     subscribe(listener: () => void): () => void {

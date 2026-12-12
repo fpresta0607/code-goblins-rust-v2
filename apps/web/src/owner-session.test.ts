@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { OWNER_TOKEN_KEY, openOwnerSession, ownerToken, type OwnerPage } from "./owner-session.ts";
+import { OWNER_TOKEN_KEY, expiredSession, openOwnerSession, ownerSessionRefused, ownerToken, type OwnerPage } from "./owner-session.ts";
 
 const TOKEN = "owner-session-test";
 const CODE = "0123456789abcdef".repeat(4);
@@ -92,6 +92,20 @@ for (const [hash, kept, isShell] of [
     assert.deepEqual(session, { isOpen: false, isShell });
   });
 }
+
+test("a refused browser session asks for a new launch until one succeeds", async () => {
+  const { page } = fakePage("", { "/v2/resources": { status: 200 } }, { [OWNER_TOKEN_KEY]: TOKEN });
+  await openOwnerSession(page);
+
+  const message = ownerSessionRefused();
+  const expired = expiredSession();
+  const next = fakePage(`#launch=${CODE}`, { "/v2/launch": { status: 200, body: { token: TOKEN } } });
+  await openOwnerSession(next.page);
+
+  assert.equal(message, "The engine restarted. Run goblinsd open.");
+  assert.equal(expired, "browser");
+  assert.equal(expiredSession(), null);
+});
 
 test("the shell's mark is remembered for the tab", async () => {
   const first = fakePage(`#launch=${CODE}&shell`, { "/v2/launch": { status: 200, body: { token: TOKEN } } });

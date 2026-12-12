@@ -720,3 +720,44 @@ async fn an_update_refused_before_it_starts_leaves_its_operation_id_unused() {
     assert!(matches!(missing, AgentError::NotFound(_)), "{missing}");
     assert_eq!(updated.version.as_deref(), Some("1.1.0"));
 }
+
+#[tokio::test]
+async fn dropping_an_update_after_begin_keeps_the_old_version_and_never_repeats_the_request() {
+    let fixture = Fixture::with_update("agent-ready").await;
+    let mut offered = fixture.binary_agent(Some(&"a".repeat(64)));
+    offered["id"] = json!("fixture-agent");
+    offered["version"] = json!("1.1.0");
+    fixture.registry(json!([offered]));
+    let id = operation();
+    let mut update = Box::pin(fixture.service.update("fixture-agent", &id));
+    let started = fixture.fetch.archive_started.notified();
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::select! {
+            () = started => {},
+            result = &mut update => panic!("update ended early: {result:?}"),
+        }
+    })
+    .await
+    .unwrap();
+    drop(update);
+    let (_, reopened) = fixture.restart().await;
+
+    let state: String = fixture
+        .database()
+        .query_row(
+            "SELECT state FROM agent_operations WHERE operation_id=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "uncertain");
+    assert!(matches!(
+        reopened.update("fixture-agent", &id).await,
+        Err(AgentError::Conflict(_))
+    ));
+    reopened.tick().await.unwrap();
+    let status = reopened.status("fixture-agent").await.unwrap();
+    assert_eq!(status.version.as_deref(), Some("1.0.0"));
+    assert!(status.candidate.is_none());
+}

@@ -174,6 +174,37 @@ impl Fixture {
                 "fixture",
             ],
         );
+        Self::open(root, source, owner_home, executable).await
+    }
+
+    async fn restart(self) -> Self {
+        let closed = self.sessions.store.when_closed();
+        let Self {
+            root,
+            source,
+            sessions,
+            chats,
+            gates,
+            projects,
+            mcp,
+            bridge,
+            tasks,
+            ..
+        } = self;
+        drop((sessions, chats, gates, projects, mcp, bridge, tasks));
+        tokio::time::timeout(std::time::Duration::from_secs(10), closed)
+            .await
+            .unwrap();
+        let owner_home = root.path().join("owner-home");
+        Self::open(root, source, owner_home, peer()).await
+    }
+
+    async fn open(
+        root: TempDir,
+        source: PathBuf,
+        owner_home: PathBuf,
+        executable: PathBuf,
+    ) -> Self {
         let state_dir = root.path().join("state");
         let sessions = SessionService::open(
             &state_dir,
@@ -691,6 +722,102 @@ async fn real_service_graph_requires_independent_review_and_retains_the_isolated
         .query_row("SELECT COUNT(*) FROM ships_v1", [], |row| row.get(0))
         .unwrap();
     assert_eq!(ships, 0);
+}
+
+#[tokio::test]
+async fn stop_during_task_dispatch_keeps_the_stage_ready_for_one_launch() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
+    let prior = fixture.active().await;
+
+    {
+        let mut tick = Box::pin(fixture.tasks.tick());
+        assert!(futures_util::poll!(&mut tick).is_pending());
+        fixture.sessions.store.shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(10), tick)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let resumed = fixture.restart().await;
+
+    let ready = resumed.active().await;
+    assert_eq!(ready.state, prior.state);
+    assert_eq!(ready.steps[0].state, prior.steps[0].state);
+    resumed.tasks.tick().await.unwrap();
+    resumed.chats.tick().await.unwrap();
+    resumed.sessions.tick().await.unwrap();
+    resumed.tick().await;
+    assert_eq!(resumed.active().await.steps[0].id, prior.steps[0].id);
+    assert_eq!(resumed.calls("terminal.run"), 1);
+}
+
+#[tokio::test]
+async fn stop_refuses_a_new_gate_before_storing_dispatch_intent() {
+    let fixture = Fixture::new().await;
+    let request = fixture.request().gate;
+    fixture.sessions.store.shutdown.cancel();
+
+    let refused = fixture.gates.run("source", request).await;
+
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("engine is stopping")
+    );
+    assert!(fixture.gates.list("source").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn stop_mid_gate_tick_keeps_prior_dispatch_intent_for_one_launch() {
+    let fixture = Fixture::new().await;
+    let request = fixture.request().gate;
+    {
+        let db = Connection::open(&fixture.database).unwrap();
+        db.execute_batch("CREATE TRIGGER interrupt_gate BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'interrupted enqueue'); END;").unwrap();
+        assert!(
+            fixture
+                .gates
+                .run("source", request.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted enqueue")
+        );
+        db.execute_batch("DROP TRIGGER interrupt_gate").unwrap();
+    }
+    let gate = fixture.gates.get("source", &request.id).await.unwrap();
+    assert_eq!(gate.status, "dispatching");
+
+    {
+        let held = fixture.sessions.hold_admission().await;
+        let mut tick = Box::pin(fixture.gates.tick());
+        assert!(futures_util::poll!(&mut tick).is_pending());
+        fixture.sessions.store.shutdown.cancel();
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(10), tick)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let resumed = fixture.restart().await;
+
+    assert_eq!(
+        resumed.gates.get("source", &gate.id).await.unwrap().status,
+        "dispatching"
+    );
+    resumed.gates.tick().await.unwrap();
+    resumed.sessions.tick().await.unwrap();
+    resumed.gates.tick().await.unwrap();
+    resumed.sessions.tick().await.unwrap();
+    assert_eq!(
+        resumed.gates.get("source", &gate.id).await.unwrap().status,
+        "running"
+    );
+    assert_eq!(resumed.calls("terminal.run"), 1);
 }
 
 #[tokio::test]
