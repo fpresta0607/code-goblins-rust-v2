@@ -494,6 +494,9 @@ fn main() {
             app.set_menu(menu_bar.build()?)?;
             let tray_menu = MenuBuilder::new(app)
                 .text("reconnect", "Show / reconnect")
+                .text("reload", "Restart UI")
+                .text("restart-controller", "Restart controller")
+                .text("stop-engine", "Stop engine")
                 .text(app_update::MENU_ID, app_update::MENU_LABEL)
                 .text("quit", "Quit desktop")
                 .build()?;

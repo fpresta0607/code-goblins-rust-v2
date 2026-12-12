@@ -87,6 +87,22 @@ menu_item_titles() {
     -e 'end run' "$pid" "$1" 2>&1
 }
 
+choose_lifecycle_action() {
+  bounded 15 osascript \
+    -e 'on run argv' \
+    -e 'set actionName to item 2 of argv' \
+    -e 'tell application "System Events"' \
+    -e 'tell (first process whose unix id is (item 1 of argv as integer))' \
+    -e 'set frontmost to true' \
+    -e 'tell menu 1 of menu bar item 2 of menu bar 1' \
+    -e 'if not (enabled of menu item actionName) then error "Disabled: " & actionName' \
+    -e 'click menu item actionName' \
+    -e 'end tell' \
+    -e 'end tell' \
+    -e 'end tell' \
+    -e 'end run' "$pid" "$1"
+}
+
 check_edit_menu() {
   local titles items wanted
   if ! titles="$(menu_bar_titles)"; then
@@ -228,6 +244,12 @@ pid="$!"
 say "Started the app as pid $pid with the state folder $state."
 capture_window '^Code Goblins \| Herdr Core [0-9.]+ is not installed$' "$picture"
 check_edit_menu
+choose_lifecycle_action 'Stop engine'
+capture_window '^Code Goblins \| The engine is stopped$' "$root/goblins-native-offline-stopped.png"
+choose_lifecycle_action 'Restart controller'
+capture_window '^Code Goblins \| Herdr Core [0-9.]+ is not installed$' "$root/goblins-native-offline-restart.png"
+choose_lifecycle_action 'Restart UI'
+say 'Stop engine showed the stopped page and Restart controller reached missing Herdr again. Restart UI was invoked offline. Live reload, drafts, process identity and busy work require Herdr and run on Linux.'
 
 kill -TERM "$pid"
 deadline="$((SECONDS + 30))"
