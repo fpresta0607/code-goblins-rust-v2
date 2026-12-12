@@ -103,6 +103,13 @@ pub(crate) const SCHEMA: Schema = Schema {
                     AND chat_id IN (SELECT json_extract(step.value,'$.chat_id') FROM json_each(OLD.stored,'$.record.steps') step);
                 END;
                 DROP INDEX autonomous_tasks_in_play_v1;",
+        "CREATE TRIGGER end_quest_spend_v1 AFTER UPDATE ON autonomous_tasks_v1
+          WHEN json_extract(NEW.stored,'$.record.state') IN ('ready','cancelled','cancelling')
+          BEGIN
+            DELETE FROM spend_requests_v1 WHERE task_id=NEW.id AND state='pending';
+            UPDATE spend_requests_v1 SET state='consumed',consumed_at_ms=json_extract(NEW.stored,'$.record.updated_at_ms')
+            WHERE task_id=NEW.id AND state='approved';
+          END;",
     ],
 };
 

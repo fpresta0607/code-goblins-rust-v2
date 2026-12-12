@@ -46,9 +46,7 @@ impl EnvironmentService {
             ));
         }
         let _writing = self.writes.lock().await;
-        self.writable().await?;
-        self.secrets
-            .write(&SecretAddress::provider(&provider), secret)
+        self.change_secret(&SecretAddress::provider(&provider), Some(secret))
             .await?;
         self.journal("key.saved", provider, json!({})).await
     }
@@ -56,10 +54,8 @@ impl EnvironmentService {
     pub async fn remove_key(&self, provider: &str) -> Result<Vec<String>> {
         let provider = self.provider(provider)?.id.clone();
         let _writing = self.writes.lock().await;
-        self.writable().await?;
         let removed = self
-            .secrets
-            .delete(&SecretAddress::provider(&provider))
+            .change_secret(&SecretAddress::provider(&provider), None)
             .await?;
         let owned = provider.clone();
         let agents: Vec<String> = self

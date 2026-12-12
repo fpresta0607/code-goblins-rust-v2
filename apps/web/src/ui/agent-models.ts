@@ -17,11 +17,13 @@ export function choiceName(choices: readonly { id: string; name: string }[], id:
 }
 
 export function confirmsEffort(models: AgentModels, model: string | null): boolean {
-  return model === null || models.selected === undefined || models.selected.model === model;
+  const selected = models.selected?.model;
+  return selected != null && (model === null || selected === model) && models.models.some((choice) => choice.id === selected);
 }
 
 export function withDefault(models: AgentModels, part: keyof AgentDefaults, value: string | null): AgentDefaults {
   const current: AgentDefaults = { model: models.defaults.model ?? null, effort: models.defaults.effort ?? null };
   const next = { ...current, [part]: value };
-  return confirmsEffort(models, next.model) ? next : { ...next, effort: null };
+  if (part === "effort" && value !== null) next.model ??= models.selected?.model ?? null;
+  return next.model && confirmsEffort(models, next.model) ? next : { ...next, effort: null };
 }

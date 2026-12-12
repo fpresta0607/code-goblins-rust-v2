@@ -2,7 +2,7 @@ use super::*;
 use goblins_core::{
     agents::{AgentError, SpendState},
     decision_model::ModelCatalog,
-    harness::HarnessError,
+    harness::{HarnessError, TurnState},
     secrets::SecretValue,
 };
 
@@ -21,6 +21,10 @@ fn catalog_without_prices() -> ModelCatalog {
 
 impl Fixture {
     async fn open_chat(&self, id: &str) {
+        self.open_model(id, None).await;
+    }
+
+    async fn open_model(&self, id: &str, model: Option<&str>) {
         let record = self
             .service
             .install_record("fixture-agent", "1.0.0")
@@ -28,7 +32,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         let request: ChatCreateRequest = serde_json::from_value(json!({
-            "id": id, "kind": "acp", "executable": record.program, "cwd": self.project(),
+            "id": id, "model": model, "kind": "acp", "executable": record.program, "cwd": self.project(),
             "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
         }))
         .unwrap();
@@ -105,7 +109,7 @@ async fn a_quest_stage_on_a_saved_key_waits_for_the_owners_press_and_starts_once
     assert_eq!(replayed.id, started.id);
     assert!(fixture.service.spend_cards().await.unwrap().is_empty());
     assert_eq!(after.requests.len(), 1);
-    assert_eq!(after.requests[0].state, SpendState::Consumed);
+    assert_eq!(after.requests[0].state, SpendState::Approved);
 }
 
 #[tokio::test]
@@ -122,7 +126,7 @@ async fn a_declined_stage_stays_held_and_starts_nothing() {
 
     assert!(
         matches!(&refused, HarnessError::AccountsHeld(reason)
-            if reason == "the owner declined spending on the OpenRouter key for this stage"),
+            if reason == "the owner declined spending on the OpenRouter key for this quest"),
         "{refused}"
     );
     assert!(
@@ -206,4 +210,261 @@ async fn what_the_ceo_reads_lists_each_key_at_its_billing_providers_rate_and_eac
     assert_eq!(listed["requests"][0]["state"], "pending");
     assert_eq!(listed["requests"][0]["quest"], "Fix login");
     assert_eq!(listed["requests"][0]["model"], "preset");
+}
+
+impl Fixture {
+    async fn approved_stage(&self) -> String {
+        self.save_key(&saved_key()).await;
+        self.open_chat("first").await;
+        self.quest("quest", &["first", "second", "third"]);
+        self.start("first", "start").await.unwrap_err();
+        let id = self.only_card().await;
+        self.service.decide_spend(&id, true).await.unwrap();
+        self.start("first", "start").await.unwrap();
+        id
+    }
+
+    async fn launch_path(&self) -> PathBuf {
+        self.chats.tick().await.unwrap();
+        self.sessions.tick().await.unwrap();
+        PathBuf::from(self.terminals().pop().unwrap()["argv"][2].as_str().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn one_approval_runs_three_stages_but_no_other_quest() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let id = fixture.approved_stage().await;
+
+    for stage in ["first", "second", "third"] {
+        if stage != "first" {
+            fixture.open_chat(stage).await;
+            fixture.start(stage, "start").await.unwrap();
+        }
+        let launch = fixture.launch_path().await;
+        let finished = fixture.finish_turn(stage, &launch).await;
+        assert_eq!(finished.state, TurnState::Completed, "{finished:?}");
+    }
+    fixture.open_chat("fourth").await;
+    fixture.quest("another", &["fourth"]);
+    let result = fixture.start("fourth", "start").await;
+
+    assert!(matches!(result, Err(HarnessError::AccountsHeld(_))));
+    assert_ne!(fixture.only_card().await, id);
+}
+
+#[tokio::test]
+async fn changing_the_stage_model_requires_another_approval() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let id = fixture.approved_stage().await;
+    fixture.open_model("second", Some("chosen")).await;
+
+    let result = fixture.start("second", "start").await;
+
+    assert!(matches!(result, Err(HarnessError::AccountsHeld(_))));
+    assert_ne!(fixture.only_card().await, id);
+}
+
+#[tokio::test]
+async fn the_model_in_the_quote_is_in_the_launch_even_without_a_default() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    fixture.approved_stage().await;
+
+    let launch = fixture.launch_path().await;
+    let descriptor: Value = serde_json::from_slice(&fs::read(launch).unwrap()).unwrap();
+
+    assert_eq!(descriptor["model"], "preset");
+}
+
+#[tokio::test]
+async fn each_save_and_removal_advances_the_generation_even_for_the_same_value() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let database = rusqlite::Connection::open(fixture.path("state/state.sqlite3")).unwrap();
+
+    fixture.save_key(&saved_key()).await;
+    fixture.environment.remove_key("openrouter").await.unwrap();
+    fixture.save_key(&saved_key()).await;
+
+    let generation: i64 = database
+        .query_row(
+            "SELECT generation FROM credential_generations_v1 WHERE address LIKE '%openrouter%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(generation, 3);
+}
+
+#[tokio::test]
+async fn a_queued_session_cannot_launch_with_a_replaced_key() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let original = fixture.approved_stage().await;
+    fixture.chats.tick().await.unwrap();
+
+    fixture
+        .environment
+        .save_key("openrouter", &SecretValue::new(saved_key()).unwrap())
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+
+    assert!(fixture.terminals().is_empty());
+    let replacement = fixture.only_card().await;
+    assert_ne!(replacement, original);
+    fixture
+        .service
+        .decide_spend(&replacement, true)
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    assert_eq!(fixture.terminals().len(), 1);
+}
+
+#[tokio::test]
+async fn replacing_a_key_after_admission_holds_the_wrapper_before_the_agent_runs() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let original = fixture.approved_stage().await;
+    let launch = fixture.launch_path().await;
+    fixture
+        .environment
+        .save_key("openrouter", &SecretValue::new(saved_key()).unwrap())
+        .await
+        .unwrap();
+
+    run_wrapper(&launch).await.unwrap();
+    fixture.end_terminals().await;
+    fixture.chats.tick().await.unwrap();
+
+    let replacement = fixture.only_card().await;
+    assert_ne!(replacement, original);
+    assert_eq!(
+        fixture.chats.status("first").await.unwrap().turns[0].state,
+        TurnState::Queued
+    );
+    fixture
+        .service
+        .decide_spend(&replacement, true)
+        .await
+        .unwrap();
+    let resumed = fixture.launch_path().await;
+    let finished = fixture.finish_turn("first", &resumed).await;
+    assert_eq!(finished.state, TurnState::Completed);
+    assert_eq!(fixture.chats.status("first").await.unwrap().turns.len(), 1);
+}
+
+#[tokio::test]
+async fn a_standard_variable_override_still_needs_the_providers_approval() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fixture
+        .environment
+        .set_variable(
+            &goblins_core::environment::Scope::AllProjects,
+            "OPENROUTER_API_KEY",
+            serde_json::from_value(json!({"is_secret":true,"value":saved_key(),"agent_ids":[]}))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    fixture.open_chat("first").await;
+    fixture.quest("quest", &["first"]);
+
+    let result = fixture.start("first", "start").await;
+
+    assert!(matches!(result, Err(HarnessError::AccountsHeld(_))));
+    assert_eq!(
+        fixture.service.spend_cards().await.unwrap()[0].provider,
+        "openrouter"
+    );
+}
+
+#[tokio::test]
+async fn the_agents_environment_omits_keys_outside_the_approval() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    fixture.save_key(&saved_key()).await;
+    fixture
+        .environment
+        .save_key("openai", &SecretValue::new(saved_key()).unwrap())
+        .await
+        .unwrap();
+    fixture
+        .environment
+        .record_sign_in("openai", "fixture-agent")
+        .await
+        .unwrap();
+    let catalog = ModelCatalog::embedded();
+    let model = &catalog.provider("openai").unwrap().models[0].id;
+    fixture.open_model("first", Some(model)).await;
+    fixture.quest("quest", &["first"]);
+    fixture.start("first", "start").await.unwrap_err();
+    let id = fixture.only_card().await;
+    fixture.service.decide_spend(&id, true).await.unwrap();
+
+    fixture.start("first", "start").await.unwrap();
+    let launch = fixture.launch_path().await;
+    let descriptor: Value = serde_json::from_slice(&fs::read(launch).unwrap()).unwrap();
+    let keys = descriptor["delivered"]["secrets"].as_object().unwrap();
+
+    assert!(keys.contains_key("OPENAI_API_KEY"));
+    assert!(!keys.contains_key("OPENROUTER_API_KEY"));
+}
+
+#[tokio::test]
+async fn cancellation_and_supersession_free_pending_slots_immediately() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    fixture.save_key(&saved_key()).await;
+    fixture.open_chat("first").await;
+    fixture.quest("quest", &["first"]);
+    fixture.start("first", "start").await.unwrap_err();
+    let first = fixture.only_card().await;
+
+    fixture
+        .environment
+        .save_key("openrouter", &SecretValue::new(saved_key()).unwrap())
+        .await
+        .unwrap();
+    assert!(fixture.service.spend_cards().await.unwrap().is_empty());
+    fixture.start("first", "start").await.unwrap_err();
+    let current = fixture.service.spend_cards().await.unwrap();
+    let database = rusqlite::Connection::open(fixture.path("state/state.sqlite3")).unwrap();
+    database.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','cancelled') WHERE id='quest'",[]).unwrap();
+
+    assert!(fixture.service.spend_cards().await.unwrap().is_empty());
+    assert_eq!(current.len(), 1);
+    assert_ne!(current[0].id, first);
+    assert!(fixture.service.decide_spend(&first, true).await.is_err());
+}
+
+#[tokio::test]
+async fn a_reopened_chat_holds_a_recorded_turn_on_a_new_generation() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let original = fixture.approved_stage().await;
+    fixture
+        .environment
+        .save_key("openrouter", &SecretValue::new(saved_key()).unwrap())
+        .await
+        .unwrap();
+    let recovered = ChatService::open(
+        fixture.sessions.clone(),
+        fixture.path("tools/npm"),
+        Sandbox::start(Path::new("bwrap"), fixture.path("owner-home")).await,
+    )
+    .await
+    .unwrap();
+    recovered
+        .attach_environment(fixture.environment.clone())
+        .unwrap();
+
+    recovered.tick().await.unwrap();
+    let chat = recovered.status("first").await.unwrap();
+
+    assert_ne!(fixture.only_card().await, original);
+    assert_eq!(chat.turns[0].state, TurnState::Queued);
+    assert!(
+        chat.turns[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("allow spending")
+    );
+    assert!(fixture.terminals().is_empty());
 }

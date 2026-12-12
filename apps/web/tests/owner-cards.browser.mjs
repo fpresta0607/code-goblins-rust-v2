@@ -221,7 +221,7 @@ try {
   await spendCardShown.waitFor();
   await expect(spendCardShown).toContainText("Pi would start on your OpenRouter key, which OpenRouter charges for every token.");
   await expect(spendCardShown).toContainText("GLM 5.4, $1.40 in and $4.40 out per million tokens, OpenRouter's public model list, Dec 8");
-  await expect(spendCardShown).toContainText("Allow covers this stage only");
+  await expect(spendCardShown).toContainText("Allow covers this quest with this agent, key and model");
   await review(spendPage, "spend-card", spendCardShown);
   assert.equal(await spendCardShown.getByRole("button", { name: "Allow", exact: true }).count(), 1, "the card offers Allow and Decline and nothing that quotes the owner");
   await spendCardShown.getByRole("button", { name: "Allow", exact: true }).click();

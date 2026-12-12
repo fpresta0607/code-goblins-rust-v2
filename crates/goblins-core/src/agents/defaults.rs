@@ -97,30 +97,58 @@ pub(crate) fn offered_model_in(
         .or_else(|| selected(&options, "model").map(str::to_owned)))
 }
 
+fn confirmed_effort(
+    options: &[ConfigOption],
+    model: Option<&str>,
+    effort: Option<Effort>,
+) -> Option<Effort> {
+    effort.filter(|level| {
+        model.is_some_and(|model| {
+            selected(options, "model") == Some(model)
+                && offers(options, "model", model)
+                && offers(options, "thought_level", level.as_str())
+        })
+    })
+}
+
+pub(crate) fn launch_effort_in(
+    db: &Connection,
+    agent: &str,
+    model: Option<&str>,
+    effort: Option<Effort>,
+) -> std::result::Result<Option<Effort>, StateError> {
+    Ok(confirmed_effort(
+        &reported_options_in(db, agent)?,
+        model,
+        effort,
+    ))
+}
+
 pub(crate) async fn defaults_for_new_session(
     store: &StateStore,
     agent_id: String,
+    model: Option<String>,
+    effort: Option<Effort>,
 ) -> std::result::Result<(Option<String>, Option<Effort>), StateError> {
     store
         .call(move |connection, _| {
             let defaults = stored(connection, &agent_id)?;
-            if defaults == AgentDefaults::default() {
-                return Ok((None, None));
-            }
             let options = reported_options_in(connection, &agent_id)?;
-            let is_confirmed = defaults
-                .model
-                .as_deref()
-                .is_none_or(|model| selected(&options, "model") == Some(model));
-            Ok((
+            let model = model.or_else(|| {
                 defaults
                     .model
-                    .filter(|model| offers(&options, "model", model)),
-                defaults
-                    .effort
-                    .filter(|chosen| is_confirmed && offers(&options, "thought_level", chosen))
-                    .and_then(|chosen| startable_effort(&chosen)),
-            ))
+                    .clone()
+                    .filter(|model| offers(&options, "model", model))
+            });
+            let effort = effort.or_else(|| {
+                if model.is_some() && model == defaults.model {
+                    defaults.effort.as_deref().and_then(startable_effort)
+                } else {
+                    None
+                }
+            });
+            let effort = confirmed_effort(&options, model.as_deref(), effort);
+            Ok((model, effort))
         })
         .await
 }
@@ -147,6 +175,11 @@ impl AgentService {
             return Err(AgentError::Invalid(format!(
                 "{agent_id} did not offer the model {model}"
             )));
+        }
+        if chosen.model.is_none() && chosen.effort.is_some() {
+            return Err(AgentError::Invalid(
+                "Choose a model before choosing its effort".into(),
+            ));
         }
         if let Some(level) = &chosen.effort
             && !(offered.efforts.iter().any(|choice| &choice.id == level)

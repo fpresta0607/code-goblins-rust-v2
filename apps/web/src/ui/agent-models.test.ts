@@ -36,7 +36,7 @@ test("changing one part of the pick keeps the other while the pair works", () =>
   assert.deepEqual(withDefault(MODELS, "effort", "high"), { model: "opus", effort: "high" });
   assert.deepEqual(withDefault(MODELS, "model", null), { model: null, effort: null });
   assert.deepEqual(withDefault({ ...MODELS, defaults: { model: "opus", effort: "high" } }, "model", "opus"), { model: "opus", effort: "high" });
-  assert.deepEqual(withDefault({ ...MODELS, defaults: { effort: "high" } }, "model", null), { model: null, effort: "high" });
+  assert.deepEqual(withDefault({ ...MODELS, defaults: { effort: "high" } }, "model", null), { model: null, effort: null });
 });
 
 test("a model the agent did not confirm its effort levels for is saved with no effort", () => {
@@ -45,9 +45,13 @@ test("a model the agent did not confirm its effort levels for is saved with no e
   assert.deepEqual(withDefault({ ...picked, defaults: { model: "local" } }, "effort", "high"), { model: "local", effort: null });
 });
 
-test("effort levels are confirmed for no model, for the selected one, and for any model when the agent named none", () => {
+test("choosing effort saves the reported model when there was no default", () => {
+  assert.deepEqual(withDefault({ ...MODELS, defaults: {} }, "effort", "high"), { model: "opus", effort: "high" });
+});
+
+test("effort is offered only for the model that reported it", () => {
   assert.equal(confirmsEffort(MODELS, null), true);
   assert.equal(confirmsEffort(MODELS, "opus"), true);
   assert.equal(confirmsEffort(MODELS, "local"), false);
-  assert.equal(confirmsEffort({ ...MODELS, selected: undefined }, "local"), true);
+  assert.equal(confirmsEffort({ ...MODELS, selected: undefined }, "local"), false);
 });

@@ -76,8 +76,14 @@ An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always 
 `/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
 It also lists GitHub Actions minutes and net cost by repository for the month, read from GitHub's billing usage report through the owner's own `gh` sign-in at most every ten minutes; a read that fails is one plain line beside the last good figures.
 A stage of a quest that would start on a key charged per use waits as an owner card with Allow and Decline: it names the goblin, the key, the model that will run and its price per million tokens at that key's provider's rate with the date of the list, or says the price is unknown.
-One press of Allow starts that one stage on that one key and that exact saved key, and is used up when the stage starts, so it funds no other stage, quest, key or turn, and nothing the owner types in the chat allows it.
-While Away is on the owner's press is refused and the CEO decides the request through the Away decision record, which the return report lists; outside Away the CEO can only read it.
+Allow covers every stage of that quest on the same agent, provider, saved key generation and model until the quest ends.
+Another quest or a change to any of those choices needs its own approval, including a key replaced while a turn is queued.
+The approval covers the quest's work, including messages sent or edited from the owner's paired phone.
+Chat messages cannot approve spending.
+The owner's own chats and the CEO's own turns are outside the quest warning because the owner chooses the CEO's account at setup.
+While Away is on, a new pending request wakes the CEO once and only the CEO can decide it through the Away decision record, which the return report lists.
+Outside Away the CEO can only read it.
+The rule for a quoted owner message that names Away or AFK is unchanged.
 The read of GitHub runs `gh` with the host pinned to github.com and no token from the environment, keeps only repository names written owner/name, and stores one of a few fixed lines when it fails, never what `gh` wrote.
 A goblin's context meter shows the use and window the agent reports with its usage updates and when the host last saw it compact; what fills the context and the share at which it compacts are shown only when the agent reports them, and the meter says so when it does not.
 Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.

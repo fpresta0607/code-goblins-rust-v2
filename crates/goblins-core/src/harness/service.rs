@@ -20,7 +20,7 @@ use uuid::Uuid;
 #[path = "message_queue.rs"]
 mod message_queue;
 #[path = "spend_gate.rs"]
-mod spend_gate;
+pub(crate) mod spend_gate;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
@@ -441,10 +441,13 @@ impl ChatService {
                 .and_then(|inside| inside.components().next())
                 .and_then(|part| part.as_os_str().to_str())
         {
-            let (model, effort) =
-                crate::agents::defaults_for_new_session(&self.store, agent.to_owned()).await?;
-            request.model = request.model.take().or(model);
-            request.options.effort = request.options.effort.or(effort);
+            (request.model, request.options.effort) = crate::agents::defaults_for_new_session(
+                &self.store,
+                agent.to_owned(),
+                request.model,
+                request.options.effort,
+            )
+            .await?;
         }
         if let Some(bridge) = &mut request.options.mcp_bridge {
             bridge.command = executable_path(&bridge.command, &request.cwd)?;
@@ -712,15 +715,6 @@ impl ChatService {
             }
             _ => Delivery::default(),
         };
-        let spend_approvals = self
-            .spend_gate(
-                chat_id,
-                &request.id,
-                &executable,
-                chat.spec.model.as_deref(),
-                &delivered,
-            )
-            .await?;
         let project = match attachments.is_empty() {
             true => None,
             false => self.projects.owner_of(&chat.spec.cwd).await?,
@@ -735,8 +729,7 @@ impl ChatService {
         .await?;
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
-        private_dir(&directory)?;
-        let descriptor = LaunchDescriptor {
+        let mut descriptor = LaunchDescriptor {
             version: 1,
             interactive: false,
             turn_id: request.id.clone(),
@@ -756,7 +749,9 @@ impl ChatService {
             containment,
             attachments: files,
         };
+        let spend = self.spend_gate(chat_id, &mut descriptor).await?;
         wrapper::validate_descriptor(&descriptor)?;
+        private_dir(&directory)?;
         let descriptor_path = directory.join("launch.json");
         write_json(&descriptor_path, &descriptor)?;
         let session_id = format!("chat-{}", nonce);
@@ -802,6 +797,7 @@ impl ChatService {
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
         let turn_encoded = serde_json::to_string(&turn)?;
+        let session_id = turn.record.session_id.clone();
         let chat_id = chat_id.to_owned();
         let turn_id = turn.record.id.clone();
         let text = turn.record.text.clone();
@@ -814,7 +810,9 @@ impl ChatService {
                     params![chat_id, turn_id, ordinal, turn_encoded],
                 )?;
                 crate::away::record_owner_turn(&tx, &chat_id, &turn_id, &text, now)?;
-                crate::agents::consume_in(&tx, &spend_approvals, now)?;
+                if let Some(binding) = spend {
+                    binding.save(&tx, &session_id)?;
+                }
                 if let Some(project) = &project {
                     crate::attachments::use_in(&tx, project, &chat_id, &turn_id, &attachments)?;
                 }
@@ -1544,7 +1542,10 @@ impl ChatService {
                 save_turn(&self.store, chat_id, turn).await?;
                 return Ok(());
             }
-            Err(SessionError::NotFound(_)) => self.sessions.start(request.clone()).await?,
+            Err(SessionError::NotFound(_)) => {
+                self.check_queued_spend(&request.id).await?;
+                self.sessions.start(request.clone()).await?
+            }
             Err(error) => return Err(error.into()),
         };
         if let Some(operation) = &turn.cancel_operation
@@ -1599,6 +1600,8 @@ impl ChatService {
                 turn.record.error = Some(
                     "turn was cancelled; partial provider work may remain in the project".into(),
                 );
+            } else if turn.directory.join("spend-held.json").exists() {
+                return self.hold_before_launch(chat_id, turn).await;
             } else {
                 turn.record.state = TurnState::Uncertain;
                 turn.record.provider_session_id =

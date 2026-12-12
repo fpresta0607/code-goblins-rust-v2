@@ -33,6 +33,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TABLE IF NOT EXISTS environment_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,subject TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
                          CREATE TRIGGER IF NOT EXISTS environment_events_no_update BEFORE UPDATE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS environment_events_no_delete BEFORE DELETE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;",
+        "CREATE TABLE credential_generations_v1(address TEXT PRIMARY KEY NOT NULL,generation INTEGER NOT NULL,ready INTEGER NOT NULL);",
     ],
 };
 
@@ -137,6 +138,51 @@ impl EnvironmentService {
             .iter()
             .find(|provider| provider.id == id)
             .ok_or_else(|| EnvironmentError::NotFound(format!("provider {id}")))
+    }
+
+    async fn change_secret(
+        &self,
+        address: &crate::secrets::SecretAddress,
+        value: Option<&crate::secrets::SecretValue>,
+    ) -> Result<bool> {
+        self.writable().await?;
+        let key = serde_json::to_string(address).map_err(StateError::from)?;
+        let changing = key.clone();
+        self.store
+            .call(move |db, _| {
+                let tx=db.transaction()?;
+                tx.execute(
+                    "INSERT INTO credential_generations_v1(address,generation,ready) VALUES(?1,1,0)
+                     ON CONFLICT(address) DO UPDATE SET generation=generation+1,ready=0",
+                    [&changing],
+                )?;
+                tx.execute(
+                    "DELETE FROM spend_requests_v1 WHERE state='pending' AND EXISTS(
+                        SELECT 1 FROM json_each(CASE WHEN json_valid(credential_revision) THEN credential_revision ELSE '[]' END) source
+                        WHERE json_extract(source.value,'$[0]')=?1)",
+                    [changing],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        let is_present = match value {
+            Some(value) => {
+                self.secrets.write(address, value).await?;
+                true
+            }
+            None => self.secrets.delete(address).await?,
+        };
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "UPDATE credential_generations_v1 SET ready=1 WHERE address=?1",
+                    [key],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(is_present)
     }
 
     async fn writable(&self) -> Result<()> {

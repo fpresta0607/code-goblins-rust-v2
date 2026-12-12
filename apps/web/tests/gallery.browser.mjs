@@ -178,7 +178,7 @@ async function assertSettingsContent(page, label) {
   await assertNamed(context, "button", ["Compact now"], label);
 
   const spend = scene("Spend warning");
-  await assertShown(spend, ["Pi would start on your OpenRouter key, which OpenRouter charges for every token.", "GLM 5.4, $1.40 in and $4.40 out per million tokens, OpenRouter's public model list, Dec 8", "acme/new-model, price unknown", "Allow covers this stage only"], label);
+  await assertShown(spend, ["Pi would start on your OpenRouter key, which OpenRouter charges for every token.", "GLM 5.4, $1.40 in and $4.40 out per million tokens, OpenRouter's public model list, Dec 8", "acme/new-model, price unknown", "Allow covers this quest with this agent, key and model"], label);
   await assertNamed(spend, "button", ["Allow", "Decline"], label);
   assert.equal(await spend.getByRole("textbox").count(), 1, `${label}: the only field in the spend scene is the CEO's composer, so nothing can be typed to allow a spend`);
 

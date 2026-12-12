@@ -138,7 +138,6 @@ try {
   serveDecisionModel(fixture);
   let isKeysBroken = true;
   let teamDefaults = {};
-  const defaultsSent = [];
   const page = await openPage(fixture, {
     "/v2/accounts": () => ({ body: { accounts: ACCOUNTS } }),
     "/v2/agents/claude-acp/accounts/anthropic-team/models": () => ({ body: { ...TEAM_MODELS, defaults: teamDefaults } }),
@@ -149,7 +148,6 @@ try {
     (url) => url.pathname === "/v2/agents/claude-acp/defaults",
     async (route) => {
       const sent = route.request().postDataJSON();
-      defaultsSent.push(sent);
       teamDefaults = Object.fromEntries(Object.entries(sent).filter(([, value]) => value !== null));
       await route.fulfill({ json: { defaults: teamDefaults } });
     },
@@ -192,19 +190,23 @@ try {
   await expect(agents.getByRole("group", { name: "Model", exact: true }).getByText("Agent's own", { exact: true })).toBeVisible();
   await expect(agents.getByRole("radiogroup", { name: "Efforts", exact: true }).getByRole("radio"), "only an effort a goblin can be started at is offered").toHaveText(["Low", "High"]);
   const efforts = agents.getByRole("radiogroup", { name: "Efforts", exact: true });
-  await efforts.getByRole("radio", { name: "High", exact: true }).click();
-  await expect.poll(() => defaultsSent.at(-1)).toEqual({ model: null, effort: "high" });
-  await sonnet.click();
-  await expect.poll(() => defaultsSent.at(-1), "a model the agent gave no effort levels for is saved with no effort").toEqual({ model: "sonnet", effort: null });
+  const saveDefault = async (control, expected) => {
+    const saved = page.waitForResponse((response) => response.url().endsWith("/v2/agents/claude-acp/defaults") && response.request().method() === "POST", { timeout: 10_000 });
+    await control.click();
+    expect((await saved).request().postDataJSON()).toEqual(expected);
+  };
+  const high = efforts.getByRole("radio", { name: "High", exact: true });
+  const recommended = models.getByRole("radio", { name: "Default (recommended)", exact: true });
+  await saveDefault(high, { model: "default", effort: "high" });
+  await expect(recommended).toHaveAttribute("aria-checked", "true");
+  await saveDefault(sonnet, { model: "sonnet", effort: null });
   await expect(sonnet).toHaveAttribute("aria-checked", "true");
   await expect(efforts, "no effort is offered beside a model the agent did not confirm levels for").toHaveCount(0);
   await expect(agents.getByText("The agent reported effort levels only for Default (recommended)", { exact: true })).toBeVisible();
-  await agents.getByRole("button", { name: "Reset Model", exact: true }).click();
-  await expect.poll(() => defaultsSent.at(-1)).toEqual({ model: null, effort: null });
+  await saveDefault(agents.getByRole("button", { name: "Reset Model", exact: true }), { model: null, effort: null });
   await expect(sonnet).toHaveAttribute("aria-checked", "false");
-  await efforts.getByRole("radio", { name: "High", exact: true }).click();
-  await models.getByRole("radio", { name: "Default (recommended)", exact: true }).click();
-  await expect.poll(() => defaultsSent.at(-1), "the model the levels were reported for keeps its effort").toEqual({ model: "default", effort: "high" });
+  await saveDefault(recommended, { model: "default", effort: null });
+  await saveDefault(high, { model: "default", effort: "high" });
   await expect(agents.getByRole("group", { name: "Effort", exact: true }).getByText("High", { exact: true })).toBeVisible();
   await sonnet.scrollIntoViewIfNeeded();
   await bothThemes(page, "settings-agent-models-desktop");

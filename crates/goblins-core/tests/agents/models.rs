@@ -29,6 +29,10 @@ fn listed(id: &str, name: &str, input: f64, output: f64, dated_ms: i64) -> Strin
 
 impl Fixture {
     async fn chat_without_a_model(&self, id: &str) -> Value {
+        self.chat_model(id, None).await
+    }
+
+    async fn chat_model(&self, id: &str, model: Option<&str>) -> Value {
         let record = self
             .service
             .install_record("fixture-agent", "1.0.0")
@@ -36,7 +40,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         let request: ChatCreateRequest = serde_json::from_value(json!({
-            "id": id, "kind": "acp", "executable": record.program, "cwd": self.project(),
+            "id": id, "model":model, "kind": "acp", "executable": record.program, "cwd": self.project(),
             "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
         }))
         .unwrap();
@@ -367,4 +371,30 @@ async fn an_effort_saved_beside_a_model_the_agent_did_not_confirm_it_for_starts_
     let started = fixture.chat_without_a_model("chat").await;
 
     assert_eq!(started, json!({"model": "chosen", "effort": null}));
+}
+
+#[tokio::test]
+async fn effort_requires_a_model_even_when_the_agent_reports_the_level() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+
+    let result = fixture
+        .service
+        .set_defaults("fixture-agent", defaults(None, Some("high")))
+        .await;
+
+    assert!(matches!(result, Err(AgentError::Invalid(_))));
+}
+
+#[tokio::test]
+async fn an_explicit_model_does_not_inherit_another_models_effort() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fixture
+        .service
+        .set_defaults("fixture-agent", defaults(Some("preset"), Some("high")))
+        .await
+        .unwrap();
+
+    let chosen = fixture.chat_model("different", Some("chosen")).await;
+
+    assert_eq!(chosen, json!({"model":"chosen","effort":null}));
 }

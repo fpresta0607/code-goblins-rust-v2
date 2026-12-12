@@ -8,15 +8,15 @@ use super::{
 use crate::{
     decision_model::{ModelCatalog, PriceList},
     environment::known_provider,
-    state::{Result as StateResult, StateError},
+    state::Result as StateResult,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const MAX_PENDING: i64 = 16;
 
-pub(super) const SPEND_REQUESTS: &str = "CREATE TABLE spend_requests_v1(id TEXT PRIMARY KEY NOT NULL,chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,task_id TEXT NOT NULL,agent_id TEXT NOT NULL,provider TEXT NOT NULL,credential_revision TEXT NOT NULL,model TEXT NOT NULL,detail TEXT NOT NULL CHECK(json_valid(detail)),state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','consumed')),decided_by TEXT,created_at_ms INTEGER NOT NULL,decided_at_ms INTEGER,consumed_at_ms INTEGER);";
+pub(super) const SPEND_REQUESTS: &str = "CREATE TABLE IF NOT EXISTS spend_requests_v1(id TEXT PRIMARY KEY NOT NULL,chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,task_id TEXT NOT NULL,agent_id TEXT NOT NULL,provider TEXT NOT NULL,credential_revision TEXT NOT NULL,model TEXT NOT NULL,detail TEXT NOT NULL CHECK(json_valid(detail)),state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','consumed')),decided_by TEXT,created_at_ms INTEGER NOT NULL,decided_at_ms INTEGER,consumed_at_ms INTEGER);";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpendCard {
@@ -109,7 +109,7 @@ pub(crate) struct SpendTurn<'a> {
 }
 
 pub(crate) enum SpendGate {
-    Clear(Vec<String>),
+    Clear(Vec<(String, String)>),
     Held(String),
 }
 
@@ -117,21 +117,10 @@ fn month(at_ms: i64) -> String {
     utc_time(at_ms)[..7].to_owned()
 }
 
-fn request_id(turn: &SpendTurn, provider: &str, revision: &str) -> StateResult<String> {
-    Ok(format!(
-        "spend-{}",
-        hex::encode(Sha256::digest(serde_json::to_vec(&(
-            turn.chat_id,
-            turn.turn_id,
-            turn.agent_id,
-            provider,
-            revision,
-            turn.model.unwrap_or_default(),
-        ))?))
-    ))
-}
-
-fn task_of_chat(db: &Connection, chat_id: &str) -> StateResult<Option<(String, String)>> {
+pub(crate) fn task_of_chat(
+    db: &Connection,
+    chat_id: &str,
+) -> StateResult<Option<(String, String, bool)>> {
     let has_tasks: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomous_tasks_v1')",
         [],
@@ -142,11 +131,11 @@ fn task_of_chat(db: &Connection, chat_id: &str) -> StateResult<Option<(String, S
     }
     Ok(db
         .query_row(
-            "SELECT id,json_extract(stored,'$.record.title') FROM autonomous_tasks_v1
+            "SELECT id,json_extract(stored,'$.record.title'),COALESCE(json_extract(stored,'$.record.state') IN ('ready','cancelling','cancelled'),0) FROM autonomous_tasks_v1
              WHERE EXISTS(SELECT 1 FROM json_each(stored,'$.record.steps') step
                           WHERE json_extract(step.value,'$.chat_id')=?1)",
             [chat_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?,row.get(2)?)),
         )
         .optional()?)
 }
@@ -192,20 +181,33 @@ pub(crate) fn gate_in(
     catalog: &ModelCatalog,
     now: i64,
 ) -> StateResult<SpendGate> {
-    if turn.keys.is_empty() {
-        return Ok(SpendGate::Clear(Vec::new()));
-    }
-    let Some((task_id, quest)) = task_of_chat(db, turn.chat_id)? else {
+    let Some((task_id, quest, has_ended)) = task_of_chat(db, turn.chat_id)? else {
         return Ok(SpendGate::Clear(Vec::new()));
     };
+    if has_ended {
+        return Ok(SpendGate::Held("this quest has ended".into()));
+    }
     let mut approved = Vec::new();
     let mut held = Vec::new();
-    for (provider, revision) in needed_keys(turn, catalog) {
-        let id = request_id(turn, provider, revision)?;
+    let keys = needed_keys(turn, catalog);
+    db.execute(
+        "DELETE FROM spend_requests_v1 WHERE state='pending' AND task_id=?1 AND chat_id=?2
+         AND (agent_id<>?3 OR model<>?4 OR NOT EXISTS (
+             SELECT 1 FROM json_each(?5) k WHERE json_extract(k.value,'$[0]')=provider
+                 AND json_extract(k.value,'$[1]')=credential_revision))",
+        params![
+            task_id,
+            turn.chat_id,
+            turn.agent_id,
+            turn.model.unwrap_or_default(),
+            serde_json::to_string(&keys)?
+        ],
+    )?;
+    for (provider, revision) in keys {
         let found: Option<(String, String)> = db
             .query_row(
-                "SELECT state,detail FROM spend_requests_v1 WHERE id=?1",
-                [&id],
+                "SELECT state,detail FROM spend_requests_v1 WHERE task_id=?1 AND agent_id=?2 AND provider=?3 AND credential_revision=?4 AND model=?5 AND state<>'consumed'",
+                params![task_id, turn.agent_id,provider,revision,turn.model.unwrap_or_default()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -225,6 +227,7 @@ pub(crate) fn gate_in(
                         "{MAX_PENDING} spend requests already wait for the owner"
                     )));
                 }
+                let id = format!("spend-{}", Uuid::new_v4().simple());
                 let provider_name = known_provider(provider)
                     .map_or_else(|| provider.clone(), |provider| provider.name);
                 let model = turn.model.map(str::to_owned);
@@ -268,16 +271,13 @@ pub(crate) fn gate_in(
             }
         };
         match state {
-            SpendState::Approved => approved.push(id),
+            SpendState::Approved => approved.push((provider.clone(), revision.clone())),
             SpendState::Pending => held.push(waiting_words(&card)),
             SpendState::Declined => held.push(format!(
-                "the owner declined spending on the {} key for this stage",
+                "the owner declined spending on the {} key for this quest",
                 card.provider_name
             )),
-            SpendState::Consumed => held.push(format!(
-                "the owner's yes to spending on the {} key was already used by an earlier start",
-                card.provider_name
-            )),
+            SpendState::Consumed => unreachable!("completed quests are excluded"),
         }
     }
     Ok(if held.is_empty() {
@@ -285,21 +285,6 @@ pub(crate) fn gate_in(
     } else {
         SpendGate::Held(held.join("; "))
     })
-}
-
-pub(crate) fn consume_in(db: &Connection, ids: &[String], now: i64) -> StateResult<()> {
-    for id in ids {
-        let changed = db.execute(
-            "UPDATE spend_requests_v1 SET state='consumed',consumed_at_ms=?2 WHERE id=?1 AND state='approved'",
-            params![id, now],
-        )?;
-        if changed != 1 {
-            return Err(StateError::Conflict(
-                "the owner's yes to this spend was already used by another start".into(),
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) enum Decision {
@@ -522,7 +507,7 @@ mod tests {
         }
     }
 
-    fn cleared(gate: SpendGate) -> Vec<String> {
+    fn cleared(gate: SpendGate) -> Vec<(String, String)> {
         match gate {
             SpendGate::Clear(approved) => approved,
             SpendGate::Held(reason) => panic!("the stage was held: {reason}"),
@@ -564,7 +549,7 @@ mod tests {
         let keys = [key("billing", "r1")];
 
         held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
-        held(gate(&db, "stage-1", "turn-1", Some("maker/m"), &keys));
+        held(gate(&db, "stage-2", "turn-1", Some("maker/m"), &keys));
 
         let mut every = requests_in(&db, false).unwrap();
         every.sort_by_key(|request| request.card.model.clone());
@@ -595,51 +580,24 @@ mod tests {
     }
 
     #[test]
-    fn an_allowed_request_starts_one_stage_once() {
+    fn approval_follows_the_quest_across_chats_and_turns_but_not_keys_models_or_quests() {
         let db = database();
-        let keys = [key("billing", "r1")];
-        held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
-        let id = only_request(&db).card.id;
-
-        assert!(matches!(
-            decide_in(&db, &id, true, "owner", 11).unwrap(),
-            Decision::Done
-        ));
-        let approved = cleared(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
-        consume_in(&db, &approved, 12).unwrap();
-        let again = consume_in(&db, &approved, 13).unwrap_err();
-        let after = held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
-
-        assert_eq!(approved, [id]);
-        assert!(matches!(again, StateError::Conflict(_)), "{again}");
-        assert!(after.contains("already used"), "{after}");
-        assert_eq!(only_request(&db).state, SpendState::Consumed);
-    }
-
-    #[test]
-    fn an_approval_funds_no_other_stage_key_model_or_turn() {
-        let db = database();
+        quest(&db, "quest-2", &["next"]);
         let keys = [key("billing", "r1")];
         held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
         let id = only_request(&db).card.id;
         decide_in(&db, &id, true, "owner", 11).unwrap();
 
-        for (chat, turn, model, keys) in [
-            ("stage-2", "turn-1", Some("m"), [key("billing", "r1")]),
-            ("stage-1", "turn-1", Some("m"), [key("billing", "r2")]),
-            ("stage-1", "turn-1", None, [key("billing", "r1")]),
-            ("stage-1", "turn-2", Some("m"), [key("billing", "r1")]),
-        ] {
-            held(gate(&db, chat, turn, model, &keys));
-        }
+        let stage = gate(&db, "stage-2", "turn-2", Some("m"), &keys);
+        let changed = gate(&db, "stage-2", "turn-2", Some("m"), &[key("billing", "r2")]);
+        let model = gate(&db, "stage-2", "turn-2", None, &keys);
+        let other = gate(&db, "next", "turn-1", Some("m"), &keys);
 
-        let pending = requests_in(&db, true).unwrap();
-        assert_eq!(pending.len(), 4);
-        assert!(pending.iter().all(|request| request.card.id != id));
-        assert_eq!(
-            cleared(gate(&db, "stage-1", "turn-1", Some("m"), &keys)),
-            [id]
-        );
+        assert_eq!(cleared(stage), keys);
+        held(changed);
+        held(model);
+        held(other);
+        assert_eq!(requests_in(&db, true).unwrap().len(), 2);
     }
 
     #[test]
@@ -659,7 +617,7 @@ mod tests {
         assert!(matches!(missing, Decision::Missing));
         assert_eq!(
             reason,
-            "the owner declined spending on the billing key for this stage"
+            "the owner declined spending on the billing key for this quest"
         );
         assert_eq!(only_request(&db).state, SpendState::Declined);
     }

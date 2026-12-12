@@ -242,8 +242,7 @@ impl EnvironmentService {
                 VariableKind::Plain { value }
             }
             (Some(WrittenValue::Secret(value)), _) => {
-                self.writable().await?;
-                self.secrets.write(&address, &value).await?;
+                self.change_secret(&address, Some(&value)).await?;
                 VariableKind::Secret
             }
             (None, Some(stored)) if stored.is_secret() == write.is_secret => stored.kind.clone(),
@@ -257,8 +256,7 @@ impl EnvironmentService {
                 let value = SecretValue::new(value.clone()).map_err(|_| {
                     EnvironmentError::Invalid(format!("{name} has no value to keep as a secret"))
                 })?;
-                self.writable().await?;
-                self.secrets.write(&address, &value).await?;
+                self.change_secret(&address, Some(&value)).await?;
                 VariableKind::Secret
             }
             (None, Some(_)) => {
@@ -275,8 +273,7 @@ impl EnvironmentService {
         if matches!(kind, VariableKind::Plain { .. })
             && stored.as_ref().is_some_and(Variable::is_secret)
         {
-            self.writable().await?;
-            self.secrets.delete(&address).await?;
+            self.change_secret(&address, None).await?;
         }
         let saved = Variable {
             scope: scope.key(),
@@ -324,9 +321,7 @@ impl EnvironmentService {
             .await?
             .ok_or_else(|| EnvironmentError::NotFound(format!("variable {name}")))?;
         if stored.is_secret() {
-            self.writable().await?;
-            self.secrets
-                .delete(&SecretAddress::variable(&scope.key(), name))
+            self.change_secret(&SecretAddress::variable(&scope.key(), name), None)
                 .await?;
         }
         let (scope_key, owned) = (scope.key(), name.to_owned());

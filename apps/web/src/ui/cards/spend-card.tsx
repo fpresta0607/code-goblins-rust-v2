@@ -32,7 +32,7 @@ function spendFacts(card: SpendOwnerCard): CardFact[] {
     { icon: "key", text: <bdi className="min-w-0 font-semibold wrap-anywhere">{card.provider_name}</bdi> },
     { icon: "task", text: <bdi className="min-w-0 wrap-anywhere">{card.quest}</bdi> },
     { icon: price ? "gauge" : "warning", tone: price ? undefined : "waiting", text: <bdi className="min-w-0 wrap-anywhere">{`${model}, ${price ?? "price unknown"}`}</bdi> },
-    { icon: "shield", text: "Allow covers this stage only" },
+    { icon: "shield", text: "Allow covers this quest with this agent, key and model" },
   ];
 }
 
