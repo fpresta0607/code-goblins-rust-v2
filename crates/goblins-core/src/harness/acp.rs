@@ -900,6 +900,34 @@ async fn resolve_permission(
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+async fn create_terminal(
+    authority: &crate::harness::terminal::Authority,
+    request: agent_client_protocol::v1::schema::CreateTerminalRequest,
+    output: &Mutex<AcpOutput>,
+    directory: &Path,
+    active: &AtomicBool,
+    held: &AtomicBool,
+) -> anyhow::Result<tokio::process::Child> {
+    let (command, permission) = {
+        let state = output
+            .lock()
+            .map_err(|_| anyhow::anyhow!("terminal session unavailable"))?;
+        anyhow::ensure!(
+            active.load(Ordering::Acquire)
+                && state.journal.session_id.as_deref() == Some(request.session_id.0.as_ref()),
+            "inactive terminal session"
+        );
+        authority.prepare(request, &state.journal.scrubber)?
+    };
+    let response = resolve_permission(&permission, output, directory, active, held, true).await;
+    anyhow::ensure!(
+        active.load(Ordering::Acquire) && !directory.join(CANCEL_REQUEST).try_exists()?,
+        "terminal cancelled"
+    );
+    command.spawn(response)
+}
+
 pub(crate) struct SessionSettings {
     pub options: Vec<SessionConfigOption>,
     pub modes: Option<SessionModeState>,
@@ -1842,6 +1870,68 @@ mod tests {
             }),
             request,
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn terminal_requires_its_own_live_durable_decision() {
+        use crate::harness::terminal::{Authority, tests::descriptor};
+        use agent_client_protocol::v1::schema::CreateTerminalRequest;
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let authority = Authority::new(&descriptor(folder.path())).unwrap();
+        let (output, _) = permission_fixture(root.path());
+        let active = AtomicBool::new(true);
+        let held = AtomicBool::new(false);
+        let create = |session: &str| {
+            create_terminal(
+                &authority,
+                CreateTerminalRequest::new(session.to_owned(), "pwd"),
+                &output,
+                root.path(),
+                &active,
+                &held,
+            )
+        };
+        assert!(create("foreign").await.is_err());
+        let owner = async {
+            let request = loop {
+                if let Some(request) = permission::pending(root.path(), "turn").unwrap().pop() {
+                    break request;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert!(request.title.contains("/usr/bin/pwd"));
+            permission::answer(
+                root.path(),
+                "turn",
+                &request.id,
+                permission::PermissionDecision {
+                    option_index: Some(0),
+                },
+                true,
+            )
+            .unwrap();
+        };
+        let (child, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(create("session"), owner)
+        })
+        .await
+        .unwrap();
+        let result = child.unwrap().wait_with_output().await.unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap().trim(),
+            folder.path().to_str().unwrap()
+        );
+        assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
+        active.store(false, Ordering::Release);
+        assert!(create("session").await.is_err());
     }
 
     #[tokio::test]

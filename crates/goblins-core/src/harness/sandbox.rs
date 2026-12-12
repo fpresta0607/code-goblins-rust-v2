@@ -1051,19 +1051,47 @@ fn product_arguments(snapshot: &Path) -> Vec<String> {
     args
 }
 
-fn product_program(command: Vec<String>) -> Vec<String> {
-    let mut program = vec![
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn terminal_launch(program: &Path, cwd: &Path, argv: Vec<String>) -> SandboxedCommand {
+    let mut args = sized_arguments(SandboxNetwork::Disabled, true, Some(PRODUCT_TMP_BYTES));
+    args.extend([
+        "--disable-userns".into(),
+        "--clearenv".into(),
+        "--dir".into(),
+        INSTALL_HOME.into(),
+    ]);
+    home_arguments(&mut args, Path::new(INSTALL_HOME));
+    args.extend([
+        "--setenv".into(),
+        "PATH".into(),
+        "/usr/bin:/bin".into(),
+        "--chdir".into(),
+        cwd.to_string_lossy().into_owned(),
+    ]);
+    let mut command = process_limits();
+    command.extend(argv);
+    SandboxedCommand::contained(program.to_owned(), args, command, true)
+}
+
+fn process_limits() -> Vec<String> {
+    vec![
         "/usr/bin/prlimit".to_owned(),
         format!("--nproc={PRODUCT_PROCESSES}"),
         format!("--as={PRODUCT_ADDRESS_SPACE_BYTES}"),
         format!("--fsize={PRODUCT_FILE_BYTES}"),
         format!("--nofile={PRODUCT_OPEN_FILES}"),
         "--".to_owned(),
+    ]
+}
+
+fn product_program(command: Vec<String>) -> Vec<String> {
+    let mut program = process_limits();
+    program.extend([
         "/bin/sh".to_owned(),
         "-c".to_owned(),
         format!("echo {PRODUCT_STARTED} >&2; exec \"$@\""),
         "goblins-product".to_owned(),
-    ];
+    ]);
     program.extend(command);
     program
 }

@@ -93,6 +93,14 @@ mod bubblewrap {
 
     impl SandboxedCommand {
         pub(crate) fn launcher(&self, variables: &[(&str, &str)]) -> Result<Command> {
+            self.launch_with_mounts(variables, Vec::new())
+        }
+
+        pub(in crate::harness) fn launch_with_mounts(
+            &self,
+            variables: &[(&str, &str)],
+            mounts: Vec<(std::fs::File, std::path::PathBuf, bool)>,
+        ) -> Result<Command> {
             let mut args = self.args[..self.options_end].to_vec();
             for (name, value) in variables {
                 if crate::child_process::steers_the_loader(name)
@@ -105,6 +113,19 @@ mod bubblewrap {
                 args.extend(["--setenv".into(), (*name).into(), (*value).into()]);
             }
             let mut files = Vec::new();
+            for (file, target, writable) in mounts {
+                args.extend([
+                    if writable {
+                        "--bind-fd"
+                    } else {
+                        "--ro-bind-fd"
+                    }
+                    .into(),
+                    file.as_raw_fd().to_string(),
+                    target.to_string_lossy().into_owned(),
+                ]);
+                files.push(OwnedFd::from(file));
+            }
             for (target, text) in &self.context_files {
                 let file = memory_file(text.as_bytes())?;
                 args.extend([

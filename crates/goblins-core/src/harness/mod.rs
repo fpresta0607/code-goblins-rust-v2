@@ -22,6 +22,8 @@ pub(crate) use sandbox::{
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;
 mod steering;
+#[cfg(all(test, target_os = "linux"))]
+mod terminal;
 mod tool_stores;
 pub use tool_stores::{ToolStore, ToolStoreSource};
 mod types;
