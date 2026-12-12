@@ -74,10 +74,10 @@ export function questState(task: Pick<TaskRecord, "state" | "waiting_reason">, g
   return "idle";
 }
 
-function latestGoblinStep(task: TaskRecord): TaskRecord["steps"][number] | undefined {
+function latestGoblinStep(task: TaskRecord, chatId?: string): TaskRecord["steps"][number] | undefined {
   let latest: TaskRecord["steps"][number] | undefined;
   for (const step of task.steps) {
-    if (step.chat_id) latest = step;
+    if (step.chat_id && (chatId === undefined || step.chat_id === chatId)) latest = step;
   }
   return latest;
 }
@@ -90,7 +90,8 @@ function stageRole(step: TaskRecord["steps"][number] | undefined): CrewRole {
   return step ? roleForStage(step.kind) : "neutral";
 }
 
-export function questMember(task: TaskRecord, sources: CrewSources, role: CrewRole = stageRole(task.steps.at(-1))): CrewMember {
+export function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
+  const role = stageRole(task.steps.at(-1));
   const step = latestGoblinStep(task);
   const chat = sources.chats.find((candidate) => candidate.id === step?.chat_id);
   const goblinState = chat ? chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)) : null;
@@ -108,36 +109,47 @@ export function questMember(task: TaskRecord, sources: CrewSources, role: CrewRo
   };
 }
 
-function goblinMember(chat: Chat, sources: CrewSources): CrewMember {
-  const role = roleForChat(chat.id, sources.ceo, sources.tasks);
+function goblinMember(chat: Chat, sources: CrewSources, quest: TaskRecord | undefined): CrewMember {
+  const role = quest ? stageRole(latestGoblinStep(quest, chat.id)) : roleForChat(chat.id, sources.ceo, sources.tasks);
+  const isHeldHere = quest && isHeld(quest.waiting_reason) && latestGoblinStep(quest)?.chat_id === chat.id;
+  const project = quest ? sources.projects.find((candidate) => candidate.id === quest.project_id) : projectForChat(chat, [...sources.projects]);
   return {
     id: `goblin:${chat.id}`,
     chatId: chat.id,
-    questId: null,
+    questId: quest?.id ?? null,
     persona: personaForRole(role),
-    state: chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)),
-    title: chat.title || "Untitled",
+    state: chatState(chat, sources.isFresh, isHeldHere || sources.waitingChatIds.includes(chat.id)),
+    title: quest?.title ?? (chat.title || "Untitled"),
     goblinName: role === "ceo" ? null : (chat.name ?? null),
     roleName: ROLE_LABEL[role],
-    repository: projectForChat(chat, [...sources.projects])?.name ?? null,
+    repository: project?.name ?? null,
     harness: chat.kind,
   };
 }
 
-/** One row per quest still in play, then one per goblin working outside a quest. Newest first. */
 export function buildCrew(sources: CrewSources): CrewMember[] {
-  const quests = sources.tasks.filter(isQuestInPlay);
-  const questChatIds = new Set(quests.flatMap((task) => task.steps.flatMap((step) => (step.chat_id ? [step.chat_id] : []))));
-  const goblins = sources.chats.filter((chat) => {
-    if (chat.id === sources.ceo?.chat_id || questChatIds.has(chat.id)) return false;
-    const activity = sessionActivity(chat, true);
-    const isLive = activity !== "Idle" && activity !== "Cancelled";
-    return isLive || sources.nowMs - chat.updated_at_ms < RECENT_WINDOW_MS;
-  });
-  const rows = [
-    ...quests.map((task) => ({ createdAtMs: task.created_at_ms, member: questMember(task, sources) })),
-    ...goblins.map((chat) => ({ createdAtMs: chat.created_at_ms, member: goblinMember(chat, sources) })),
-  ];
+  const rows: { createdAtMs: number; member: CrewMember }[] = [];
+  const chatIds = new Set(sources.chats.map((chat) => chat.id));
+  const questByChat = new Map<string, TaskRecord>();
+  for (const quest of sources.tasks) {
+    if (!isQuestInPlay(quest)) continue;
+    let hasSession = false;
+    for (const { chat_id } of quest.steps) {
+      if (!chat_id || !chatIds.has(chat_id)) continue;
+      hasSession = true;
+      if (!questByChat.has(chat_id)) questByChat.set(chat_id, quest);
+    }
+    if (!hasSession) rows.push({ createdAtMs: quest.created_at_ms, member: questMember(quest, sources) });
+  }
+  for (const chat of sources.chats) {
+    if (chat.id === sources.ceo?.chat_id) continue;
+    const quest = questByChat.get(chat.id);
+    if (!quest && sources.nowMs - chat.updated_at_ms >= RECENT_WINDOW_MS) {
+      const activity = sessionActivity(chat, true);
+      if (activity === "Idle" || activity === "Cancelled") continue;
+    }
+    rows.push({ createdAtMs: chat.created_at_ms, member: goblinMember(chat, sources, quest) });
+  }
   return rows.sort((a, b) => b.createdAtMs - a.createdAtMs || a.member.id.localeCompare(b.member.id)).map((row) => row.member);
 }
 
@@ -145,16 +157,17 @@ export function buildCrew(sources: CrewSources): CrewMember[] {
 export function memberForChat(chatId: string, sources: CrewSources): CrewMember | null {
   const chat = sources.chats.find((candidate) => candidate.id === chatId);
   if (!chat) return null;
-  const quest = sources.tasks.find((task) => task.state !== "cancelled" && latestGoblinStep(task)?.chat_id === chatId);
-  return quest ? questMember(quest, sources, stageRole(latestGoblinStep(quest))) : goblinMember(chat, sources);
+  const quest = sources.tasks.find((task) => isQuestInPlay(task) && task.steps.some((step) => step.chat_id === chatId));
+  return goblinMember(chat, sources, chatId === sources.ceo?.chat_id ? undefined : quest);
 }
 
-export type CrewSquare = { member: CrewMember; face: SquareFace | null; step: string | null };
+export type CrewSquare = { member: CrewMember & { chatId: string }; face: SquareFace | null; step: string | null };
 
 export function crewSquares(crew: readonly CrewMember[], chats: readonly Chat[], faces: ReadonlyMap<string, SquareFace | null>): CrewSquare[] {
-  return [...crew].reverse().map((member) => {
-    const chat = chats.find((candidate) => candidate.id === member.chatId);
-    return { member, face: (member.chatId && faces.get(member.chatId)) || null, step: chat ? currentStep(chat) : null };
+  const chatsById = new Map(chats.map((chat) => [chat.id, chat]));
+  return [...crew].reverse().flatMap((member) => {
+    const chat = member.chatId === null ? undefined : chatsById.get(member.chatId);
+    return chat ? [{ member: { ...member, chatId: chat.id }, face: faces.get(chat.id) ?? null, step: currentStep(chat) }] : [];
   });
 }
 
