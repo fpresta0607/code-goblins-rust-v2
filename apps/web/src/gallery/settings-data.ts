@@ -16,6 +16,8 @@ import {
   MODELS,
   PLAYBOOKS,
   PROJECTS,
+  ARCHIVE_LISTING,
+  ARCHIVED_CHAT,
   STORAGE,
   UPDATES_NONE,
   UPDATES_TWO,
@@ -40,6 +42,8 @@ const everySection = <State extends Loadable<never>>(state: State): SettingsData
   connectors: state,
   playbooks: state,
   storage: state,
+  archive: state,
+  archivedItem: state,
   diagnostics: state,
 });
 
@@ -58,6 +62,8 @@ export const SETTINGS_FULL: SettingsData = {
   connectors: ready(CONNECTORS),
   playbooks: ready(PLAYBOOKS),
   storage: ready(STORAGE),
+  archive: ready(ARCHIVE_LISTING),
+  archivedItem: ready(ARCHIVED_CHAT),
   diagnostics: ready(DOCTOR),
 };
 
@@ -76,6 +82,8 @@ export const SETTINGS_EMPTY: SettingsData = {
   connectors: ready([]),
   playbooks: ready([]),
   storage: ready({ ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0 })) }),
+  archive: ready({ chat: { units: [], next: null }, turns: { units: [], next: null } }),
+  archivedItem: LOADING,
   diagnostics: ready({ ...DOCTOR, harnesses: [] }),
 };
 

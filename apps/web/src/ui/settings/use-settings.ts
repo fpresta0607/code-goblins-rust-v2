@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import type { SettingsClient } from "../../settings-api";
+import { ARCHIVE_KINDS, type SettingsClient } from "../../settings-api";
+import { archiveKey, kindsWithMore, withPage, type ArchiveListing } from "../archive-rules";
 import { mergeEnvironment } from "../environment-rules";
 import { useOperationPress } from "../../use-operation-press";
 import { mapLoadable, type Loadable } from "../loadable";
@@ -20,7 +21,7 @@ type LiveSettings = {
 /** Settings from the running engine. Data the engine does not serve yet stays "unavailable",
     and a press is sent once under its own operation: a failure is shown, never retried by itself. */
 export function useSettings(client: SettingsClient, openTerminal: (sessionId: string) => void): LiveSettings {
-  const [view, setView] = useState<SettingsView>({ openAccountId: null, isMoreAgentsOpen: false, scope: { kind: "all_projects" } });
+  const [view, setView] = useState<SettingsView>({ openAccountId: null, isMoreAgentsOpen: false, scope: { kind: "all_projects" }, openArchived: null });
   const operation = useOperationPress<SettingsSection>();
   const [now, setNow] = useState(() => Date.now());
   const projectId = view.scope.kind === "project" ? view.scope.project_id : null;
@@ -43,6 +44,15 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
   const connectors = useLoadable(client.connectors, "connectors");
   const playbooks = useLoadable(client.playbooks, "playbooks");
   const storage = useLoadable(client.storage, "storage");
+  const archive = useLoadable(async (signal): Promise<ArchiveListing> => {
+    const [chat, turns] = await Promise.all(ARCHIVE_KINDS.map((kind) => client.archivedPage(kind, null, signal)));
+    return { chat, turns };
+  }, "archive");
+  const openArchived = view.openArchived;
+  const archivedItem = useLoadable(
+    openArchived === null ? null : (signal) => client.archived(openArchived.kind, openArchived.id, signal),
+    `archived:${openArchived === null ? "" : archiveKey(openArchived)}`,
+  );
   const diagnostics = useLoadable(client.doctor, "diagnostics");
 
   const shared = sharedEnvironment.state;
@@ -70,6 +80,8 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
     connectors: connectors.reload,
     playbooks: playbooks.reload,
     storage: storage.reload,
+    archive: archive.reload,
+    archivedItem: archivedItem.reload,
     diagnostics: diagnostics.reload,
   };
 
@@ -133,6 +145,23 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
       }),
     onSetStorageLimit: (bytes) => press("storage", `limit:${bytes}`, async () => storage.replace(await client.setStorageLimit(bytes))),
     onClearStorage: () => press("storage", "clear", async (operationId) => storage.replace(await client.clearStorage(operationId))),
+    onOpenArchived: (ref) => setView((current) => ({ ...current, openArchived: ref })),
+    onMoreArchive: () => {
+      if (archive.state.status !== "ready") return;
+      const shown = archive.state.data;
+      press("archive", "more", async () => {
+        let listing = shown;
+        for (const kind of kindsWithMore(shown)) listing = withPage(listing, kind, await client.archivedPage(kind, shown[kind].next));
+        archive.replace(listing);
+      });
+    },
+    onDeleteArchive: (throughMonth) =>
+      press("archive", `delete:${throughMonth}`, async (operationId) => {
+        await client.deleteArchive(operationId, throughMonth);
+        setView((current) => ({ ...current, openArchived: null }));
+        archive.reload();
+        storage.reload();
+      }),
   };
 
   const data: SettingsData = {
@@ -149,6 +178,8 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
     connectors: connectors.state,
     playbooks: playbooks.state,
     storage: storage.state,
+    archive: archive.state,
+    archivedItem: archivedItem.state,
     diagnostics: diagnostics.state,
   };
 
