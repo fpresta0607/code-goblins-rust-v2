@@ -17,6 +17,7 @@ export function windowTitle(waitingCount: number): string {
 }
 
 export function announcementKey(decision: Decision): string {
+  if (decision.kind === "event" && decision.card.kind === "review") return `${decision.id}:awaiting_owner`;
   if (decision.kind === "landing") return `${decision.id}:${decision.landing.need}`;
   if (decision.kind === "sign-in") return `${decision.id}:${decision.card.created_at_ms}`;
   return decision.id;
@@ -46,6 +47,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
       return { title: summary.title, body: questionCopy(decision.question.prompt).question };
     case "plan":
       return { title: summary.persona === "ceo" ? "CEO" : "Goblin", body: summary.title };
+    case "event":
     case "permission":
     case "approval":
     case "decision-model":

@@ -1,5 +1,5 @@
 import type { DecisionModel, ModelCard } from "./decision-model-api";
-import type { BudgetCard, ElicitationCard, KeyCard, SignInCard, UnreadableCard } from "./owner-cards-api.ts";
+import type { BudgetCard, EventCard, ElicitationCard, KeyCard, SignInCard, UnreadableCard } from "./owner-cards-api.ts";
 import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
@@ -17,6 +17,7 @@ export type Decision =
   | { kind: "elicitation"; id: string; createdAtMs: number; card: ElicitationCard }
   | { kind: "budget"; id: string; createdAtMs: number; card: BudgetCard }
   | { kind: "unreadable"; id: string; createdAtMs: number; card: UnreadableCard }
+  | { kind: "event"; id: string; createdAtMs: number; card: EventCard }
   | { kind: "landing"; id: string; landing: LandingNeed };
 
 export type ModelProposal = { card: ModelCard; model: DecisionModel };
@@ -36,6 +37,7 @@ export type DecisionSources = {
   elicitations: readonly ElicitationCard[];
   budgets: readonly BudgetCard[];
   unreadables: readonly UnreadableCard[];
+  events: readonly EventCard[];
 };
 
 const byAge = (a: TimedDecision, b: TimedDecision) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id);
@@ -68,23 +70,31 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
   const elicitations = sources.elicitations.map((card): TimedDecision => ({ kind: "elicitation", id: `elicitation:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const budgets = sources.budgets.map((card): TimedDecision => ({ kind: "budget", id: `budget:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const unreadables = sources.unreadables.map((card): TimedDecision => ({ kind: "unreadable", id: `unreadable:${card.id}`, createdAtMs: card.created_at_ms, card }));
-  const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
-  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards, ...signIns, ...keys, ...elicitations, ...budgets, ...unreadables].sort(byAge), ...landings];
+  const events = sources.events
+    .map((card): Extract<Decision, { kind: "event" }> => ({ kind: "event", id: card.kind === "review" ? `landing:${card.entry_id}` : card.id, createdAtMs: card.created_at_ms, card }))
+    .sort(byAge);
+  const reviews = new Set(sources.events.flatMap((card) => card.kind === "review" ? [card.entry_id] : []));
+  const landings = sources.landings.filter((landing) => !reviews.has(landing.entry.id)).map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
+  return [
+    ...permissions,
+    ...[...questions, ...approvals, ...plans, ...modelCards, ...signIns, ...keys, ...elicitations, ...budgets, ...unreadables].sort(byAge),
+    ...events.filter(({ card }) => card.kind !== "shipped"),
+    ...landings,
+    ...events.filter(({ card }) => card.kind === "shipped"),
+  ];
 }
 
 function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {
   return { kind: "plan", id: `plan:${proposal.id}`, createdAtMs: proposal.created_at_ms, proposal };
 }
 
-export function commandCenterCards(queue: readonly Decision[], proposals: readonly PortfolioProposalSummary[], pinnedId: string | null, lastPosition: number): readonly Decision[] {
-  if (pinnedId === null || queue.some((decision) => decision.id === pinnedId)) return queue;
+export function commandCenterCards(queue: readonly Decision[], proposals: readonly PortfolioProposalSummary[], pinnedId: string | null): readonly Decision[] {
+  if (pinnedId === null || queue.length > 0) return queue;
   const answered = proposals
     .filter((proposal) => proposal.state !== "pending")
     .map(planDecision)
     .find((decision) => decision.id === pinnedId);
-  if (!answered) return queue;
-  const position = Math.max(0, Math.min(lastPosition, queue.length));
-  return [...queue.slice(0, position), answered, ...queue.slice(position)];
+  return answered ? [answered] : queue;
 }
 
 /** Keeps the owner on the same card while others resolve around it. */

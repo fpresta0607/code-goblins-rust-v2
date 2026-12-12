@@ -4230,6 +4230,17 @@ mod tests {
         attachments.sweep(NOW).await.unwrap();
         assert!(!root.join("attachments/shop").join(&own).exists());
         assert!(root.join("attachments/shop").join(&shared).is_file());
+        let sent = crate::attachments::sent_files(&store, &root, "anchor", None, Vec::new())
+            .await
+            .unwrap();
+        assert!(sent.is_empty());
+
+        store
+            .call(|db, _| crate::attachments::release_in(db, "anchor", "turn-1"))
+            .await
+            .unwrap();
+        attachments.sweep(NOW).await.unwrap();
+        assert!(!root.join("attachments/shop").join(&shared).exists());
     }
 
     #[tokio::test]

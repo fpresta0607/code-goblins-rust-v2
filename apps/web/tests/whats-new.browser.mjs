@@ -158,6 +158,20 @@ try {
   await nextPolls(waiting.page);
   await expect(waiting.note, "the note never opens while a card waits for the owner").toHaveCount(0);
   assert.equal(await waiting.page.evaluate((key) => localStorage.getItem(key), SEEN_VERSION_KEY), null, "a held note is not marked seen");
+  const waitingCrew = waiting.page.getByRole("complementary", { name: "Crew" });
+  await waitingCrew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
+  const selected = waiting.page.locator('[data-feature="question-card"] [role="radio"][aria-checked="true"]');
+  await expect(selected).toContainText("Run checks");
+  await waitingCrew.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = waiting.page.getByRole("region", { name: "Settings", exact: true });
+  await openSettingsSection(settings, "About");
+  await settings.getByRole("button", { name: /^What's new/ }).click();
+  await expect(waiting.note).toBeVisible();
+  await waiting.page.evaluate(() => document.activeElement.blur());
+  await waiting.page.keyboard.press("2");
+  await expect(selected).toContainText("Run checks");
+  await waiting.page.keyboard.press("Escape");
+  await expect(waiting.note).toHaveCount(0);
   waiting.served.question.answer = { kind: "skip" };
   await expect(waiting.note, "once nothing waits the note opens").toBeVisible();
 

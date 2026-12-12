@@ -53,7 +53,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], budgets: [], unreadables: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], budgets: [], unreadables: [], events: [], ...parts });
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
@@ -101,6 +101,36 @@ test("landings that need the owner wait after every timed card, in the order the
   );
 });
 
+test("a parked landing and its review are one decision with the same navigation target", () => {
+  const review = { kind: "review", id: "review-search", entry_id: "land-search", project_id: "atlas", task_id: "search", title: "Search", head: "a".repeat(40), gate_id: "checks", sha256: "b".repeat(64), created_at_ms: NOW } as const;
+  const queue = buildDecisionQueue(sources({ events: [review], landings: [landing("land-search", "awaiting_owner")] }), NOW);
+  assert.deepEqual(queue, [{ kind: "event", card: review, id: "landing:land-search", createdAtMs: NOW }]);
+});
+
+test("an old shipped quest waits behind a new critical review and a failed landing", () => {
+  const queue = ids({
+    events: [
+      { kind: "shipped", id: "notice-landed-old", task_id: "old", title: "Done", created_at_ms: 1 },
+      { kind: "review", id: "review-new", entry_id: "new", project_id: "atlas", task_id: "search", title: "Search", head: "a".repeat(40), gate_id: "checks", sha256: "b".repeat(64), created_at_ms: NOW },
+    ],
+    landings: [landing("failed", "failed")],
+  });
+  assert.deepEqual(queue, ["landing:new", "landing:failed", "notice-landed-old"]);
+});
+
+test("budget cards, reviews and landings all wait before shipped notices", () => {
+  const budget = { kind: "budget_spent" as const, id: "budget-fix", task_id: "fix", project_id: "atlas", title: "Fix the parser", repairs: 2, why: "Its checking allows 2 automatic repairs and all of them are used.", created_at_ms: NOW };
+  const queue = ids({
+    budgets: [budget],
+    events: [
+      { kind: "shipped", id: "notice-landed-old", task_id: "old", title: "Done", created_at_ms: 1 },
+      { kind: "review", id: "review-new", entry_id: "new", project_id: "atlas", task_id: "search", title: "Search", head: "a".repeat(40), gate_id: "checks", sha256: "b".repeat(64), created_at_ms: NOW },
+    ],
+    landings: [landing("failed", "failed")],
+  });
+  assert.deepEqual(queue, ["budget:budget-fix", "landing:new", "landing:failed", "notice-landed-old"]);
+});
+
 test("a landing keeps its card id when its need changes", () => {
   assert.deepEqual(ids({ landings: [landing("land-search", "uncertain")] }), ids({ landings: [landing("land-search", "possible_merge")] }));
 });
@@ -109,7 +139,7 @@ test("a pinned landing stays the card shown when its need changes and it moves",
   const before = buildDecisionQueue(sources({ landings: [landing("land-parked", "awaiting_owner"), landing("land-search", "uncertain")] }), NOW);
   const pinnedId = before[1].id;
   const after = buildDecisionQueue(sources({ landings: [landing("land-search", "possible_merge"), landing("land-parked", "awaiting_owner")] }), NOW);
-  const cards = commandCenterCards(after, [], pinnedId, 1);
+  const cards = commandCenterCards(after, [], pinnedId);
   const shown = cards[cardPosition(cards, pinnedId, 1)];
   assert.equal(shown.kind === "landing" && shown.landing.entry.id, "land-search");
   assert.equal(shown.kind === "landing" && shown.landing.need, "possible_merge");
@@ -154,26 +184,25 @@ test("the pager rests at zero on an empty queue", () => {
   assert.equal(cardPosition([], "question:atlas:gone", 4), 0);
 });
 
-test("an answered plan stays where it was while its card is on screen, and nowhere else", () => {
+test("a plan advances to the next waiting card and only stays visible as the last receipt", () => {
   const declined = proposal("p", { state: "declined", resolved_at_ms: NOW, note: "Two is enough" });
   const proposals = [declined, proposal("other", { state: "approved", resolved_at_ms: NOW })];
   const queue = buildDecisionQueue(sources({ questions: [question("a", { created_at_ms: 1 }), question("b", { created_at_ms: 2 })], proposals }), NOW);
   assert.deepEqual(queue.map((decision) => decision.id), ["question:atlas:a", "question:atlas:b"]);
 
-  const shown = commandCenterCards(queue, proposals, "plan:p", 1);
-  assert.deepEqual(shown.map((decision) => decision.id), ["question:atlas:a", "plan:p", "question:atlas:b"]);
-  assert.deepEqual(shown[1], { kind: "plan", id: "plan:p", createdAtMs: declined.created_at_ms, proposal: declined });
+  const shown = commandCenterCards(queue, proposals, "plan:p");
+  assert.equal(shown, queue);
   assert.equal(cardPosition(shown, "plan:p", 1), 1);
 
-  assert.equal(commandCenterCards(queue, proposals, "question:atlas:a", 0), queue);
-  assert.equal(commandCenterCards(queue, proposals, null, 0), queue);
-  assert.equal(commandCenterCards(queue, proposals, "plan:unknown", 0), queue);
-  assert.deepEqual(commandCenterCards([], proposals, "plan:p", 7).map((decision) => decision.id), ["plan:p"]);
+  assert.equal(commandCenterCards(queue, proposals, "question:atlas:a"), queue);
+  assert.equal(commandCenterCards(queue, proposals, null), queue);
+  assert.equal(commandCenterCards(queue, proposals, "plan:unknown"), queue);
+  assert.deepEqual(commandCenterCards([], proposals, "plan:p").map((decision) => decision.id), ["plan:p"]);
 });
 
 test("a plan sent back with notes stays on screen like any other answer", () => {
   const revising = proposal("p", { state: "revising", resolved_at_ms: NOW, revision: 2 });
-  assert.deepEqual(commandCenterCards([], [revising], "plan:p", 0), [{ kind: "plan", id: "plan:p", createdAtMs: revising.created_at_ms, proposal: revising }]);
+  assert.deepEqual(commandCenterCards([], [revising], "plan:p"), [{ kind: "plan", id: "plan:p", createdAtMs: revising.created_at_ms, proposal: revising }]);
 });
 
 test("a plan proposed again under its ID waits again", () => {
@@ -183,7 +212,7 @@ test("a plan proposed again under its ID waits again", () => {
 test("a plan still waiting is in the queue once, never added again", () => {
   const proposals = [proposal("p")];
   const queue = buildDecisionQueue(sources({ proposals }), NOW);
-  assert.equal(commandCenterCards(queue, proposals, "plan:p", 0), queue);
+  assert.equal(commandCenterCards(queue, proposals, "plan:p"), queue);
 });
 
 const AGE_CASES: readonly (readonly [number, string])[] = [
