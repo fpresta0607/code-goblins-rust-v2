@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -24,10 +26,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -134,22 +135,6 @@ for line in sys.stdin.buffer:
     answer(json.loads(line))
 "#;
 
-fn write_executable(path: &Path, contents: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", "cat > \"$0\" && chmod 500 \"$0\""])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writer
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
-    assert!(writer.wait().unwrap().success());
-}
-
 fn peer_executable() -> PathBuf {
     static PEER_DIRECTORY: OnceLock<TempDir> = OnceLock::new();
     let directory = PEER_DIRECTORY.get_or_init(|| {
@@ -158,7 +143,7 @@ fn peer_executable() -> PathBuf {
             .tempdir()
             .unwrap();
         let executable = directory.path().join("hc-fixture");
-        write_executable(&executable, PEER);
+        support::write_executable(&executable, PEER, "500");
         directory
     });
     directory.path().join("hc-fixture")
@@ -2392,7 +2377,7 @@ async fn every_phone_reachable_owner_route_keeps_outside_work_private() {
     reviewer["capabilities"] = json!(["structured_chat", "review", "resume", "mcp_tools"]);
     document["harnesses"].as_array_mut().unwrap().push(reviewer);
     let server = f.root.path().join("fixture-mcp");
-    write_executable(
+    support::write_executable(
         &server,
         r#"#!/usr/bin/python3
 import json, sys
@@ -2410,6 +2395,7 @@ for line in sys.stdin:
         result = {}
     print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}),flush=True)
 "#,
+        "500",
     );
     document["mcp_servers"] = json!([{"id":"fixture","label":"Fixture","enabled":true,
         "transport":{"kind":"stdio","executable":server},"allowed_tools":["echo","browser_snapshot"],
@@ -4173,13 +4159,14 @@ impl Fixture {
         fs::write(root.path().join("runtime.json"), br#"{"terminals":[]}"#).unwrap();
         let npm = root.path().join("npm");
         let agent = json!(FAKE_AGENT.replace("\r\n", "\n"));
-        write_executable(
+        support::write_executable(
             &npm,
-            &FAKE_NPM.replace("\r\n", "\n").replacen(
+            FAKE_NPM.replace("\r\n", "\n").replacen(
                 "#!/usr/bin/python3\n",
                 &format!("#!/usr/bin/python3\nCHANNEL = None\nAGENT = {agent}\n"),
                 1,
             ),
+            "500",
         );
         let registry = root.path().join("registry.json");
         let listed = json!({"version": "1.0.0", "agents": [{

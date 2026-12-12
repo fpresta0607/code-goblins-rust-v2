@@ -1656,7 +1656,7 @@ async fn acp_fixture_with(
     let path = descriptor(root.path(), "acp", json!({}));
     // The script outgrew the per-argument bound, so the adapter reads it from a file.
     let script = root.path().join("acp-agent.py");
-    fs::write(&script, ACP_FIXTURE).unwrap();
+    support::write_executable(&script, ACP_FIXTURE, "600");
     modify(&path, |value| {
         value["executable"] = json!("/usr/bin/python3");
         value["options"]["acp_arguments"] = json!([script, mode]);
@@ -1877,7 +1877,7 @@ async fn acp_journals_every_session_update_as_a_typed_event() {
 
 async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
     let script = root.join("acp-agent.py");
-    fs::write(&script, ACP_FIXTURE).unwrap();
+    support::write_executable(&script, ACP_FIXTURE, "600");
     let (sessions, chats) = services(root).await;
     chats
         .grant_outside_sandbox("acp-usage", root)
@@ -1919,7 +1919,7 @@ async fn asking_chat(
     mode: &str,
 ) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
     let script = root.join("acp-agent.py");
-    fs::write(&script, ACP_FIXTURE).unwrap();
+    support::write_executable(&script, ACP_FIXTURE, "600");
     let (sessions, chats) = services(root).await;
     chats.grant_outside_sandbox("acp-asks", root).await.unwrap();
     let profile = serde_json::from_value(json!({
@@ -2634,7 +2634,7 @@ async fn a_compaction_report_for_another_turn_is_refused() {
 async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures() {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("acp-agent.py");
-    fs::write(&script, ACP_FIXTURE).unwrap();
+    support::write_executable(&script, ACP_FIXTURE, "600");
     let (sessions, chats) = services(root.path()).await;
     let projects = ProjectService::open(sessions.store.clone(), root.path().join("state"))
         .await
@@ -2756,7 +2756,7 @@ async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures(
 async fn a_picture_an_acp_agent_sent_that_cannot_be_kept_leaves_a_note_on_its_square() {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("acp-agent.py");
-    fs::write(&script, ACP_FIXTURE).unwrap();
+    support::write_executable(&script, ACP_FIXTURE, "600");
     let (sessions, chats) = services(root.path()).await;
     let projects = ProjectService::open(sessions.store.clone(), root.path().join("state"))
         .await
