@@ -494,7 +494,7 @@ That names the release as the goal; it names no merge to `main`, no tag and no d
 The owner session's steps 3 and 4 are merged, so the list "What to start next" below begins at the shows engine.
 CI on `9b36768` was red in three jobs for two causes.
 Both desktop jobs failed one test: `record.rs` compiles only on Unix and kept its own copy of the launch fragment after `connection::launched` gained the shell mark; the fix compares against that function and passed in WSL with 76 desktop tests and a clean lint.
-The desktop crate is outside the workspace and its Unix-only modules never compile on Windows, so a change under `apps/desktop/src-tauri` is checked in WSL before a push with `wsl_desktop_tests.sh` in `C:\dev\.goblins-orchestrator`, which prepares the ignored `runtime`, `icons` and offline files the way the desktop workflow does.
+The desktop crate is outside the workspace and its Unix-only modules never compile on Windows, so a change under `apps/desktop/src-tauri` is checked in WSL before a push with `wsl_desktop_tests.sh` in the orchestrator's local helper folder, which prepares the ignored `runtime`, `icons` and offline files the way the desktop workflow does.
 The job `linux` passed all 24 suites in Chromium and then failed the copy suite in WebKit: Copy on a finished message put the words on the clipboard and the note "Copied" never showed; Firefox runs after WebKit and was not reached.
 The release environment holds every name the release workflow reads, checked by name on December 9: eleven secrets and three settings in `release`, and three settings on the repository.
 Four workers run, each on a local branch in its own worktree, none pushed.
@@ -639,7 +639,7 @@ A worker builds run cards and the cards for an agent's sign-in, a missing key an
 Small things owed: a line in the web's Away report for the act kind `revised_proposal`; the Windows gaps the README names (`gh` not installed by setup, `goblinsd` not on the path inside Ubuntu, the OpenRouter key linking to Pi only when its probe asks); context design steps 6 to 8; the product tester's own copy of the head.
 Questions the owner was asked and has not answered, which must not be asked again unless he raises them: whether to apply the audit's 35 contract rewordings; the fine or the coarse grid for the light theme's wall (the proofs are on `worktree-agent-a9df81aea334f6e73` at `5291d75`, not pushed); whether `v2.0.0-2` may be tagged without asking (his later "complete all remaining work and publish" is read as covering it); and whether to add three ideas from another open source project he pointed at: a look-only scope for a paired phone in 2.0, and an undo for one turn and a frame budget after 2.0.
 He also named the three agents he will use, Codex, Claude on his subscription and Pi with an OpenRouter key, so Codex qualifies on his machine once the qualification run exists and he has signed in.
-Scratch worktrees outside the repository: `C:\dev\.goblins-merge-web` (hand merges, branch `wip/readme-whats-new`) and `C:\dev\.goblins-fix-release`; both can be removed.
+Scratch worktrees outside the repository: one for hand merges (branch `wip/readme-whats-new`) and one for the release fix; both can be removed.
 Near 15:35 Central on December 9 the first signed pre-release was built: the tag `v2.0.0-1` was moved to `ca59b55` on the owner's yes, release run `48402335424` passed every job with its five signing steps approved for that run, and a draft release "Code Goblins 2.0.0-1" holds twelve files: the signed Windows MSI, the notarised Mac disk image and app archive, the Debian package, their update signatures, `preview.json` and `SHA256SUMS`.
 The draft is not published and must not be: its own notes say so, because the Mac app is signed under a person's name.
 The MSI's SHA-256 is `718be72c638a47e797ffc2f6731d4fc9c37cc2822416cae732f34ae929585751`.
@@ -697,7 +697,7 @@ Its snapshot and restore overlap the cloud session's backup and uninstall on pul
 51, 54, 55 and 56 are the cloud sessions' pull requests (`wip/backup-uninstall`, `wip/v1-parity-web`, `wip/root-issues`, `wip/scheduled-asks`); none has been reviewed, and each needs a security review before it merges.
 Three more workers had not reported: the reliability fixes (`worktree-agent-a88b8c652048cfde4`, four commits, in final checks), accounts and usage (`wip/accounts-usage`), and retention with storage limits (`wip/retention`, committing step by step).
 The design proofs are on `worktree-agent-a9df81aea334f6e73` at `5291d75`, not pushed: the light theme's wall drawn in characters, a still character field while a show's picture loads, and one row for every two-way setting; the owner was shown the pictures and asked to pick the fine or the coarse grid, and `DESIGN.md` changes only on his answer, to "The light theme shows the same scenes as a still drawing in small characters, in one ink on the canvas, drawn by a script from the same pixel art."
-The two web pull requests 45 and 46 change the same eleven files, so the second to merge is resolved by hand, keeping both sides; a scratch worktree for that is at `C:\dev\.goblins-merge-web`, and the release fix was made in `C:\dev\.goblins-fix-release`.
+The two web pull requests 45 and 46 change the same eleven files, so the second to merge is resolved by hand, keeping both sides; a scratch worktree was used for that, and the release fix was made in another.
 Near 13:10 Central on December 9, pull request 44 merged into `main` as `1012dcb`, a merge commit with parents `b22bc66` and `b69bcd0` whose tree equals the checked tip's; all eleven checks had passed on `b69bcd0`.
 The tag `v2.0.0-1` goes on `1012dcb` once `main`'s own two runs on it are green, because the question the owner answered named "once `main` is green"; the app version on `main` is `2.0.0-1`, no release exists yet, and the `release` environment takes `v*` tags.
 The owner then wrote "keep runnign until all work is complete", and "when work is compelte you hav my go to merge to main and contineu with next workers keep moving until all v2 production requirments are satisified".
@@ -769,9 +769,9 @@ The owner's OpenRouter key is in the Linux keyring, because he ran the withdrawn
 Not started and next for the engine as places free: the engine side of the phone (steps 1 to 3 and 6) and of the browser (steps 1, 2, 4, 5 and 9 to 11), the six-step qualification with live runs of Pi and OpenCode once the owner has saved his key again, retention steps 3 to 10 with the new overlap and shows tables, the routes the web already calls, attention and notifications from the shell, shared rules and skills, the child cap, code between stages and the loop stage, scheduling, root issues, lasting permissions and search, the macOS sandbox, the V1 importer, uploads and the app updater.
 Not started for the web: the decision model's Settings section and quest route, the context pack on the quest card, the merge train list in the Command Center, the phone side of the shell, the screen tile, and the reload of a local site after edits.
 The desktop round's stricter option of proving the engine on every dictation press was declined, since a reload already proves it.
-The first try at those checks waited fifteen minutes behind the workers for a build place; the orchestrator's own check now runs without the lock, and the Windows web check runs in its own worktree `C:\dev\.goblins-verify-win`, because a merge into `C:\dev\code-goblins-v2` during a run changes the files under it.
+The first try at those checks waited fifteen minutes behind the workers for a build place; the orchestrator's own check now runs without the lock, and the Windows web check runs in its own worktree, because a merge into the integration worktree during a run changes the files under it.
 The orchestrator's web check has its own folder, `~/goblins-verify-web`, run by `wsl_verify_web_apart.sh`, so it runs beside the engine check in `~/goblins-verify`.
-Heavy builds in WSL now go through `wsl_build_slot.sh` in `C:\dev\.goblins-orchestrator`, a lock that every worker takes, raised to three places after a measurement of two builds holding both places for ten minutes showed a peak of 3.9 GB of WSL's 12 GB at a load of 5 on 14 processors; the restart of December 8 coincided with the disk at 3 GB free, so the disk is what to watch.
+Heavy builds in WSL now go through `wsl_build_slot.sh` in the orchestrator's local helper folder, a lock that every worker takes, raised to three places after a measurement of two builds holding both places for ten minutes showed a peak of 3.9 GB of WSL's 12 GB at a load of 5 on 14 processors; the restart of December 8 coincided with the disk at 3 GB free, so the disk is what to watch.
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
 Read this block, then the owner's notes that follow it, then the design sections named here; a new account cannot message the workers of this session, so each unfinished branch below is picked up by a fresh worker told to start from that branch.
@@ -802,7 +802,7 @@ The machine.
 C: has 109 GB free since the owner turned hibernation off and compacted the Linux disk file to 259 GB on December 8.
 The orchestrator's engine check runs in its own folder `~/goblins-verify` through `wsl_verify_full.sh <tip>`; nobody else may touch that folder.
 Build folders `~/goblins-target-a` to `-d` and `~/goblins-v2/target` are left from that evening's workers and can be removed when no worker needs them.
-The helper scripts are copied to `C:\dev\.goblins-orchestrator` (scan, verify, cache cleanup, the Linux watch); the session scratch folder may be gone.
+The helper scripts are copied to the orchestrator's local helper folder (scan, verify, cache cleanup, the Linux watch); the session scratch folder may be gone.
 PowerShell started slowly under load that evening; Git Bash with `MSYS_NO_PATHCONV=1 wsl.exe -e bash ...` was reliable.
 Pace, by the owner's word: two engine workers and two web workers at most, one heavy thing at a time each.
 
@@ -973,7 +973,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   Its work makes these lines wrong, still to be corrected: `docs/harness-protocols.md` 89, 94, 138 to 143 and 170, and `docs/operations.md` 110.
   Not verified live: real registry downloads, the redirect and address checks against real hosts, real agents and sign-in.
 - Started on the evening of December 8, each on its own worktree branch.
-  The Windows first launch that prepares WSL, Ubuntu and missing packages itself, as one explicit state machine behind ports (gate H06); it touches only the desktop crate and builds on Windows with `CARGO_TARGET_DIR` set to `C:\dev\.goblins-desktop-target`.
+  The Windows first launch that prepares WSL, Ubuntu and missing packages itself, as one explicit state machine behind ports (gate H06); it touches only the desktop crate and builds on Windows with `CARGO_TARGET_DIR` set to a build folder outside the checkout.
   Corrections to the lines of `docs/portfolio-and-mobile.md`, `docs/harness-protocols.md` and `docs/production-publisher.md` listed in this section as wrong.
   The terminal and connections tiles for the shell.
   Composer parity for gates C06 and C09: drafts that survive a reload, Up and Down history recall, Escape to stop, the interrupt key and `@` file mentions.
@@ -985,7 +985,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   Started on the night of December 8: the checking tiers, rules and the two Quests routes in the engine (steps 1 to 4 of the design below, with the first stage of a quest that has not started), the Files and Git tiles, and the version set to `2.0.0-1` with a rule that keeps every place it is stated in step.
   The Quests tile rework merged as `ceab6a7` after the owner asked for a roadmap and for the goblin styling to be fixed.
   The stage map is a line that branches and joins, laid out by `apps/web/src/ui/stage-graph-layout.ts`, left to right when its own width fits the stages and top to bottom otherwise; quests are grouped under their project; and every portrait sits in one round frame, placed by per-portrait ear line and head center in `apps/web/src/ui/goblin-art.ts`.
-  Its pictures are in `%USERPROFILE%\AppData\Local\Temp\claude\s\162563028260\scratchpad\quests-tile\rework\` and were sent to the owner.
+  Its pictures were in that session's scratch folder and were sent to the owner.
   The tour's review fixes merged as `4e90970`: its quest card now opens the Quests tile, and `apps/web/src/shell/preferences.ts` keeps the tour and tile area working when storage refuses.
 - `worktree-agent-ae33901556a70cf78`: Away mode in the engine (remaining work, step 2), ported from V1's AFK contract at `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md`.
   Built at `0902c91` with 527 tests passing: the switch as one transition function in `crates/goblins-core/src/away/switch.rs`, routes under `/v2/away`, the CLI `goblinsd away`, and the tools `goblins_away_switch`, `goblins_away_decide` and `goblins_away_hold`.
@@ -1067,7 +1067,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   The draft job uploads `Code-Goblins_<version>_x64.msi`, `Code-Goblins_<version>_aarch64.dmg` and `Code-Goblins_<version>_amd64.deb` with their signatures, the macOS update bundle, `latest.json` or `preview.json`, and `SHA256SUMS`.
   A seventh round adds byte-for-byte copies as `Code-Goblins_x64.msi`, `Code-Goblins_aarch64.dmg` and `Code-Goblins_amd64.deb`, listed in `SHA256SUMS`, so the website's links never change.
   macOS is built for Apple silicon only.
-- The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
+- The SIQstack website page for V2 is branch `feat/goblins-v2` in a worktree of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
   A read-only survey on December 8 (he said "Yes, open it") found the page is not ready to go live, and that merging it now would replace the live V1 Windows installer on the site's `main` with "Coming soon".
   The site is Next.js on Vercel, `goblins.siqstack.com` serves `/goblins`, the route is `src/app/goblins/page.tsx`, the content is in `src/data/goblins.ts` and `src/components/goblins/`, and CI runs the content check, tests, type check and build.
   It offers no download (`goblins.ts:40` marks the release pending); its six V2 screenshots do not exist yet and come from `npm run goblins:sync-media` once the release has them; its artwork is V1's.
@@ -1109,7 +1109,7 @@ On December 8 the owner added a verification standard, to be built into that wor
   On December 8 the owner said "Yes you can download", and Java 21 and TLC 2026.12.06 are in WSL under `~/.local/opt/tla`, run as `~/.local/bin/tlc`; both downloads matched their published checksums.
   `specs/tla/CeoWake.tla` and `specs/tla/AgentUpdate.tla` are merged as `010b027` with `scripts/check-models.sh` and a `models` job in `check.yml` that has not run yet.
   Both describe the contract and pass in about a minute, 1,921,004 and 12,125 distinct states.
-  Changed to follow the code as built, they break the contract in eight ways; the variants and their traces are in `%USERPROFILE%\AppData\Local\Temp\claude\s\162563028260\scratchpad\models\variants\`, which lasts only as long as that session's scratch folder.
+  Changed to follow the code as built, they break the contract in eight ways; the variants and their traces were in that session's scratch folder, which lasts only as long as that session's scratch folder.
   The five in the CEO wake went to the CEO under load fix round: wakes lost while a successor CEO has not started, a wake duplicated after a stop, a question stored and tracked in two writes, a wake queued to a conversation that was just replaced, and an approved step left never run when the engine stops between claiming it and creating its task.
   The three in agent updates are listed with the agent install findings.
   A model does not check the code: after a fix, a regression test must drive the real controller through the trace.
@@ -2279,25 +2279,25 @@ What the owner is to be told with the recommendation: `passt` is added by the se
 
 - Disk. On the evening of December 8 the C: drive fell to 3 GB free, a desktop link step failed for want of space and the WSL machine restarted at 19:23, its second restart that day; kernel panic notes from 17:16 are among the crash dumps.
   What had grown: the WSL disk file `ext4.vhdx` (316 GB on C:), 7 GB of old WSL crash dumps in the Windows temp folder, the 9 GB desktop build folder, 30 GB of incremental cache in `~/goblins-target-a`, and a 32 GB `target` folder inside `/var/tmp/goblins-gate-checkout`, left by a qualification run on December 7.
-  What was done, deleting nothing of the owner's: the crash dumps and the desktop build folder were moved to `D:\goblins-moved-from-C`, with a directory link left at `C:\dev\.goblins-desktop-target` so that path still works; the two caches inside WSL were removed, which leaves the checkout in `/var/tmp` with its five changed files.
+  What was done, deleting nothing of the owner's: the crash dumps and the desktop build folder were moved to a folder on the D: drive, with a directory link left at the old build folder so that path still works; the two caches inside WSL were removed, which leaves the checkout in `/var/tmp` with its five changed files.
   WSL then used 240 GB of a 316 GB file, so its builds reuse freed space and the file stops growing; giving that space back to C: needs the disk file compacted with WSL shut down, which waits for the owner's word.
   The largest thing inside WSL is the owner's `~/UnrealEngine5.8` at 127 GB, with no build running.
-  The D: drive is a Dev Drive kept as one file, `C:\DevDrives\CodeGoblins.vhdx`, and holds the removed no-mistakes tool's folder (24 git worktrees, none with uncommitted files, and its repositories are the 37 bundles in `%USERPROFILE%\Code Goblins kept\no-mistakes-windows`), a disk trace and small caches; the user variable `NM_HOME` still points there.
-  The owner said that evening he does not think the drive is needed and that he could approve removing it; before it goes, move `D:\goblins-moved-from-C` back, and ask him for a plain yes naming what is deleted.
+  The D: drive is a Dev Drive kept as one VHDX file on C:, and holds the removed no-mistakes tool's folder (24 git worktrees, none with uncommitted files, and its repositories are the 37 bundles kept in the owner's home folder), a disk trace and small caches; the user variable `NM_HOME` still points there.
+  The owner said that evening he does not think the drive is needed and that he could approve removing it; before it goes, move that folder back, and ask him for a plain yes naming what is deleted.
   `wsl_free_idle_cache.sh` in the session scratch folder removes the incremental cache of every engine build folder that no cargo or rustc process is using; run it between rounds.
   Three engine builders with several browser suites at once is what was running when the machine restarted; keep to two.
 - Never export `GIT_DIR` or `GIT_WORK_TREE` in a shell that then runs cargo tests or anything else that makes a git repository.
   On December 9 a worker had exported both for the Python rules suite, and a test's `git init` wrote `core.worktree`, naming that worker's folder by its `/mnt/c` path, into the config every worktree shares.
-  Linked worktrees, `C:\dev\code-goblins-v2` among them, kept working; git in the primary checkout answered `fatal: Invalid path '/mnt'`, and the app then refused to start any new isolated worker and to resume any stopped one, because it could not verify their worktrees.
+  Linked worktrees, the integration worktree among them, kept working; git in the primary checkout answered `fatal: Invalid path '/mnt'`, and the app then refused to start any new isolated worker and to resume any stopped one, because it could not verify their worktrees.
   Set the two variables on the one Python command line only.
   The repair is `git config --file <primary checkout>/.git/config --unset core.worktree`; the app refused it to the worker, so it is the owner's to run or to hand to the orchestrator in his own words.
-  Messages that could not be delivered meanwhile are kept as files in `C:\dev\.goblins-orchestrator\pending-messages`, each named for the worker it is for.
+  Messages that could not be delivered meanwhile are kept as files in the orchestrator's `pending-messages` folder, each named for the worker it is for.
 - A stand-in agent must answer the driver's handshake before it does anything slow: setup has fifteen seconds (`SETUP_TIMEOUT` in `harness/acp.rs`).
   The sandbox test that builds with cargo did the build before the handshake, took thirteen seconds on the CI runner when green and failed on `368d440`; `348feb9` runs the commands when the prompt arrives and gives a contained turn a limit sized for a compile.
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
 - A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.
-  To bring an unpushed merge into the clone, pack it on Windows with `git bundle create <file> <clone HEAD>..feat/v2-integration` and fetch from that file in the clone; `C:\dev\code-goblins-v2` is a worktree whose `.git` file holds a Windows path that Linux git cannot follow.
+  To bring an unpushed merge into the clone, pack it on Windows with `git bundle create <file> <clone HEAD>..feat/v2-integration` and fetch from that file in the clone; the integration worktree is a worktree whose `.git` file holds a Windows path that Linux git cannot follow.
   `~/rust_checks.sh` exits 0 whatever the checks did, so read its `fmt exit`, `clippy exit` and `test exit` lines.
 - The two engine build folders are `~/goblins-target-a` and `~/goblins-target-b`; they do not depend on the worktree path, so a new worker reuses a warm one.
 - Quoting through `wsl.exe` from PowerShell breaks on embedded double quotes and parentheses; put the commands in a script file and run `wsl -e bash <script>`.
@@ -2312,7 +2312,7 @@ What the owner is to be told with the recommendation: `passt` is added by the se
 - Pushing cancels the long desktop build in CI, so batch pushes.
 - Agents in WSL: Claude Code is signed in and passed a live run over ACP through `~/.local/share/goblins-v2/agents/claude-acp/0.115.1`; Codex is signed in but its plan limit lasts until December 11.
 - Start any agent in WSL from the Linux home, never from a `/mnt/c` folder.
-- Work in `C:\dev\code-goblins-v2`.
+- Work in the integration worktree.
   The primary checkout that the worktrees hang off sits on `feature/production-publisher-preflight` with 22 modified files from before this work.
   They are the old web shell, already preserved on the pushed branch `feat/web-shell-snapshot`; leave them alone.
 - After any push, confirm it landed with `git ls-remote origin refs/heads/feat/v2-integration`.
@@ -2321,8 +2321,8 @@ What the owner is to be told with the recommendation: `passt` is added by the se
 - Pi over ACP connects through `~/.local/share/goblins-v2/agents/pi-acp/0.0.35` but has not passed a live turn: its only provider has no balance.
 - Any run through a per-use key uses a low-cost open-weight model, on the owner's instruction of December 8. On OpenRouter that day `z-ai/glm-5.3-flash` and `qwen/qwen3.8-flash` cost about 0.10 dollars per million tokens in and 0.35 out, and `z-ai/glm-5.4` and `qwen/qwen4-max` about 1.40 in and 4.40 out. Look the price up before a run and never pick a premium model.
 - The no-mistakes program, skill and daemon are removed from both Linux and Windows on the owner's instruction, and Goblins never uses them; deliver through the checks above.
-  Its gate repositories are saved as bundles in `%USERPROFILE%\Code Goblins kept\no-mistakes-windows` and in `~/goblins-v1-archive/no-mistakes-linux`.
-  Projects under `C:\dev` may still carry a `no-mistakes` remote that now points nowhere, and the user PATH still names its old program folder; both are harmless.
+  Its gate repositories are saved as bundles in the owner's home folder and in `~/goblins-v1-archive/no-mistakes-linux`.
+  Projects in the owner's projects folder may still carry a `no-mistakes` remote that now points nowhere, and the user PATH still names its old program folder; both are harmless.
 - Links opened inside WSL go to the Windows browser through `~/.local/bin/open-in-windows`, set as `BROWSER` in `~/.profile` and as the default link handler.
 - Sign-in on every platform follows one rule that the owner approved into the acceptance document on December 8: the engine never opens a browser, and the link goes to the screen the owner is looking at.
 
@@ -2342,7 +2342,7 @@ What the owner is to be told with the recommendation: `passt` is added by the se
   An earlier version of this section gave the subject without the ids, which would have saved without error and failed at the token exchange.
   Later on December 8 the release environment held the secret names `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `ENGINE_SIGNING_KEY`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, placed by him, and the repository held `ENGINE_SIGNING_PUBLIC_KEY` and `TAURI_UPDATER_PUBLIC_KEY`.
   Both public keys were read back and are well formed: the engine key is an Ed25519 public key and the update key decodes to a minisign public key, each equal to the public file he generated.
-  His key files were in `%USERPROFILE%\goblins-release-keys`, to be saved in his password manager and then removed by him.
+  His key files were in a folder in his home directory, to be saved in his password manager and then removed by him.
   Later still that day every name the release workflow reads was present: the eleven secrets and `APPLE_SIGNING_IDENTITY`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` in the `release` environment, and `ENGINE_SIGNING_PUBLIC_KEY`, `TAURI_UPDATER_PUBLIC_KEY` and `SIGNING_PUBLISHER` on the repository.
   He placed every secret himself; `APPLE_SIGNING_IDENTITY` was set for him from the certificate subject he pasted, and only the `macos-sign` job reads it; its value is on GitHub and is not repeated here.
   When given the Mac steps he said "i dont have a mac", after answering "Silicon" about his Mac earlier that day, so ask which it is before planning the Mac install check.
@@ -2393,10 +2393,10 @@ What the owner is to be told with the recommendation: `passt` is added by the se
 
 ## Notes and scripts outside the repository
 
-- The last session's notes, with the owner's decisions in his own words and this machine's gotchas, are plain files in `%USERPROFILE%\.claude\projects\C--Users-<user>-Documents-Codex-2026-12-07-execution-architecture-the-existing-rust-engine-work-code-goblins-rust-v2\memory`.
+- The last session's notes, with the owner's decisions in his own words and this machine's gotchas, are plain files in that session's Claude Code project memory folder.
   Read `MEMORY.md` there first.
-- Helper scripts from the last session are in `%USERPROFILE%\Code Goblins kept\v2-session-scripts`: the live ACP qualification run, the engine chat check, the WSL browser change and the V1 AFK contract extract.
-- The check runner used for every merge is now `wsl_verify_full.sh` in `C:\dev\.goblins-orchestrator`, run inside the private clone `~/goblins-verify`; `scan_range.py` beside it scans a commit range before a push.
+- Helper scripts from the last session are kept in the owner's home folder: the live ACP qualification run, the engine chat check, the WSL browser change and the V1 AFK contract extract.
+- The check runner used for every merge is now `wsl_verify_full.sh` in the orchestrator's local helper folder, run inside the private clone `~/goblins-verify`; `scan_range.py` beside it scans a commit range before a push.
 - V1's AFK contract, the source for Away mode, is `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md` in WSL.
 
 # Current source checkpoint: release primitives
