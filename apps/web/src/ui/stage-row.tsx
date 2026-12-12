@@ -21,7 +21,7 @@ export function StageRow({ persona, title, goblinName, harness, model, skillCoun
       <Goblin persona={persona} state="idle" size="md" isChosen={isOpen} />
       <span className="min-w-0 pt-1">
         <span className="block leading-snug font-semibold">{title}</span>
-        <span className="flex items-center gap-1 text-xs whitespace-nowrap text-muted">
+        <span className="flex flex-wrap items-center gap-1 text-xs wrap-anywhere text-muted">
           {goblinName}
           <HarnessMark harness={harness} className="size-3" />
           {model}
