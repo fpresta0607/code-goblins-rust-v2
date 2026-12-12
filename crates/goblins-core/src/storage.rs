@@ -820,6 +820,9 @@ fn report(
             held.push(entry);
         }
     }
+    if let Some(kept) = kept_turns(db)? {
+        held.insert(0, kept);
+    }
     held.truncate(LISTED_HELD);
     let regenerable_bytes =
         crate::housekeeping::regenerable_bytes(db, root, &known, &policy, now_ms)?;
@@ -841,6 +844,19 @@ fn report(
         trend,
         held,
     })
+}
+
+fn kept_turns(db: &Connection) -> rusqlite::Result<Option<Held>> {
+    let count = crate::archive::kept_ceo_turns(db)?;
+    let days = crate::archive::KEPT_TURN_RETRY_MS / DAY_MS;
+    Ok((count > 0).then(|| Held {
+        what: "ceo_turns".to_owned(),
+        why: if count == 1 {
+            format!("1 CEO turn stays in the CEO chat because its files could not be copied; it is tried again {days} days after it was kept")
+        } else {
+            format!("{count} CEO turns stay in the CEO chat because their files could not be copied; each is tried again {days} days after it was kept")
+        },
+    }))
 }
 
 type Sampled = (Vec<KindReport>, u64, Vec<ProjectReport>, Vec<DayReport>);

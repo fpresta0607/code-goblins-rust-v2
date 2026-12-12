@@ -72,6 +72,309 @@ Things to know before starting:
 - `scripts/test_repo_rules.py` only lets comment lines, timers, process starts and engine sleeps go down per file, forbids the em dash, and rejects a pipe into `grep -q` under `pipefail`.
 - `OWNER_ROUTES` in `phone.rs` must classify every owner route; both lanes add rows there, so expect a one-line merge.
 
+## Gate evidence on December 12: what is merged against each open 2.0 gate
+
+Made on December 12, 2026 from the code on `feat/v2-integration` at commit `9cb45014`, by reading each open gate in `docs/production-acceptance.md` and searching the tree with `rg`, then reading enough of each file and test named here to see that it does what the gate asks.
+Nothing was run for this section, and no live agent, clean machine, signing key or phone was used.
+It covers gate G09's evidence and G04's remainder, as item 7 of "Remaining to complete" above asks.
+
+No gate passes because of this section.
+A box stays unticked until a passing result is recorded on a commit reachable from `main`, and `main` is still at `5a8ec4f`, behind this branch.
+
+"Met in code" below means every requirement in the gate's text has code and a fixture test on this branch, and what is left is a recorded run, a live or platform run, or an owner step.
+"Partly" means some code or test work is still left.
+"Not started" means nothing substantial is merged for it.
+
+### Summary
+
+40 of the 44 gates are open; C02, F05, G02 and G05 are ticked.
+The handoff's figure of 41 open dates from when F05 was reopened; its box is ticked again, with evidence on `5a8ec4f`.
+
+| Standing | Count | Gates |
+|---|---|---|
+| Met in code | 6 | A02, A04, C05, D04, E02, G09 |
+| Partly | 32 | A01, A05, A07, B01, B02, B03, B04, B05, B08, B09, B10, C01, C04, C07, C08, D02, D05, D07, E01, E05, E07, E09, E10, E11, G01, G04, G06, H05, H06, H07, H08, H11 |
+| Not started | 2 | E03, H12 |
+
+Lanes follow issue 98: the desktop session holds A to E, G01, G04's tester sandbox and spent-budget card, and G06's screens; the cloud session holds the rest of F to H.
+
+### A. CEO and autonomous orchestration
+
+#### A01 Persistent CEO identity and shared instructions across harnesses
+
+- Requires: one CEO identity that survives restarts and hand-overs, and the owner's rules and skills shared by every agent.
+- Merged: the CEO role passes to a successor that keeps the earlier conversation (`crates/goblinsd/tests/ceo_loop.rs`, `the_owner_hands_the_ceo_role_to_a_successor_and_keeps_the_earlier_conversation`), and wakes reach a successor (`crates/goblins-core/tests/ceo_wake.rs`, `a_successor_receives_the_wake_that_the_full_conversation_refused`).
+- Missing: no owner rules or skills folder is linked into any agent's session; no search found one. Code and test work, desktop lane.
+
+#### A02 Automatic backlog supervision and idle-capacity dispatch
+
+- Requires: the three-project, one-slot scenario with an open question, once-only decisions across restart and two clients, a wake grouped by project, and fifty requests that stay bounded.
+- Merged: `a_restart_and_two_clients_leave_one_decision_and_one_wake_for_the_question_and_each_finish` in `crates/goblins-core/tests/ceo_wake.rs`; `fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_in_place` in `crates/goblinsd/tests/ceo_under_load.rs`; the wake groups tasks with `by_project` in `crates/goblins-core/src/ceo_wake.rs`.
+- Missing: a recorded run, and a run with a live CEO agent. Owner timing for the live account.
+
+#### A04 Task dependency graphs with code integration between stages
+
+- Requires: a dependent stage starts from its predecessors' verified heads, and four shipped playbooks whose rules lead every stage, with optional paid connectors.
+- Merged: stage heads joined from verified snapshots (`crates/goblins-core/src/tasks/stages.rs`, tests in `crates/goblins-core/tests/task_workflow.rs` and `portfolio_queue.rs`, pull request 90); `design-work`, `bug-fix`, `new-feature` and `security-review` in `crates/goblins-core/playbooks/`; the Mobbin fallback line in `design-work.json`; the CEO proposes a playbook through owner review (`crates/goblinsd/tests/session_api.rs`).
+- Missing: a recorded run. Owner editing, the picture stop and loop stages moved after 2.0.
+
+#### A05 AFK toggle, authority boundaries and return reports
+
+- Requires: Away switched only from the owner's own words, the CEO deciding while Away, and a return report that includes spend.
+- Merged: `crates/goblins-core/src/away.rs` and `away/`, with about thirty tests in `crates/goblins-core/tests/away_mode.rs` and the bounded model in `away_switch_model.rs`.
+- Missing: the report says Goblins has no spend figure (`SPENT_NOT_REPORTED` in `away/report.rs`) because the per-turn cost record is not built; a step that deletes data waits for the owner instead of running after a restorable backup. Code work, desktop lane.
+
+#### A07 Pause, resume and recover a task, and move a stalled task to another agent
+
+- Requires: pause and resume without losing work, and moving a stalled task to another agent in the same worktree.
+- Merged: resume from an exact committed head (`resume_is_refused_unless_the_worktree_holds_exactly_its_commit` in `crates/goblins-core/tests/landing.rs`) and takeover intent across restart (`harness_turns.rs`).
+- Missing: no way to move a task to another agent; the README lists it as planned. Code work, desktop lane.
+
+### B. Universal harness
+
+#### B01 Production ACP driver using the official Rust SDK
+
+- Requires: one ACP driver on the official SDK, connectors from the MCP registry format with OAuth and keychain tokens.
+- Merged: `agent-client-protocol = "=5.6.1"` in `crates/goblins-core/Cargo.toml`, driven from `crates/goblins-core/src/harness/acp.rs`; the branch ratchet `crates/goblins-core/tests/agent_branch_ratchet.rs`.
+- Missing: initialize sends no client capabilities; no reader for the registry's `server.json`, OAuth callback or keychain token store was found; the older drivers (`wrapper.rs`, `pi_rpc.rs`, `steering.rs`) are still called from `harness/service.rs`. Code work, desktop lane.
+
+#### B02 Claude Code, Codex and Pi qualified live
+
+- Requires: the same six-step qualification for every agent, and work only for a version that passed it.
+- Merged: the qualification run in `crates/goblinsd/src/acp_qualification.rs` with tests in `crates/goblinsd/tests/acp_qualification.rs` (prompt, picture tool, permission cancelled).
+- Missing: no qualified state; routing gives work after a probe (`crates/goblins-core/src/integrations/route.rs`); no second-turn or connector step was found. Code work, desktop lane; the live runs need the owner's sign-ins.
+
+#### B03 Existing provider sessions continue over ACP, with no second driver
+
+- Requires: provider sessions continue through ACP session load and no other driver is left.
+- Merged: `LoadSessionRequest` in `harness/acp.rs`.
+- Missing: the older drivers above are still live. Code work, desktop lane.
+
+#### B04 Isolated subscription accounts and guided login
+
+- Requires: several isolated accounts per provider, sign-in by the agent's own methods, and a callback forwarded into WSL.
+- Merged: `/v2/accounts` in `crates/goblinsd/src/usage_api.rs` with `accounts_list_each_account_signed_in_and_only_what_it_reported`; sign-in routes `/v2/agents/{id}/sign-in` and `/sign-in-link`; `crates/goblins-core/src/agents/accounts.rs`.
+- Missing: forwarding a local callback from Windows into WSL (listed as planned in the README). Code work, desktop lane; live sign-ins are the owner's.
+
+#### B05 Real quota monitoring and account allowance floors
+
+- Requires: real usage per plan and key, routing to the next account at a limit, and GitHub Actions minutes and cost.
+- Merged: `/v2/usage` with `usage_shows_a_plan_at_its_stated_limit_and_no_figure_nobody_reported`; `same_model_rotates_across_explicit_account_pool_before_other_models` in `crates/goblins-core/tests/delivery_policy.rs`.
+- Missing: no GitHub Actions minutes or cost in usage was found. Code work, desktop lane; real figures need live accounts.
+
+#### B08 Model and reasoning-effort selection
+
+- Requires: per agent and account, only the models, modes and efforts the agent reported, with price and context size from the dated catalog.
+- Merged: `/v2/agents/{id}/models` and per-account models with prices (pull request 93); lanes passed over when the agent did not offer the model (`delivery_policy.rs` tests).
+- Missing: the rest of B08 is the desktop session's, per the handoff.
+
+#### B09 Persistent permission requests, approval and cancellation
+
+- Requires: a request that stays open with no client connected and across a restart.
+- Merged: held requests that never expire while Away (`harness/permission.rs`); an AG-UI reconnect that waits for the answer (`session_api.rs`).
+- Missing: outside Away a request still expires after 300 seconds (`WAIT_MS`); no test answers one after a restart. Code work, desktop lane.
+
+#### B10 Plan, standard and explicitly authorized full-access modes
+
+- Requires: the three modes, Supervised, Auto-accept edits and Full access, with the sandbox on by default.
+- Merged: a `FullAccess` grant in `harness/types.rs` and the Bubblewrap sandbox in `harness/sandbox.rs`.
+- Missing: the three per-chat modes are not built; the macOS sandbox returns unavailable. Code work, desktop lane; macOS runs need a Mac.
+
+### C. Chat and generative UI
+
+#### C01 AG-UI streaming protocol and durable event reconciliation
+
+- Requires: text, tool calls, sub-agent activity, state and permission interrupts as AG-UI events, with replay-free reconnects, on real ACP turns.
+- Merged: `crates/goblinsd/src/agui.rs` emits standard text, tool, run and state events; `agui_reconnect_resumes_after_last_event_id_and_replays_no_row` in `session_api.rs`; the official `@ag-ui/client` in `apps/web/src/agui-observation.ts`.
+- Missing: no sub-agent events in `agui.rs`; no run on real ACP turns. Code work, desktop lane.
+
+#### C04 Tool-call lines, loading states and streaming animations
+
+- Requires: tool rows with logos and diffs, folded thinking, a plan card, and the V1 chat parity list.
+- Merged: `apps/web/src/ui/stream/` (action rows, diff blocks, fold line, plan card, working goblin).
+- Missing: the ACP client sets no terminal callbacks, so a tool row cannot show terminal output. Code work, desktop lane.
+
+#### C05 Folder and file uploads, drag-and-drop and image attachments
+
+- Requires: uploads with project isolation, quotas, content identity and traversal protection, and image transport the agent supports.
+- Merged: upload tests in `crates/goblinsd/tests/ceo_loop.rs` (`test_upload_stores_by_digest`, `test_upload_refuses_over_project_quota`, `test_upload_name_never_becomes_a_path`); folders, drop and long paste in `apps/web/src/chat-attachments.ts`; images sent only when the agent advertises them (`harness/acp.rs`).
+- Missing: a recorded run, and a live image turn.
+
+#### C07 Durable cross-client message queues
+
+- Requires: queued messages with edit and cancel, Send next, revisions across reconnects, and the composer saying a message is queued.
+- Merged: `harness/message_queue.rs` with revisions; `a_queued_message_never_passes_an_uncertain_turn_even_when_sent_next` and related tests in `harness_turns.rs`.
+- Missing: no queued-message line or edit was found in `apps/web/src/ui/composer.tsx`. Code work, desktop lane.
+
+#### C08 Bash, shell and PowerShell execution with explicit authorization
+
+- Requires: the owner's `!` command run under the chat's sandbox and recorded.
+- Merged: `!` in the composer starts a terminal through `apps/web/src/shell-command.ts`.
+- Missing: the command does not run under the chat's sandbox and is not recorded as the gate asks; the README lists it as planned. Code work, desktop lane.
+
+### D. Memory and shared context
+
+#### D02 Retrieval with exact source provenance
+
+- Requires: each hit carries project, path, commit and line range, with recall and latency held to a labeled corpus.
+- Merged: hits with `commit` and `start_line` in `crates/goblins-core/src/repository_index.rs`; `every_code_item_reproduces_from_git_show` and `retrieval_is_keyword_only_and_errorless_without_redis` in `tests/context_layer/retrieval.rs`.
+- Missing: no labeled-corpus recall and latency test was found; the Redis clause conflicts with the deferral (see the end of this file). Code and test work, desktop lane.
+
+#### D04 Local embedding provider with configurable model
+
+- Requires: a local embedding model the owner can configure.
+- Merged: `crates/goblins-core/src/semantic_index.rs` records the model, digest and dimension.
+- Missing: its evidence line is on `84b11c1`, which is on this branch but not reachable from `main`; repeat it there.
+
+#### D05 Project, revision and embedding-model isolation
+
+- Requires: isolation by project, revision and embedding model, tested against a stale revision, a changed dimension and poisoning.
+- Merged: `committed_snapshot_is_opt_in_scoped_stale_aware_and_removable` in `tests/repository_index.rs`; an unsupported dimension is refused in `semantic_index.rs`; `tests/context_cache_boundary.rs` keeps the cache away from authority.
+- Missing: no test named for a changed dimension or poisoning was found. Test work, desktop lane.
+
+#### D07 Context budgets, stow and compaction recovery
+
+- Requires: prompt budgets that say what they dropped, stowed items, and recovery after compaction.
+- Merged: packs and stowing in `crates/goblins-core/src/context.rs`; `the_quest_says_which_notes_were_dropped` in `tests/context_layer/pack.rs`; compaction records in `harness_turns.rs`.
+- Missing: no test of recovery after an agent compacts mid-task was found. Test work, desktop lane.
+
+### E. Desktop UI and development tools
+
+#### E01 Tauri native shell and system tray
+
+- Requires: a tray that keeps the app running after its last window closes, and distinct UI restart, controller restart and engine stop.
+- Merged: the Windows shell in `apps/desktop/src-tauri/src/` that sets up and starts the engine in WSL2.
+- Missing: no tray code was found; installed runs on Windows and macOS. Code work, desktop lane; platform runs need the owner's machines.
+
+#### E02 Tiles that split, resize, maximize and swap by dragging
+
+- Requires: tile drag, resize, maximize and swap, and a Crew tile for twenty goblins from one poll.
+- Merged: `apps/web/tests/tiles.browser.mjs` and `apps/web/tests/crew.browser.mjs` (poll count, reduced motion, phone width), pull request 91.
+- Missing: a recorded run on a commit reachable from `main`.
+
+#### E03 A recorded review of every tile and card kind against the reference screens
+
+- Requires: a committed review of every tile and card kind, each finding fixed or waived by the owner.
+- Merged: the tooling only, `apps/web/tests/inspect-ui.mjs` and the feature driver.
+- Missing: the review itself; waivers are the owner's. Desktop lane.
+
+#### E05 Git diffs with inline review
+
+- Requires (narrowed): reading a diff and commenting on it; the section text also asks for split and whole-file views and range comments sent to the CEO.
+- Merged: the Git tile of pull request 86 (`apps/web/src/ui/git/`); line notes in `diff-lines.tsx` stored through `/v2/projects/{id}/notes`; `test_note_reaches_ceo_once` in `ceo_loop.rs`.
+- Missing: unified view only, single-line notes, no range comments. Code work, desktop lane.
+
+#### E07 Browser tile as a live preview of a local site
+
+- Requires: a local site that updates in the tile as edits land, and a card for each running site with its goblins and a picture.
+- Merged: `/v2/browsers/sites` and site pictures (`crates/goblinsd/src/sites_api.rs`); `apps/web/src/browser-sites.ts`; `apps/web/tests/browser-sites.browser.mjs`.
+- Missing: no test that a goblin's edit appears in the open tile was found. Code and test work, desktop lane.
+
+#### E09 Image display and generated artifacts
+
+- Requires: pictures, charts, tables and files a goblin makes open in their own tile in both themes.
+- Merged: "Open picture" and artifacts states in `apps/web/src/feature-map.ts`.
+- Missing: an open action and tile for charts and tables was not found. Code work, desktop lane.
+
+#### E10 Original Goblin art, light and dark themes, and reduced motion
+
+- Requires: the art, both themes and reduced motion passing the design checks.
+- Merged: `GoblinArt.tsx`, `apps/web/tests/wall-contrast.mjs`, the touch and light-theme walks of pull request 91.
+- Missing: the handoff records this gate as in part; finish it with E03's review. Desktop lane.
+
+#### E11 Onboarding, alerts, settings and What's New
+
+- Requires: a CEO-led first run, one Settings surface, keys in the keychain, step cards for a missing key, locked keyring or expired sign-in, a project environment file outside the repository, and clean-install qualification.
+- Merged: first-run cards, Settings sections, diagnostics (pull request 97), sign-in, elicitation and key cards (`crates/goblins-core/src/owner_cards.rs`), `apps/web/tests/whats-new.browser.mjs`.
+- Missing: no card to unlock a keyring and no project environment file linked into worktrees were found; clean-install and restart runs. Code work, desktop lane; clean machines are the owner's.
+
+### G. Verification and delivery
+
+#### G01 V1 no-mistakes delivery policy
+
+- Requires: tier rules, risk paths, size limits, repair budgets and the model for each role as policy, with a contract template per tier.
+- Merged: risk paths in `crates/goblins-core/src/delivery_policy.rs`; tiers, stages and budgets in `crates/goblins-core/src/checking.rs`.
+- Missing: size limits and repair budgets are constants in `checking.rs`, not policy; no contract template per tier was found. Code work, desktop lane.
+
+#### G04 Independent review and bounded repair
+
+- Requires: a reviewer on another harness or model, reviewers that never repair, repairs inside the tier's budget, a spent budget that stops at the Command Center, and a tester that uses the built product without the source.
+- Merged: a reviewer on the implementer's model is refused at creation, as is a checker on the repairer's agent or an adversary on the reviewer's (`crates/goblins-core/tests/task_workflow.rs`, pull request 89); review cannot inherit mutation tools (`stage_bridges_are_rebound_and_review_cannot_inherit_worker_mutation_tools`); budgets per tier (`checking.rs`, `repair_budget_is_durable_and_caps_three_code_changes_across_repeated_failures`).
+- Missing, desktop lane: the product tester runs in the worktree that holds the source and is only told not to read it, its attachments are text only, and a spent budget sets `last_error` without a Command Center card.
+- Missing, cloud lane: no further engine piece was found; only a recorded run.
+
+#### G06 Merge trains and explicit delivery authority
+
+- Requires: a train that splits on a failure, a hold, exact-head authority, a Critical stop, Standard work landing on its own, and two machines kept safe through Git with installation names on branches and receipts.
+- Merged: `crates/goblins-core/src/tasks/landing.rs` with `two_tasks_ride_one_train_and_the_failing_one_returns_to_its_worker`, `hold_stops_merges_and_release_resumes_in_order`, `a_critical_head_waits_for_the_owner_and_a_train_update_asks_again` and `ceo_lands_a_standard_task_without_owner_action` in `crates/goblins-core/tests/landing.rs`; a base behind its remote is refused (`task_creation_refuses_a_default_base_that_is_behind_its_remote`); routes `/v2/merge-train` and hold and release in `crates/goblinsd/src/api.rs`.
+- Missing, cloud lane, code: task branches are `goblins/{task_id}` with no installation name; tasks, branches and receipts do not record the installation; a rejected push does not name an installation; `is_default_branch` in `projects.rs` treats `main` and `master` as default and reads a cached `origin/HEAD`; a squash is recognised only from this engine's own merge receipt.
+- Missing, desktop lane: the screens, including a hold control in the web.
+
+#### G09 Safe cleanup and disk limits
+
+- Requires: Settings shows what Goblins holds by kind, and rebuildable data stays under a limit the owner can change, cleared oldest first before the disk is full, never touching unlanded work.
+- Merged: `crates/goblins-core/src/storage.rs` (kinds worktrees, build caches, package stores, agents, logs, history), `retention.rs` (the limit, at least one gigabyte), `housekeeping.rs` run on every controller tick (`crates/goblinsd/src/application.rs`); tests `over_the_limit_the_oldest_rebuildable_units_go_first_until_under_and_protected_ones_never` and `the_disk_falls_short_only_below_the_level_at_which_goblins_warns` in `housekeeping.rs`, and `over_the_owners_limit_the_oldest_leftovers_go_first_until_under_and_unlanded_work_stays` and `unlanded_work_far_over_the_limit_clears_nothing_while_rebuildable_data_is_under_it` in `crates/goblinsd/tests/storage_api.rs`; the Storage section in `apps/web/src/ui/settings/storage-section.tsx`, checked in `apps/web/tests/settings.browser.mjs`.
+- Missing: a recorded run on a commit reachable from `main`. No code work was found.
+
+### H. Installation and release
+
+#### H05 Linux and Windows/WSL2 installers in the stable release, macOS signed as a pre-release
+
+- Requires: signed installers from a release run, clean installs, and a Mac installer only under the company's name in a stable release.
+- Merged: `.github/workflows/release.yml` (tag on `main`, every gate closed for a stable tag, Windows signing and content checks, Mac identity decision, draft release only); `scripts/check-linux-package.py`; the packaged Herdr Core smoke of pull request 99.
+- Missing: a signed release run and clean installs on each platform. Owner: signing certificates and clean machines.
+
+#### H06 Dependency and harness setup wizard
+
+- Requires: setup that installs what is missing, and one press to update Herdr Core and Chrome.
+- Merged: `crates/goblinsd/src/setup.rs` with `the_owners_press_installs_the_missing_packages_through_pkexec_and_looks_again` and the Homebrew case in `crates/goblinsd/tests/setup_machine.rs`; the "This computer" first-run card (pull request 92).
+- Missing, cloud lane, code: no press installs Herdr Core or the browser; an out-of-date Herdr Core is named with "update Code Goblins" (`an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_installs_it`), and a missing Chromium is reported only as an unset variable.
+- Missing, owner: clean-machine runs on Ubuntu and on Windows with WSL2.
+
+#### H07 Signed update packages and verified rollback
+
+- Requires: a signed app update offered as one press that keeps the previous version and rolls back if the new one does not start, and one checker for every installed part.
+- Merged: `/v2/updates` with per-agent and apply-all presses and agent programs as rows (`crates/goblinsd/src/updates_api.rs`, `crates/goblins-core/src/updates.rs`, pull requests 94 and 100); the release job signs update bundles with minisign and writes the manifest (`scripts/update-manifest.py`, `scripts/test_update_manifest.py`); an engine rollback in WSL (`apps/desktop/src-tauri/src/wsl-host.sh`, `engine_windows.rs`); the app-update transition function in `apps/desktop/src-tauri/src/update.rs`.
+- Missing, cloud lane, code: no Tauri updater plugin or public key in `tauri.conf.json`; `update.rs` is declared in `main.rs` and not used; an automatic-update refusal is only printed; starter programs are not in versioned folders; an owner's own update command is not run.
+- Missing, owner: the updater key pair in the release environment, then a signed run of both paths.
+
+#### H08 State backup, recovery and safe uninstall
+
+- Requires: a whole-state snapshot with a tested restore, a clone with a new identity, versioned migrations, scheduled archiving, and an uninstall that keeps unlanded work.
+- Merged: `crates/goblins-core/src/backup.rs`, `backup/restore.rs`, `archive.rs`, `uninstall.rs`; `crates/goblins-core/tests/state_backup.rs`, `safe_uninstall.rs`; `goblinsd backup`, `restore` and `uninstall` in `crates/goblinsd/src/main.rs`; chat and CEO-turn archiving (pull request 104).
+- Missing, cloud lane, code: no web view of archived chats; the three review leftovers of pull request 104; no Settings entry for backup and restore; no installer or app step runs `goblinsd uninstall` (a design choice is open, see the handoff).
+- Missing, owner: a clean-machine restore and uninstall.
+
+#### H11 Updated README with actual final application screenshots
+
+- Requires: a README with screenshots of the final application.
+- Merged: four screenshots in `docs/screenshots/` and the current README (pull request 96).
+- Missing, cloud lane: final screenshots from the release build; the README's Planned list still names a first launch that installs what is missing and the official AG-UI client, both merged.
+
+#### H12 Publish the verified v2.0 release from main on the SIQstack website
+
+- Requires: publication of the verified release from `main` as the website's main installer.
+- Merged: nothing for publication; the release workflow stops at a draft.
+- Missing: every other gate, then the owner's explicit approval to publish.
+
+### Cloud-lane gaps a session could do without the owner
+
+- G06: put the installation's short name in task branch names, record the installation on tasks, branches and receipts, name it in a rejected push, read the real default branch, and recognise a squash that the host reports merged at that head.
+- H06: one press to install or update Herdr Core and the pinned browser from the "This computer" card.
+- H07: wire the Tauri updater plugin and the transition in `update.rs`, with rollback, tested with a throwaway key; keep a refused automatic update where the owner sees it; versioned folders for starter programs; run an owner's update command.
+- H08: a web view of archived chats, the three leftovers of pull request 104, and a backup and restore entry in Settings; the uninstall step once its design is chosen.
+- H11: correct the README's Planned list now; take the final screenshots once the screens stop changing.
+
+### Acceptance text the merged code contradicts
+
+- Section B says an agent is given work only after it passes the qualification run; `crates/goblins-core/src/integrations/route.rs` gives work after a probe passes, and the README says so.
+- D02 asks for the same hits from Redis and from SQLite, but Redis and hybrid retrieval are after 2.0; without Redis the code answers keyword-only (`retrieval_is_keyword_only_and_errorless_without_redis`), so the hits differ.
+- Section G asks for task branches that carry the installation's short name; the code names them `goblins/{task_id}`.
+- Section G asks for the repository's real default branch; `is_default_branch` treats `main` and `master` as default whatever the repository says.
+- Section H asks the installer and updater to offer one press for an out-of-date Herdr Core; the setup route deliberately offers none and tells the owner to update Code Goblins.
+- Section A says anything that deletes data runs only after a restorable backup; while Away the code holds such a step for the owner instead, which is stricter.
+- B09 calls requests persistent; outside Away they expire after 300 seconds.
+
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed; its tip is the commit that carries this text.
