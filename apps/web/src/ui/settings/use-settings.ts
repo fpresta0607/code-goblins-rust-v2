@@ -179,6 +179,11 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
         }
       });
     },
+    onUninstall: (path) =>
+      press("backup", "uninstall", async () => {
+        await client.uninstall(path, isRemovingData);
+        setView((current) => ({ ...current, isStopping: true }));
+      }),
     onRemoveDataChange: (isRemoving) => setView((current) => ({ ...current, isRemovingData: isRemoving })),
   };
 

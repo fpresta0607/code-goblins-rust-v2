@@ -698,3 +698,35 @@ async fn desktop_shutdown_finishes_an_in_flight_write_and_bounds_a_stalled_one()
     let kept = daemon.request(Method::GET, "/v2/ui-state", None).await;
     assert_eq!(kept["entries"]["draft.ceo"], "last");
 }
+
+#[tokio::test]
+async fn confirmed_uninstall_waits_for_shutdown_and_uses_only_the_current_profile() {
+    for remove_data in [false, true] {
+        let mut daemon = Daemon::start().await;
+        let root = daemon.root.path().canonicalize().unwrap();
+        let state = root.join("state");
+        let other = root.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("state.sqlite3"), b"kept").unwrap();
+        let backup = root.join("external");
+        let receipt = daemon
+            .request(
+                Method::POST,
+                "/v2/storage/uninstall",
+                Some(json!({"path":backup,"remove_data":remove_data,"confirm":true})),
+            )
+            .await;
+        let status = daemon.child.as_mut().unwrap().wait().unwrap();
+        daemon.child = None;
+        assert!(status.success(), "{}", daemon.log());
+        assert_eq!(receipt, json!({"backup":backup,"remove_data":remove_data}));
+        goblins_core::backup::verify(&backup).unwrap();
+        assert_eq!(state.join("state.sqlite3").exists(), !remove_data);
+        assert_eq!(fs::read(other.join("state.sqlite3")).unwrap(), b"kept");
+        assert!(!state.join("connection.json").exists());
+        goblins_core::backup::restore(&backup, &state).unwrap();
+        let original = daemon.info().instance.clone();
+        daemon.spawn().await;
+        assert!(daemon.info().instance != original);
+    }
+}

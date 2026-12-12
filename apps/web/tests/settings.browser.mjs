@@ -251,7 +251,15 @@ try {
   await backupGroup.getByRole("textbox", { name: "Uninstall backup folder", exact: true }).fill("/media/disk/before-uninstall");
   await expect(uninstallCommand).toHaveText(`goblinsd --state-dir ${BACKUP_STATE_DIR} uninstall --remove-data --backup /media/disk/before-uninstall --confirm`);
   assert.deepEqual(backedUp.backup.plans, [false, true], "the plan is read again with the engine data");
+  const review = backupGroup.getByRole("button", { name: "Review uninstall" });
+  await review.click();
+  await backupGroup.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(backedUp.backup.uninstalls, []);
+  await review.click();
   await picture(page, "settings-backup-desktop-night");
+  await backupGroup.getByRole("button", { name: "Confirm removal" }).click();
+  await expect(backupGroup.getByText("Stopping Goblins", { exact: true })).toBeVisible();
+  assert.deepEqual(backedUp.backup.uninstalls, [{ path: "/media/disk/before-uninstall", remove_data: true, confirm: true }]);
 
   await navRow(settings, "Diagnostics").click();
   const diagnostics = section(settings, "Diagnostics");

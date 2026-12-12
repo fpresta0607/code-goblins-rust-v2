@@ -257,7 +257,7 @@ async fn the_plan_lists_what_goes_and_what_stays_and_removes_nothing() {
     };
     assert!(kept(fixture.install.join("notes.txt")).contains("installer did not write"));
     assert!(kept(fixture.state.join("secrets")).contains("saved keys"));
-    assert!(kept(fixture.state.join("chats")).contains("backup does not hold"));
+    assert!(kept(fixture.state.join("chats")).contains("transcripts"));
     assert!(kept(fixture.worktree("uncommitted")).contains("not committed"));
     assert!(kept(fixture.worktree("unlanded")).contains("have not landed"));
     assert!(kept(fixture.worktree("ignored")).contains("build.log"));
@@ -503,4 +503,52 @@ fn the_install_directory_is_found_from_an_installed_program_only() {
     let built = install.join("target/debug/goblinsd");
     private(&built, b"program\n");
     assert_eq!(uninstall::install_root_for(&built), None);
+}
+
+#[tokio::test]
+async fn a_link_to_another_profile_or_an_unexpected_data_folder_blocks_removal() {
+    for name in ["state", "install", "connection.json"] {
+        let fixture = Fixture::new().await;
+        let mut request = fixture.request(true);
+        let link = fixture.root.path().join("link");
+        match name {
+            "state" => {
+                std::os::unix::fs::symlink(&fixture.state, &link).unwrap();
+                request.state_dir = link;
+            }
+            "install" => {
+                std::os::unix::fs::symlink(&fixture.install, &link).unwrap();
+                request.install_dir = Some(link);
+            }
+            _ => {
+                fs::remove_file(fixture.state.join(name)).unwrap();
+                private(&fixture.state.join(name).join("only-copy"), b"preserve");
+            }
+        }
+        let before = paths(fixture.root.path());
+        assert!(
+            uninstall::run(&request, &fixture.backup).await.is_err(),
+            "{name}"
+        );
+        assert_eq!(paths(fixture.root.path()), before);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_backup_never_removes_work_or_another_profiles_files() {
+    let fixture = Fixture::new().await;
+    let other = fixture.root.path().join("other/state.sqlite3");
+    private(&other, b"another profile");
+    let policy = fixture.state.join(backup::POLICY);
+    fs::remove_file(&policy).unwrap();
+    std::os::unix::fs::symlink(&other, &policy).unwrap();
+    let before = paths(fixture.root.path());
+
+    assert!(
+        uninstall::run(&fixture.request(true), &fixture.backup)
+            .await
+            .is_err()
+    );
+    assert_eq!(paths(fixture.root.path()), before);
+    assert_eq!(fs::read(other).unwrap(), b"another profile");
 }

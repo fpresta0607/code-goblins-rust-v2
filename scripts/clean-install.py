@@ -18,7 +18,7 @@ IMAGE = "https://cloud-images.ubuntu.com/releases/noble/release-20260911/ubuntu-
 RUNTIME = Path("/usr/lib/Code Goblins/runtime")
 STATE = Path.home() / ".local/state/goblins-v2"
 STAGES = ("boot", "clean", "installed", "desktop", "machine", "denied", "dependencies", "browser",
-          "agents", "terminal", "reopened", "recovered", "stopped", "removed", "retained")
+          "agents", "terminal", "reopened", "recovered", "stopped", "removed", "retained", "reinstalled", "restored")
 VERSION = re.compile(r"v?\d{1,3}\.\d{1,3}\.\d{1,3}")
 FINISH = re.compile(rb"(?:^|\n)(complete|failed)\r?\n\Z")
 EVENT = re.compile(r"driver: (?:desktop exited -?\d{1,3}|(?:guest|desktop) "
@@ -231,13 +231,30 @@ def guest(package_hash, version, browser):
 });
 """)
     run("systemctl", "restart", "polkit")
+    run("useradd", "--create-home", "--user-group", "bystander")
+    other = Path("/home/bystander/.local/state/goblins-v2/state.sqlite3")
+    run("runuser", "-u", "bystander", "--", "mkdir", "-m", "700", "-p", other.parent)
+    run("runuser", "-u", "bystander", "--", "touch", other)
+    other_identity = (other.stat().st_ino, other.stat().st_uid, digest(other))
     run_desktop(home, browser)
     rule.unlink()
     project = home / "project"
     state = home / ".local/state/goblins-v2"
     files = [state / "state.sqlite3", state / "keep", project / "work", project / ".git/refs/heads/unlanded"]
+    backup = home / "backup"
+    files.extend(path for path in backup.rglob("*") if path.is_file() and not path.is_symlink())
     retained = {path: digest(path) for path in files}
     versions = [run("node", "--version"), run("npm", "--version"), run(RUNTIME / "herdr-core", "--version").split()[-1]]
+    reinstall(package, package_hash, version, project, retained)
+    run("runuser", "-u", "fixture", "--", "python3", "-I", "/mnt/driver.py", "recovery", cwd=home)
+    require((other.stat().st_ino, other.stat().st_uid, digest(other)) == other_identity, "another profile changed")
+    for path, expected in retained.items():
+        if path != state / "state.sqlite3":
+            check_digest(path, expected)
+    print("restored", *versions, sep="\n")
+
+
+def reinstall(package, package_hash, version, project, retained):
     run("apt-get", "remove", "-y", "code-goblins")
     require(not shutil.which("goblins-desktop") and not RUNTIME.exists(), "package files remain")
     print("removed")
@@ -245,7 +262,14 @@ def guest(package_hash, version, browser):
         check_digest(path, expected)
     require(run("runuser", "-u", "fixture", "--", "git", "-C", project, "status", "--porcelain") == "M work",
             "unlanded work lost")
-    print("retained", *versions, sep="\n")
+    print("retained")
+    check_digest(package, package_hash)
+    run("apt-get", "install", "-y", "--no-install-recommends", package)
+    require(run("dpkg-query", "-W", "-f", "${Status} ${Version}", "code-goblins") == "install ok installed " + version,
+            "package reinstall failed")
+    for path, expected in retained.items():
+        check_digest(path, expected)
+    print("reinstalled")
 
 
 def card_action(nodes, button, *, absent=(), refusal=False, agents=False):
@@ -433,6 +457,8 @@ def desktop(browser):
         (project / name).unlink()
     cli("project", "add", "--id", "fixture", "--name", "Fixture", "--cwd", project)
     close(process)
+    backup = Path.home() / "backup"
+    refuse_uninstall(backup)
     descriptor = os.pidfd_open(int(engine.name))
     try:
         cli("stop", "--when-quiet")
@@ -440,10 +466,56 @@ def desktop(browser):
     finally:
         os.close(descriptor)
     require(json.loads(cli("uninstall"))["confirmed"] is False, "preview failed")
-    backup = Path.home() / "backup"
-    require(json.loads(cli("uninstall", "--backup", backup, "--confirm"))["confirmed"]
-            and backup.is_dir(), "backup failed")
+    require(json.loads(cli("uninstall", "--backup", backup, "--confirm"))["confirmed"], "backup failed")
+    check_backup(backup)
     print("stopped")
+
+
+def refuse_uninstall(backup):
+    try:
+        cli("uninstall", "--remove-data", "--backup", backup, "--confirm")
+    except subprocess.CalledProcessError as error:
+        require(error.returncode == 1 and (STATE / "state.sqlite3").is_file(), "unexpected uninstall failure")
+        return
+    raise ValueError("unsafe uninstall accepted")
+
+
+def check_backup(backup):
+    manifest = json.loads((backup / "manifest.json").read_bytes())
+    names = set()
+    for entry in manifest["files"]:
+        name = entry["path"]
+        path = backup / name
+        require(path.resolve().is_relative_to(backup.resolve()) and not path.is_symlink()
+                and path.is_file() and path.stat().st_size == entry["bytes"] and name not in names,
+                "invalid backup inventory")
+        check_digest(path, entry["sha256"])
+        names.add(name)
+    require({"state.sqlite3", "installation.json"} <= names, "backup incomplete")
+
+
+def recovery():
+    require(os.getuid() != 0, "uninstall requires the ordinary user")
+    home = Path.home()
+    first = home / "backup"
+    second = home / "removal-backup"
+    identity = digest(STATE / "installation.json")
+    check_backup(first)
+    refuse_uninstall(first)
+    preview = json.loads(cli("uninstall", "--remove-data"))
+    require(not preview["confirmed"] and any(row["path"] == str(STATE / "state.sqlite3")
+            for row in preview["removes"]) and not second.exists(), "preview removed data")
+    receipt = json.loads(cli("uninstall", "--remove-data", "--backup", second, "--confirm"))
+    require(receipt["confirmed"] and not (STATE / "state.sqlite3").exists()
+            and not (STATE / "installation.json").exists(), "data removal incomplete")
+    check_backup(second)
+    cli("restore", "--from", second)
+    check_digest(STATE / "installation.json", identity)
+    clone = home / "copy"
+    run(RUNTIME / "goblinsd", "--state-dir", clone, "restore", "--from", second, "--as-clone")
+    require(digest(clone / "installation.json") != identity and not (clone / "connection.json").exists(),
+            "clone reused the original identity")
+    check_backup(second)
 
 
 def failure(kind, error, trace):
@@ -467,6 +539,8 @@ if __name__ == "__main__":
             host(Path(package), Path(output))
         case ["guest", package_hash, version, browser]:
             guest(package_hash, version, browser)
+        case ["recovery"]:
+            recovery()
         case ["desktop", browser]:
             with Path("checks").open("x", buffering=1) as checks, contextlib.redirect_stdout(checks):
                 desktop(browser)

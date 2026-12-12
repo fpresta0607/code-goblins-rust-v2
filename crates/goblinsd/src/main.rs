@@ -585,7 +585,8 @@ async fn run() -> Result<()> {
                 None => ResourcePolicy::default(),
             };
             let sessions = SessionService::open(&state_dir, &hc, &hc_session, policy).await?;
-            control::serve(
+            let closed = sessions.store.when_closed();
+            let uninstall = control::serve(
                 sessions,
                 listen,
                 ui_dist,
@@ -593,6 +594,21 @@ async fn run() -> Result<()> {
                 worker_listen,
             )
             .await?;
+            if let Some(choice) = uninstall {
+                tokio::time::timeout(Duration::from_secs(10), closed)
+                    .await
+                    .context("the database writer is still running; nothing was removed")?;
+                show(
+                    state_commands::uninstall(
+                        state_dir,
+                        None,
+                        choice.remove_data,
+                        Some(choice.backup),
+                        true,
+                    )
+                    .await?,
+                )?;
+            }
         }
         Command::Worker { command } => worker_client::run(&state_dir, command).await?,
         Command::Backup { to } => show(state_commands::backup(&state_dir, &to)?)?,

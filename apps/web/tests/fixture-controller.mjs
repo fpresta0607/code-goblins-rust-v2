@@ -314,7 +314,7 @@ export const BACKUP_STATE_DIR = "/home/dana/.goblins";
 
 export function serveBackup() {
   const unlanded = `${BACKUP_STATE_DIR}/worktrees/atlas/quest-7`;
-  const backup = { taken: [], plans: [] };
+  const backup = { taken: [], plans: [], uninstalls: [] };
   const take = (request) => {
     const body = request.postDataJSON();
     assert.deepEqual(Object.keys(body).sort(), ["operation_id", "path"], "a backup names its operation and its path alone");
@@ -341,7 +341,12 @@ export function serveBackup() {
       : [{ path: BACKUP_STATE_DIR, why: "all engine data stays; --remove-data removes what the backup holds" }];
     return { body: { state_dir: BACKUP_STATE_DIR, install_dir: null, remove_data: isRemovingData, removes, keeps, notes: ["No branch is removed in any repository."] } };
   };
-  return { backup, unlanded, answers: { "/v2/storage/backup": take, "/v2/storage/uninstall-plan": plan } };
+  const uninstall = (request) => {
+    const body = request.postDataJSON();
+    backup.uninstalls.push(body);
+    return { status: 202, body: { backup: body.path, remove_data: body.remove_data } };
+  };
+  return { backup, unlanded, answers: { "/v2/storage/backup": take, "/v2/storage/uninstall-plan": plan, "/v2/storage/uninstall": uninstall } };
 }
 
 const galleryJson = (name) => JSON.parse(readFileSync(new URL(`../src/gallery/${name}`, import.meta.url), "utf8"));

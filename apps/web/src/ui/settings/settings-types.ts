@@ -55,7 +55,7 @@ export type SettingsSection = keyof SettingsData;
 /** What the last failed press said, under the section it was made in. */
 export type SettingsFailures = Partial<Record<SettingsSection, string>>;
 
-export type SettingsView = { openAccountId: string | null; isMoreAgentsOpen: boolean; scope: EnvironmentScope; openArchived: ArchiveRef | null; isRemovingData: boolean };
+export type SettingsView = { openAccountId: string | null; isMoreAgentsOpen: boolean; scope: EnvironmentScope; openArchived: ArchiveRef | null; isStopping?: boolean; isRemovingData: boolean };
 
 export type SettingsActions = {
   onRetry: (section: SettingsSection) => void;
@@ -80,5 +80,6 @@ export type SettingsActions = {
   onMoreArchive: () => void;
   onDeleteArchive: (throughMonth: string) => void;
   onBackUp: (path: string) => void;
+  onUninstall: (path: string) => void;
   onRemoveDataChange: (isRemoving: boolean) => void;
 };

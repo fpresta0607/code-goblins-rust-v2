@@ -64,16 +64,24 @@ retained() {
     test "$(git -C "$project" status --porcelain)" = ' M work'
     sha256sum "$state/keep" "$project/work" "$project/.git/refs/heads/unlanded" | sha256sum | cut -d ' ' -f 1
 }
-if [ "$1" = After ]; then
+if [ "$1" = After ] || [ "$1" = Reinstalled ]; then
     test -d clean-goblins-backup
     test ! -e "$binary"
+    sha256sum --check --quiet clean-goblins-checks
     retained
     exit 0
 fi
 test "$(cat "$root/versions/$2/SOURCE_COMMIT")" = "$2"
 if [ "$1" = Remove ]; then
+    if cli uninstall --remove-data --backup "$HOME/clean-goblins-backup" --confirm >/dev/null 2>&1; then exit 1; fi
+    test ! -e clean-goblins-backup
     cli stop --if-quiet >/dev/null
+    cli uninstall | python3 -c 'import json,sys; sys.exit(1 if json.load(sys.stdin)["confirmed"] else 0)'
     cli uninstall --backup "$HOME/clean-goblins-backup" --confirm >/dev/null
+    test -f clean-goblins-backup/manifest.json
+    test -f clean-goblins-backup/state.sqlite3
+    (set -C; find clean-goblins-backup -type f -exec sha256sum {} + >clean-goblins-checks)
+    sha256sum "$state/state.sqlite3" "$state/installation.json" >>clean-goblins-checks
     retained
     exit 0
 fi
@@ -117,6 +125,15 @@ function Invoke-CleanMsi([string]$Operation) {
     $process = Start-Process msiexec.exe -ArgumentList $Operation, ('"' + $Installer + '"'), '/passive', '/norestart' -Wait -PassThru
     if ($process.ExitCode -notin 0, 3010) { throw "Windows Installer returned $($process.ExitCode)." }
     return $process.ExitCode
+}
+
+function Test-CleanReinstall([string]$Retained) {
+    if ((Invoke-CleanMsi /x) -ne 0 -or (Test-Path -LiteralPath $program) -or (Invoke-CleanUbuntu After) -cne $Retained) {
+        throw 'MSI removal or retained work verification incomplete.'
+    }
+    if ((Invoke-CleanMsi /i) -ne 0 -or !(Test-Path -LiteralPath $program)) { throw 'MSI reinstall incomplete.' }
+    Assert-CandidateSignature $program
+    if ((Invoke-CleanUbuntu Reinstalled) -cne $Retained) { throw 'MSI reinstall changed retained work.' }
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
@@ -185,10 +202,8 @@ switch ($Step) {
     'Remove' {
         if ($desktop.Count) { throw 'Quit the desktop first.' }
         if ((Invoke-CleanUbuntu Remove) -cne $record.retained) { throw 'Retention failed before MSI removal.' }
-        if ((Invoke-CleanMsi /x) -ne 0 -or (Test-Path $program) -or (Invoke-CleanUbuntu After) -cne $record.retained) {
-            throw 'MSI removal or retained work verification incomplete.'
-        }
-        $record.phase = 'Removed'
+        Test-CleanReinstall $record.retained
+        $record.phase = 'Reinstalled'
         $record.PSObject.Properties.Remove('boot')
     }
 }

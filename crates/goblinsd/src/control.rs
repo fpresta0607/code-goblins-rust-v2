@@ -542,7 +542,7 @@ pub async fn serve(
     ui_dist: Option<PathBuf>,
     phone: Option<(SocketAddr, String)>,
     worker_address: Option<SocketAddr>,
-) -> Result<()> {
+) -> Result<Option<crate::storage_backup::Uninstall>> {
     let phone = phone
         .map(|(address, origin)| goblins_core::phone::PhoneSettings::at(address, &origin))
         .transpose()?;
@@ -676,7 +676,8 @@ pub async fn serve(
     match drained {
         Ok(result) => {
             result?;
-            write_json(&sessions.state_dir.join("stopped.json"), &stop.id)
+            write_json(&sessions.state_dir.join("stopped.json"), &stop.id)?;
+            Ok(control.app.backups.uninstall.lock().await.take())
         }
         Err(_) => {
             sessions.store.drain_expired.cancel();

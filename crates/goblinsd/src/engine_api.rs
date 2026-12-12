@@ -85,10 +85,14 @@ async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<Change>
 }
 
 async fn stop_if_quiet(State(control): State<Control>) -> Response {
+    request_stop(&control, None).await
+}
+
+pub(crate) async fn request_stop(
+    control: &Control,
+    uninstall: Option<crate::storage_backup::Uninstall>,
+) -> Response {
     let stop = &control.app.engine_stop;
-    if stop.token.is_cancelled() {
-        return Json(json!({ "stopping": stop.id })).into_response();
-    }
     let Ok(_attempt) = stop.attempt.try_lock() else {
         return refusal(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -96,8 +100,21 @@ async fn stop_if_quiet(State(control): State<Control>) -> Response {
         );
     };
     let _paused = stop.scheduler.lock().await;
-    match work(&control, true).await {
-        Ok((true, _)) => Json(json!({ "stopping": stop.id })).into_response(),
+    if stop.token.is_cancelled() {
+        if uninstall.is_some() {
+            return refusal(StatusCode::CONFLICT, "the engine is already stopping");
+        }
+        return Json(json!({ "stopping": stop.id })).into_response();
+    }
+    match work(control, true).await {
+        Ok((true, _)) => match uninstall {
+            Some(choice) => {
+                let receipt = json!({"backup":choice.backup, "remove_data":choice.remove_data});
+                *control.app.backups.uninstall.lock().await = Some(choice);
+                (StatusCode::ACCEPTED, Json(receipt)).into_response()
+            }
+            None => Json(json!({ "stopping": stop.id })).into_response(),
+        },
         Ok((false, mut busy)) => {
             busy["error"] = json!("the engine keeps running while work is running or queued");
             (StatusCode::CONFLICT, Json(busy)).into_response()

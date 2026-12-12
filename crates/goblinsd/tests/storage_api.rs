@@ -1568,3 +1568,32 @@ async fn the_uninstall_plan_keeps_unlanded_work_and_the_project_and_removes_noth
     assert!(removed_paths(&plain).is_empty(), "{plain}");
     assert!(why_kept(&plain, &state).contains("engine data stays"));
 }
+
+#[tokio::test]
+async fn uninstall_requires_the_owner_a_new_external_backup_and_explicit_confirmation() {
+    let fixture = Fixture::new().await;
+    let path = "/v2/storage/uninstall";
+    let target = fixture.root.path().join("safe");
+    let request = json!({"path":target,"remove_data":true,"confirm":true});
+    let (unauthorized, _) = fixture
+        .send("POST", path, Some(request.clone()), None)
+        .await;
+    assert_eq!(unauthorized, StatusCode::FORBIDDEN);
+    for refused in [
+        json!({"path":target,"remove_data":true,"confirm":false}),
+        json!({"path":state_of(&fixture).join("unsafe"),"remove_data":true,"confirm":true}),
+        json!({"path":fixture.root.path(),"remove_data":false,"confirm":true}),
+        json!({"path":target,"remove_data":true,"confirm":true,"state_dir":target}),
+    ] {
+        let (status, _) = fixture.call("POST", path, Some(refused)).await;
+        assert!(status.is_client_error());
+        assert!(!fixture.store.shutdown.is_cancelled());
+    }
+    let (accepted, answer) = fixture.call("POST", path, Some(request)).await;
+    assert_eq!(accepted, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(answer["backup"], target.to_str().unwrap());
+    assert_eq!(answer["remove_data"], true);
+    assert!(fixture.store.shutdown.is_cancelled());
+    assert!(!target.exists());
+    assert!(state_of(&fixture).join("state.sqlite3").exists());
+}

@@ -37,6 +37,7 @@ export function StorageFixture({ isArchiveOpen = false, backup }: { isArchiveOpe
           isRemovingData,
           isBusy: backup === "running",
           onBackUp: noop,
+          onUninstall: noop,
           onRemoveDataChange: setIsRemovingData,
           onRetryPlan: noop,
         }

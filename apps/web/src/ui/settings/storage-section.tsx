@@ -56,7 +56,7 @@ export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry,
       </Loaded>
       {failure && <StateLine kind="error" text={failure} />}
       {archive && <ArchiveList {...archive} />}
-      {backup && <BackupGroup {...backup} />}
+      {backup && <BackupGroup {...backup} isBusy={backup.isBusy || !!backup.isStopping} />}
     </>
   );
 }

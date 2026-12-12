@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
     io::ErrorKind,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -205,6 +206,12 @@ pub fn install_root_for(program: &Path) -> Option<PathBuf> {
 
 async fn stopped(state_dir: &Path) -> Result<Stopped> {
     let missing = || format!("there is no Goblins state at {}", state_dir.display());
+    ensure!(
+        std::fs::symlink_metadata(state_dir)
+            .with_context(missing)?
+            .is_dir(),
+        "the uninstall needs a real state folder"
+    );
     let state_dir = state_dir.canonicalize().with_context(missing)?;
     ensure!(state_dir.join(DATABASE).is_file(), "{}", missing());
     let controller = Controller::open(&state_dir).map_err(|error| {
@@ -271,6 +278,9 @@ async fn survey(engine: &Engine<'_>, request: &Request) -> Result<Plan> {
         ),
     }
     if request.remove_data {
+        if let Some(entry) = crate::housekeeping::mounted_in(state_dir)? {
+            anyhow::bail!("unmount {entry} before removing engine data");
+        }
         data(engine, &mut plan).await?;
     } else {
         plan.keeps.push(Keep {
@@ -289,7 +299,12 @@ async fn data(engine: &Engine<'_>, plan: &mut Plan) -> Result<()> {
     let state_dir = engine.state_dir;
     for (name, what) in STATE_FILES {
         let path = state_dir.join(name);
-        if std::fs::symlink_metadata(&path).is_ok() {
+        if path.try_exists()? {
+            let found = path.symlink_metadata()?;
+            ensure!(
+                found.is_file() && found.nlink() == 1,
+                "{name} must be a regular file with one link"
+            );
             plan.removes.push(Removal {
                 path,
                 what: what.into(),
@@ -311,9 +326,9 @@ async fn data(engine: &Engine<'_>, plan: &mut Plan) -> Result<()> {
                 why: match name.as_str() {
                     "secrets" | "secret-store.json" => "saved keys; a backup does not hold them",
                     "agents" => "agent programs and provider sign-ins; a backup does not hold them",
-                    "chats" => "transcripts; a backup does not hold them",
+                    "chats" => "transcripts and private launch records stay here",
                     "archive" => "archived quests; the backup holds a copy and these stay",
-                    _ => "a backup does not hold it",
+                    _ => "kept outside the set of engine files selected for removal",
                 }
                 .into(),
             });
@@ -396,14 +411,29 @@ async fn live_terminals(store: &StateStore) -> Result<Vec<PathBuf>> {
 }
 
 fn installed(install_dir: &Path, state_dir: &Path, registered: &[PathBuf]) -> Result<PathBuf> {
+    ensure!(
+        install_dir.symlink_metadata()?.is_dir(),
+        "the uninstall needs a real install folder"
+    );
     let install_dir = install_dir
         .canonicalize()
         .with_context(|| format!("there is no install directory at {}", install_dir.display()))?;
     ensure!(
-        install_dir.join(SELECTION).is_file() && install_dir.join(VERSIONS).is_dir(),
+        install_dir.metadata()?.uid() == state_dir.metadata()?.uid()
+            && install_dir
+                .join(SELECTION)
+                .symlink_metadata()
+                .is_ok_and(|found| found.is_file())
+            && install_dir
+                .join(VERSIONS)
+                .symlink_metadata()
+                .is_ok_and(|found| found.is_dir()),
         "{} is not a Goblins install: it has no {SELECTION} beside a {VERSIONS} folder",
         install_dir.display()
     );
+    if let Some(entry) = crate::housekeeping::mounted_in(&install_dir)? {
+        anyhow::bail!("unmount {entry} before removing the installation");
+    }
     let apart = |other: &Path| !install_dir.starts_with(other) && !other.starts_with(&install_dir);
     ensure!(
         apart(state_dir) && registered.iter().all(|project| apart(project)),
@@ -453,6 +483,10 @@ fn delete(removal: &Removal) -> Result<()> {
     let is_folder =
         std::fs::symlink_metadata(&removal.path).is_ok_and(|metadata| metadata.is_dir());
     if is_folder {
+        ensure!(
+            removal.kind == Kind::Installed,
+            "a state file became a folder during uninstall"
+        );
         let parent = removal.path.parent().context("the folder has no parent")?;
         let name = removal
             .path

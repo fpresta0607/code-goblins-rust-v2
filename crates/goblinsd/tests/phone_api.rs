@@ -965,6 +965,10 @@ fn declared_owner_routes() -> BTreeSet<(String, String)> {
 
 #[tokio::test]
 async fn every_owner_route_is_classified_for_the_phone() {
+    assert_eq!(
+        goblinsd::phone::reach("POST", "/v2/storage/uninstall"),
+        Reach::Denied
+    );
     let declared = declared_owner_routes();
     let classified: BTreeSet<(String, String)> = OWNER_ROUTES
         .iter()
@@ -1001,6 +1005,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
     let named = [
+        ("POST", "/v2/storage/uninstall"),
         ("POST", "/v2/cards/{id}/decline"),
         ("POST", "/v2/cards/{id}/answer"),
         ("GET", "/v2/keys"),

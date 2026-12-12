@@ -42,6 +42,7 @@ export function SettingsFixture({ data, initialSection = null, failures = {}, op
     onMoreArchive: noop,
     onDeleteArchive: noop,
     onBackUp: noop,
+    onUninstall: noop,
     onRemoveDataChange: (isRemoving) => setView((current) => ({ ...current, isRemovingData: isRemoving })),
   };
   const environment: SettingsData["environment"] = hasVariables ? { status: "ready", data: environmentFor(view.scope) } : data.environment;

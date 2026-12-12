@@ -325,6 +325,18 @@ async fn an_engine_with_queued_work_keeps_running_and_says_what_it_waits_for() {
         )
         .await;
     assert!(queued.is_success(), "{session}");
+    let backup = root.path().join("backup");
+    let (refused, _) = engine
+        .call(
+            "POST",
+            "/v2/storage/uninstall",
+            Some(json!({
+                "path":backup,"remove_data":true,"confirm":true
+            })),
+        )
+        .await;
+    assert_eq!(refused, StatusCode::CONFLICT);
+    assert!(!backup.exists());
 
     let (status, answer) = engine.call("POST", "/v2/engine/stop-if-quiet", None).await;
     let (after, _) = engine

@@ -23,6 +23,7 @@ const READ_WHILE_RUNNING: &str = "This list was read while Goblins runs. The uni
 #[derive(Default)]
 pub struct Backups {
     taken: Mutex<VecDeque<Taken>>,
+    pub(crate) uninstall: Mutex<Option<Uninstall>>,
 }
 
 struct Taken {
@@ -35,6 +36,7 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/storage/backup", post(take_backup))
         .route("/v2/storage/uninstall-plan", get(uninstall_plan))
+        .route("/v2/storage/uninstall", post(uninstall_after_stop))
 }
 
 pub enum Refusal {
@@ -215,4 +217,40 @@ async fn uninstall_plan(
 fn installed_beside_this_program() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;
     uninstall::install_root_for(&program)
+}
+
+pub struct Uninstall {
+    pub backup: PathBuf,
+    pub remove_data: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Confirmation {
+    path: PathBuf,
+    remove_data: bool,
+    confirm: bool,
+}
+
+async fn uninstall_after_stop(
+    State(control): State<Control>,
+    Json(choice): Json<Confirmation>,
+) -> Result<Response, Refusal> {
+    if !choice.confirm {
+        return Err(Refusal::Invalid("confirm the uninstall first".into()));
+    }
+    let backup = destination(&choice.path, &control.sessions.state_dir)?;
+    if installed_beside_this_program().is_some_and(|root| backup.starts_with(root)) {
+        return Err(Refusal::Invalid(
+            "choose a backup outside the installed programs".into(),
+        ));
+    }
+    Ok(crate::engine_api::request_stop(
+        &control,
+        Some(Uninstall {
+            backup,
+            remove_data: choice.remove_data,
+        }),
+    )
+    .await)
 }
