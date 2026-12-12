@@ -518,9 +518,19 @@ fn validate_gif_frames(bytes: &[u8], width: u32, height: u32) -> Result<()> {
         match marker {
             0x3b if has_frame => return Ok(()),
             0x21 => {
-                blocks
+                let label = blocks
                     .split_off_first()
                     .context("missing GIF extension label")?;
+                if *label == 0xf9 {
+                    let control = blocks
+                        .split_off(..6)
+                        .context("truncated GIF graphic control extension")?;
+                    ensure!(
+                        control[0] == 4 && control[5] == 0,
+                        "invalid GIF graphic control extension"
+                    );
+                    continue;
+                }
             }
             0x2c => {
                 let frame = blocks.split_off(..9).context("truncated GIF descriptor")?;
@@ -2694,6 +2704,23 @@ mod tests {
                 assert!(bounded_raster(&bytes[..end], true).is_err());
             }
         }
+    }
+
+    #[test]
+    fn gif_graphic_control_requires_four_bytes_and_a_zero_terminator() {
+        let header = b"GIF89a\x01\0\x01\0\0\0\0!\xf9";
+        let image = b",\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+        let accepted = [
+            b"\x03\0\0\0\0".as_slice(),
+            b"\x04\0\0\0\0\0",
+            b"\x05\0\0\0\0\0\0",
+            b"\x04\0\0\0\0\x01\0\0",
+        ]
+        .map(|control| {
+            let bytes = [header.as_slice(), control, image.as_slice()].concat();
+            bounded_raster(&bytes, true).is_ok()
+        });
+        assert_eq!(accepted, [false, true, false, false]);
     }
 
     #[test]
