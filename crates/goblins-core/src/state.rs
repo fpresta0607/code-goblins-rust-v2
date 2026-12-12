@@ -167,6 +167,7 @@ type Job = Box<dyn FnOnce(&mut Connection, &dyn Clock) + Send>;
 pub struct StateStore {
     pub tasks: tokio_util::task::TaskTracker,
     pub shutdown: tokio_util::sync::CancellationToken,
+    pub drain_expired: tokio_util::sync::CancellationToken,
     sender: mpsc::Sender<Job>,
     clock: Arc<dyn Clock>,
     steps: Arc<AtomicU64>,
@@ -234,6 +235,7 @@ impl StateStore {
         Ok(Self {
             tasks: Default::default(),
             shutdown: Default::default(),
+            drain_expired: Default::default(),
             sender,
             clock,
             steps,

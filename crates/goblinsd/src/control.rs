@@ -674,10 +674,13 @@ pub async fn serve(
             result?;
             write_json(&sessions.state_dir.join("stopped.json"), &stop.id)
         }
-        Err(_) => anyhow::bail!(
-            "incomplete stop after ten seconds waiting for {stage} ({} tracked tasks)",
-            stop.tasks.len()
-        ),
+        Err(_) => {
+            sessions.store.drain_expired.cancel();
+            anyhow::bail!(
+                "incomplete stop after ten seconds waiting for {stage} ({} tracked tasks)",
+                stop.tasks.len()
+            )
+        }
     }
 }
 
