@@ -30,7 +30,7 @@ export function ModelChoiceRow({ model, isBusy, onChoose }: ModelChoiceRowProps)
             type="button"
             aria-expanded={isOpen}
             onClick={() => setIsOpen((open) => !open)}
-            className="min-h-control-md min-w-0 rounded-control px-2 py-1 transition-colors hover:bg-tint aria-expanded:bg-tint motion-reduce:transition-none"
+            className="min-h-control-md min-w-0 rounded-control px-2 py-1 hover:bg-tint aria-expanded:bg-tint"
           >
             {shown}
           </button>

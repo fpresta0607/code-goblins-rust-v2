@@ -35,7 +35,7 @@ export function AccountLine({ harness, lead, name, detail, children, onSelect, i
       onClick={onSelect}
       autoFocus={autoFocus}
       aria-expanded={isOpen}
-      className={joinClasses(LINE_CLASSES, "-mx-2 rounded-control px-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none", isOpen && "bg-tint")}
+      className={joinClasses(LINE_CLASSES, "-mx-2 rounded-control px-2 text-left hover:bg-tint", isOpen && "bg-tint")}
     >
       {content}
     </button>

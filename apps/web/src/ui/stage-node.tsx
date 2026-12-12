@@ -24,7 +24,7 @@ type StageNodeProps = {
   onSelect: () => void;
 };
 
-const FADE = "transition motion-reduce:transition-none";
+const FADE = "transition-opacity motion-reduce:transition-none";
 
 export function StageNode({ stage, direction, isOpen, onSelect }: StageNodeProps) {
   const isAcross = direction === "across";
@@ -37,7 +37,7 @@ export function StageNode({ stage, direction, isOpen, onSelect }: StageNodeProps
       className={joinClasses("rounded-control", isAcross ? "grid w-full grid-cols-1 justify-items-center gap-1 px-1 text-center" : "flex w-full items-start gap-3 text-left")}
     >
       <span className={joinClasses("min-w-0", !isAcross && "pt-1")}>
-        <span className={joinClasses("block leading-snug font-semibold", FADE, !stage.isReached && "text-muted")}>{stage.name}</span>
+        <span className={joinClasses("block leading-snug font-semibold", !stage.isReached && "text-muted")}>{stage.name}</span>
         <CheckBlocks checks={stage.checks} isCentered={isAcross} />
       </span>
       <span className="relative order-first flex-none">

@@ -10,7 +10,7 @@ export function IssueRow({ row }: { row: IssueRowView }) {
       target="_blank"
       rel="noreferrer"
       aria-label={`${row.title}, ${row.project} #${row.number}, ${row.state}, ${row.ageLabel}, ${comments}${row.labels.length > 0 ? `, ${row.labels.join(", ")}` : ""}`}
-      className="grid w-full grid-bars items-start gap-x-3 rounded-control px-2 py-3 text-left text-text no-underline transition-colors hover:bg-tint motion-reduce:transition-none"
+      className="grid w-full grid-bars items-start gap-x-3 rounded-control px-2 py-3 text-left text-text no-underline hover:bg-tint"
     >
       <HostedStateIcon state={row.state} isIssue />
       <span className="grid min-w-0 gap-1">

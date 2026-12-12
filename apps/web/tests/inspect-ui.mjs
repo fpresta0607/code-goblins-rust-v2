@@ -1,7 +1,6 @@
 // Runs in the page. Checks the DESIGN.md rules a source lint cannot see, on
 // whatever the .ui root currently shows. Every list it returns should be empty.
-export function inspectUi() {
-  const root = document.querySelector(".ui");
+export function inspectUi(root = document.querySelector(".ui")) {
   const everything = [...root.querySelectorAll("*")];
   const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}:${(element.textContent ?? "").trim().slice(0, 30)}`;
 
@@ -41,5 +40,13 @@ export function inspectUi() {
 
   const brokenImages = [...root.querySelectorAll("img")].filter((image) => !image.complete || image.naturalWidth === 0).map((image) => image.src);
 
-  return { unnamedButtons, smallText, smallPixelText, nestedBorders, clippedText, brokenImages };
+  const buttonColorTransitions = [...root.querySelectorAll("button, button span, button i")]
+    .filter((element) => {
+      const style = getComputedStyle(element);
+      if (style.transitionDuration === "0s") return false;
+      return style.transitionProperty.split(", ").some((property) => property === "all" || property.endsWith("color"));
+    })
+    .map(describe);
+
+  return { buttonColorTransitions, unnamedButtons, smallText, smallPixelText, nestedBorders, clippedText, brokenImages };
 }

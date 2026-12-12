@@ -34,7 +34,7 @@ export function PlanNoteItem({ number, target, text, onShow, onFocusChange, onEd
     >
       {draft === null ? (
         <>
-          <button ref={showRef} type="button" onClick={onShow} className="-ml-1 flex min-w-0 flex-1 items-start gap-2 rounded-control p-1 text-left transition-colors hover:bg-tint focus:bg-tint motion-reduce:transition-none">
+          <button ref={showRef} type="button" onClick={onShow} className="-ml-1 flex min-w-0 flex-1 items-start gap-2 rounded-control p-1 text-left hover:bg-tint focus:bg-tint">
             <Pin number={number} className="mt-1" />
             <span className="min-w-0 wrap-anywhere">
               <span className="block text-xs text-muted">{target}</span>

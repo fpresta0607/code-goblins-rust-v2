@@ -15,7 +15,7 @@ export function PullRequestRow({ row, isActive, onOpen }: PullRequestRowProps) {
       aria-label={`${row.title}, ${row.project} #${row.number}, ${row.state}, ${row.ageLabel}, ${checks}, ${row.additions} added, ${row.deletions} removed`}
       onClick={onOpen}
       className={joinClasses(
-        "grid w-full grid-bars items-start gap-x-3 rounded-control px-2 py-3 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        "grid w-full grid-bars items-start gap-x-3 rounded-control px-2 py-3 text-left hover:bg-tint",
         isActive && "bg-tint",
       )}
     >

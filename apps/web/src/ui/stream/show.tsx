@@ -30,7 +30,7 @@ export function Show({ label, line, persona, goblinName, quest, caption, onOpenG
             type="button"
             aria-label={`Open ${goblinName}`}
             onClick={onOpenGoblin}
-            className="flex max-w-full items-center gap-2 rounded-control py-1 pr-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none"
+            className="flex max-w-full items-center gap-2 rounded-control py-1 pr-2 text-left hover:bg-tint"
           >
             {who}
           </button>
@@ -38,7 +38,7 @@ export function Show({ label, line, persona, goblinName, quest, caption, onOpenG
           <div className="flex items-center gap-2 py-1">{who}</div>
         )}
         {onExplain && (
-          <button type="button" onClick={onExplain} className="ml-auto rounded-control px-2 py-1 text-xs text-muted transition-colors hover:bg-tint hover:text-text motion-reduce:transition-none">
+          <button type="button" onClick={onExplain} className="ml-auto rounded-control px-2 py-1 text-xs text-muted hover:bg-tint hover:text-text">
             Explain this
           </button>
         )}

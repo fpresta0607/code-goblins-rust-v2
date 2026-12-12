@@ -30,7 +30,7 @@ export function ProjectChoice({ projects, selectedId, failure, onSelect, onAddMo
             <RadioOption key={project.id} label={project.name} isChecked={project.id === selectedId} onSelect={() => onSelect(project.id)} />
           ))}
         </div>
-        <button type="button" onClick={onAddMore} className="flex w-full items-center gap-3 rounded-control p-3 text-left transition-colors hover:bg-tint motion-reduce:transition-none">
+        <button type="button" onClick={onAddMore} className="flex w-full items-center gap-3 rounded-control p-3 text-left hover:bg-tint">
           <Icon name="plus" className="text-muted" />
           Add more
         </button>

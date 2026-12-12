@@ -17,7 +17,7 @@ export function CheckOption({ label, hint, isChecked, onToggle }: CheckOptionPro
       aria-checked={isChecked}
       onClick={onToggle}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-3 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-3 text-left hover:bg-tint",
         isChecked && "bg-tint",
       )}
     >

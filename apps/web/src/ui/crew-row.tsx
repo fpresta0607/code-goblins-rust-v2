@@ -33,7 +33,7 @@ export function CrewRow({ persona, state, title, label, detail, isOpen = false, 
       aria-label={spokenName(label, title, state, isCollapsed)}
       title={isCollapsed ? title : undefined}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-2 text-left hover:bg-tint",
         isOpen && "bg-tint",
         isCollapsed && "justify-center px-0 py-1",
       )}
