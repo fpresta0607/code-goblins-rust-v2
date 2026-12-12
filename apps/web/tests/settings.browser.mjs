@@ -250,7 +250,7 @@ try {
   await expect(backupGroup.getByText("it holds commits that have not landed in its project", { exact: true })).toBeVisible();
   await backupGroup.getByRole("textbox", { name: "Uninstall backup folder", exact: true }).fill("/media/disk/before-uninstall");
   await expect(uninstallCommand).toHaveText(`goblinsd --state-dir ${BACKUP_STATE_DIR} uninstall --remove-data --backup /media/disk/before-uninstall --confirm`);
-  assert.deepEqual(backedUp.plans, [false, true], "the plan is read again with the engine data");
+  assert.deepEqual(backedUp.backup.plans, [false, true], "the plan is read again with the engine data");
   await picture(page, "settings-backup-desktop-night");
 
   await navRow(settings, "Diagnostics").click();
