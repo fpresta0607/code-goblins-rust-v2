@@ -3,6 +3,34 @@
 This section is the place to start for anyone, human or agent, who picks this work up.
 The sections below it are older checkpoints and are kept for history; where they disagree with this section, this section is right.
 
+## Pickup from the cloud session of December 12
+
+On December 12 the owner asked the cloud session to close gates after full verification, not only to implement them, to work on items side by side, and said "Yes you test and I approve": the cloud session merges into `feat/v2-integration` once every check passes, and brings the owner one list of what would go to `main`, with evidence, before anything merges there.
+The desktop session merged `feat/v2-integration` at `9cb45014` into `main` through pull request 107, so `main` is at `ed8ec703`.
+
+Merged into `feat/v2-integration` on December 12, each with every CI job passing on its head:
+
+- Pull request 108 (H08): the three leftovers of pull request 104.
+- Pull request 110 (G06, engine): `projects.rs` reads the real default branch with `git ls-remote --symref`, recognises a squash the host reports merged at that head, and keeps `main` and `master` only as the fallback when the origin cannot be reached.
+- Pull request 111 (H11): the README's Planned list corrected.
+- Pull request 112 (G09): a cleanup pass starts early, at most once in ten minutes, when the disk falls short between scheduled passes.
+- Pull request 113: the composer browser check sorts dropped-folder uploads by name, because they upload side by side.
+- Pull request 114 (H08): Settings, Storage lists archived chats, CEO turns and quests by month, opens one, and deletes a month and everything older after a confirmation.
+- Pull request 116 (H08): an opened archived chat shows each reply, read from the archived events with limits per turn and per read.
+- Pull request 117 (H08): Settings, Storage takes a backup into a named folder outside the engine's data, shows the restore command, and shows what `goblinsd uninstall` would keep and remove (`GET /v2/storage/uninstall-plan`), with unlanded work listed as kept. This is the uninstall step in the app that the earlier design suggested; no package script runs it.
+- Pull request 118 (H06): one press on the "This computer" card installs or updates the pinned Herdr Core 0.1.23 (Linux x86_64) into the app's per-user folder, checks its SHA-256 before unpacking, keeps the previous copy until the new one reports the pinned version, and runs the machine check again. No browser has a pinned download with a published checksum, so the card says so and fetches nothing; macOS keeps the step by hand.
+- Pull request 119 (H07): the signed desktop self-update with rollback, in the plain-Rust crate `apps/desktop/update` and the thin `app_update.rs`, with a placeholder public key that the release `gate` job refuses to ship.
+- Pull request 122 (H07): `goblinsd stop --when-quiet` and `POST /v2/engine/stop-when-quiet`, the shell's update record reported to `POST /v2/updates/app/report`, and the download and signature steps in `specs/tla/AppUpdate.tla`.
+
+Pull requests 115, 120 and 121 merged into `feat/v2-integration` in the same window from another session.
+
+What is left, for whichever session picks it up:
+
+- Owner only: the updater key pair (private key and password as repository secrets, the public key as `TAURI_UPDATER_PUBLIC_KEY` and in `tauri.conf.json`), then one signed update that switches and one that returns; signing certificates and a signed release run (H05); clean-machine runs for H05, H06 and H08; the merge into `main`; publication (H12).
+- Code, cloud lane: a pinned browser download with a published checksum for H06, and a pinned Herdr Core for macOS; Windows does not stop the old engine when quiet or report its update; the first update away from an engine older than pull request 122 still needs that engine stopped another way; starter programs in versioned folders and an owner's own update command (H07).
+- Desktop lane: G06's installation short name in branches, receipts and rejected pushes needs `tasks/landing.rs`, which the desktop session holds.
+- H11: the final screenshots from the release build.
+
 ## Pickup from the cloud session of December 11
 
 A cloud session worked beside the desktop session on December 11, on the owner's word to close the gates outside the desktop session's lanes, verify each piece and merge it into `feat/v2-integration`.
@@ -35,9 +63,7 @@ Merged after the owner's word to carry on, each checked together with the integr
 - Pull request 99, `feat/h05-deb-herdr-core` (H05): the Linux job packages the pinned Herdr Core, checks the package (Tauri writes its paths without a leading `./`) and requires a first launch on the packaged Herdr Core; every job passed on b2e9506f, the first run of that smoke. Still open for H05: a signed release run and clean installs.
 - Pull request 100, `feat/h07-agent-programs` (H07, engine): each agent's program as its own update row in the state `elsewhere`, and the setting that applies adapter updates by themselves when idle on the six-hourly check, re-asked before each agent. Its `linux` jobs had failed because the test fixture made the agent's folder with the default mode and the install refuses a folder that is not 0700; 5b3daafc creates it private, and every job passed there.
 
-Open: pull request 95, `docs/cloud-pickup-dec-11`, this section, which merges last.
-
-Not started: H07's signed desktop updater and rollback. It needs the owner's updater key pair (the private key and its password as repository secrets, the public key in the config) before any signed run; a local start in the cloud container was abandoned at a dependency edit and not pushed.
+Pull request 95, this section, merged on December 11. H07's signed updater was not started that day; the December 12 section above records it.
 Pull requests from both sessions add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
 The cloud container has no Chromium, Bubblewrap or WebKit, so about 154 goblinsd tests that start the sandbox or reach a blocked host fail there and pass in CI; compare failures with the integration tip, not with zero.
 
@@ -48,6 +74,8 @@ Follow the line in issue 98 while both sessions run; once one stops, the other m
 Every gate box stays unticked until its evidence sits on a commit reachable from `main`, and nothing merges into `main` or is published without the owner's word.
 
 Cloud lane (rest of F to H):
+
+This list is as it stood on December 11; the December 12 section above says what has since merged and what is left.
 
 1. All of the cloud session's pull requests are merged into `feat/v2-integration`. The `settings.browser.mjs` failure at "Your phone connects here: it fills its panel" comes and goes (it failed on 96 and 8ba8d3fc, passed on b2e9506f); whoever fixes it first, the fix is to wait for the panel's height to settle after `setViewportSize`.
 2. H07, the signed desktop updater and rollback (design in "Design for the app update and its rollback"). Blocked on the owner: an updater key pair, with the private key and its password stored as repository secrets and the public key written into the Tauri config. With the key in place: the Tauri updater plugin, a signed `latest.json` from the release job, a rollback that keeps the previous build and returns to it when the first launch fails its checks, and a test of both paths.
@@ -79,7 +107,7 @@ Nothing was run for this section, and no live agent, clean machine, signing key 
 It covers gate G09's evidence and G04's remainder, as item 7 of "Remaining to complete" above asks.
 
 No gate passes because of this section.
-A box stays unticked until a passing result is recorded on a commit reachable from `main`, and `main` is still at `5a8ec4f`, behind this branch.
+A box stays unticked until a passing result is recorded on a commit reachable from `main`. `main` was at `5a8ec4f` when this section was written; on December 12 it is at `ed8ec703`, which holds `9cb45014`.
 
 "Met in code" below means every requirement in the gate's text has code and a fixture test on this branch, and what is left is a recorded run, a live or platform run, or an owner step.
 "Partly" means some code or test work is still left.
@@ -307,14 +335,16 @@ Lanes follow issue 98: the desktop session holds A to E, G01, G04's tester sandb
 
 - Requires: a train that splits on a failure, a hold, exact-head authority, a Critical stop, Standard work landing on its own, and two machines kept safe through Git with installation names on branches and receipts.
 - Merged: `crates/goblins-core/src/tasks/landing.rs` with `two_tasks_ride_one_train_and_the_failing_one_returns_to_its_worker`, `hold_stops_merges_and_release_resumes_in_order`, `a_critical_head_waits_for_the_owner_and_a_train_update_asks_again` and `ceo_lands_a_standard_task_without_owner_action` in `crates/goblins-core/tests/landing.rs`; a base behind its remote is refused (`task_creation_refuses_a_default_base_that_is_behind_its_remote`); routes `/v2/merge-train` and hold and release in `crates/goblinsd/src/api.rs`.
-- Missing, cloud lane, code: task branches are `goblins/{task_id}` with no installation name; tasks, branches and receipts do not record the installation; a rejected push does not name an installation; `is_default_branch` in `projects.rs` treats `main` and `master` as default and reads a cached `origin/HEAD`; a squash is recognised only from this engine's own merge receipt.
+- Added on December 12 (pull request 110): `projects.rs` reads the real default branch from the origin and recognises a squash the host reports merged at that head.
+- Missing, code: task branches are `goblins/{task_id}` with no installation name; tasks, branches and receipts do not record the installation; a rejected push does not name an installation. These need `tasks/landing.rs`, so they sit with the desktop session.
 - Missing, desktop lane: the screens, including a hold control in the web.
 
 #### G09 Safe cleanup and disk limits
 
 - Requires: Settings shows what Goblins holds by kind, and rebuildable data stays under a limit the owner can change, cleared oldest first before the disk is full, never touching unlanded work.
 - Merged: `crates/goblins-core/src/storage.rs` (kinds worktrees, build caches, package stores, agents, logs, history), `retention.rs` (the limit, at least one gigabyte), `housekeeping.rs` run on every controller tick (`crates/goblinsd/src/application.rs`); tests `over_the_limit_the_oldest_rebuildable_units_go_first_until_under_and_protected_ones_never` and `the_disk_falls_short_only_below_the_level_at_which_goblins_warns` in `housekeeping.rs`, and `over_the_owners_limit_the_oldest_leftovers_go_first_until_under_and_unlanded_work_stays` and `unlanded_work_far_over_the_limit_clears_nothing_while_rebuildable_data_is_under_it` in `crates/goblinsd/tests/storage_api.rs`; the Storage section in `apps/web/src/ui/settings/storage-section.tsx`, checked in `apps/web/tests/settings.browser.mjs`.
-- Missing: a recorded run on a commit reachable from `main`. No code work was found.
+- Added on December 12 (pull request 112): a pass starts early, at most once in ten minutes, when the disk falls short between passes (`when_the_disk_runs_low_between_passes_a_pass_begins_long_before_it_is_due` in `storage_api.rs`).
+- Missing: a recorded run on a commit reachable from `main`. No code work is left.
 
 ### H. Installation and release
 
@@ -328,15 +358,16 @@ Lanes follow issue 98: the desktop session holds A to E, G01, G04's tester sandb
 
 - Requires: setup that installs what is missing, and one press to update Herdr Core and Chrome.
 - Merged: `crates/goblinsd/src/setup.rs` with `the_owners_press_installs_the_missing_packages_through_pkexec_and_looks_again` and the Homebrew case in `crates/goblinsd/tests/setup_machine.rs`; the "This computer" first-run card (pull request 92).
-- Missing, cloud lane, code: no press installs Herdr Core or the browser; an out-of-date Herdr Core is named with "update Code Goblins" (`an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_installs_it`), and a missing Chromium is reported only as an unset variable.
+- Added on December 12 (pull request 118): `crates/goblinsd/src/setup_parts.rs` and `POST /v2/setup/parts` install or update the pinned Herdr Core with one press, checked against its SHA-256, with rollback (`setup_machine.rs`, and `an_out_of_date_herdr_core_is_one_press_that_installs_the_pinned_one_and_then_asks_to_open_again` in `setup_api.rs`).
+- Missing, code: no browser has a pinned download with a published checksum, and macOS has no pinned Herdr Core, so both stay steps by hand.
 - Missing, owner: clean-machine runs on Ubuntu and on Windows with WSL2.
 
 #### H07 Signed update packages and verified rollback
 
 - Requires: a signed app update offered as one press that keeps the previous version and rolls back if the new one does not start, and one checker for every installed part.
 - Merged: `/v2/updates` with per-agent and apply-all presses and agent programs as rows (`crates/goblinsd/src/updates_api.rs`, `crates/goblins-core/src/updates.rs`, pull requests 94 and 100); the release job signs update bundles with minisign and writes the manifest (`scripts/update-manifest.py`, `scripts/test_update_manifest.py`); an engine rollback in WSL (`apps/desktop/src-tauri/src/wsl-host.sh`, `engine_windows.rs`).
-- Added by `feat/h07-updater-rollback`: the plain-Rust crate `apps/desktop/update` (transition, signature check against the configured key, kept previous build, first launch and return, the update record), the Tauri updater plugin behind the Workshop and tray item "Update Code Goblins" (`apps/desktop/src-tauri/src/app_update.rs`), the Unix engine started from the kept build after a failed first launch (`engine_unix.rs`), an automatic agent-update refusal shown on its row in `/v2/updates`, and a release gate step (`update-manifest.py key`) that refuses a placeholder or mismatched update key. Its tests sign with a throwaway key made at run time.
-- Added by `feat/h07-update-followups` (stacked on pull request 119): `goblinsd stop --when-quiet` and its owner-only route `POST /v2/engine/stop-when-quiet` (`crates/goblins-core/src/engine_stop.rs`, `crates/goblinsd/src/engine_stop_api.rs`), which refuses nothing and stops the engine through its graceful shutdown once no turn, landing, agent operation or install is in flight, checked under the operations lock on each tick; the new Unix shell asks the previous engine to stop this way on its first launch and refreshes when it has gone; `POST /v2/updates/app/report` (owner-only, unknown fields 422, a report about another engine 409), which the Unix shell sends each time it reaches or starts the engine (`apps/desktop/update/src/report.rs`; the engine keeps it in memory only) and which puts the last app update's outcome on the app row of `/v2/updates`; `specs/tla/AppUpdate.tla` models the download, the signature check and its refusal.
+- Added on December 12 by pull request 119 (`feat/h07-updater-rollback`): the plain-Rust crate `apps/desktop/update` (transition, signature check against the configured key, kept previous build, first launch and return, the update record), the Tauri updater plugin behind the Workshop and tray item "Update Code Goblins" (`apps/desktop/src-tauri/src/app_update.rs`), the Unix engine started from the kept build after a failed first launch (`engine_unix.rs`), an automatic agent-update refusal shown on its row in `/v2/updates`, and a release gate step (`update-manifest.py key`) that refuses a placeholder or mismatched update key. Its tests sign with a throwaway key made at run time.
+- Added on December 12 by pull request 122 (`feat/h07-update-followups`): `goblinsd stop --when-quiet` and its owner-only route `POST /v2/engine/stop-when-quiet` (`crates/goblins-core/src/engine_stop.rs`, `crates/goblinsd/src/engine_stop_api.rs`), which refuses nothing and stops the engine through its graceful shutdown once no turn, landing, agent operation or install is in flight, checked under the operations lock on each tick; the new Unix shell asks the previous engine to stop this way on its first launch and refreshes when it has gone; `POST /v2/updates/app/report` (owner-only, unknown fields 422, a report about another engine 409), which the Unix shell sends each time it reaches or starts the engine (`apps/desktop/update/src/report.rs`; the engine keeps it in memory only) and which puts the last app update's outcome on the app row of `/v2/updates`; `specs/tla/AppUpdate.tla` models the download, the signature check and its refusal.
 - Missing, cloud lane, code: Windows records only a landed package and an answering engine and does not report its update record; the first update away from an engine without the new route cannot stop it or report to it; starter programs are not in versioned folders; an owner's own update command is not run.
 - Missing, owner: the updater key pair (the private key and its password as repository secrets, the public key as `TAURI_UPDATER_PUBLIC_KEY` and in `tauri.conf.json` in place of the placeholder), then a signed run of both paths.
 
@@ -344,14 +375,15 @@ Lanes follow issue 98: the desktop session holds A to E, G01, G04's tester sandb
 
 - Requires: a whole-state snapshot with a tested restore, a clone with a new identity, versioned migrations, scheduled archiving, and an uninstall that keeps unlanded work.
 - Merged: `crates/goblins-core/src/backup.rs`, `backup/restore.rs`, `archive.rs`, `uninstall.rs`; `crates/goblins-core/tests/state_backup.rs`, `safe_uninstall.rs`; `goblinsd backup`, `restore` and `uninstall` in `crates/goblinsd/src/main.rs`; chat and CEO-turn archiving (pull request 104).
-- Missing, cloud lane, code: no web view of archived chats; the three review leftovers of pull request 104; no Settings entry for backup and restore; no installer or app step runs `goblinsd uninstall` (a design choice is open, see the handoff).
+- Added on December 12: the leftovers of pull request 104 (108); archived chats, turns and quests in Settings with their replies and a confirmed delete by month (114, 116); backup, the restore command and the uninstall plan in Settings (117).
+- Missing, code: none known. The uninstall is an app step the owner runs before removing the package; no package script runs it.
 - Missing, owner: a clean-machine restore and uninstall.
 
 #### H11 Updated README with actual final application screenshots
 
 - Requires: a README with screenshots of the final application.
 - Merged: four screenshots in `docs/screenshots/` and the current README (pull request 96).
-- Missing, cloud lane: final screenshots from the release build; the README's Planned list still names a first launch that installs what is missing and the official AG-UI client, both merged.
+- Missing, cloud lane: final screenshots from the release build. The Planned list was corrected in pull request 111.
 
 #### H12 Publish the verified v2.0 release from main on the SIQstack website
 
@@ -361,11 +393,11 @@ Lanes follow issue 98: the desktop session holds A to E, G01, G04's tester sandb
 
 ### Cloud-lane gaps a session could do without the owner
 
-- G06: put the installation's short name in task branch names, record the installation on tasks, branches and receipts, name it in a rejected push, read the real default branch, and recognise a squash that the host reports merged at that head.
-- H06: one press to install or update Herdr Core and the pinned browser from the "This computer" card.
-- H07: wire the Tauri updater plugin and the transition in `update.rs`, with rollback, tested with a throwaway key; keep a refused automatic update where the owner sees it; versioned folders for starter programs; run an owner's update command.
-- H08: a web view of archived chats, the three leftovers of pull request 104, and a backup and restore entry in Settings; the uninstall step once its design is chosen.
-- H11: correct the README's Planned list now; take the final screenshots once the screens stop changing.
+As of December 12, after pull requests 110 to 122:
+
+- H06: a pinned browser download with a published checksum, and a pinned Herdr Core for macOS.
+- H07: the stop and report steps on Windows; versioned folders for starter programs; running an owner's update command.
+- H11: the final screenshots once the screens stop changing.
 
 ### Acceptance text the merged code contradicts
 
