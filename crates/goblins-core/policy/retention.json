@@ -5,6 +5,8 @@
     { "kind": "agent_versions", "class": "regenerable", "keep_days": 1, "keep_count": 0, "action": "delete" },
     { "kind": "worktrees", "class": "regenerable", "keep_days": 3, "keep_count": 0, "action": "delete" },
     { "kind": "tasks", "class": "history", "keep_days": 14, "keep_count": 0, "action": "archive" },
+    { "kind": "chats", "class": "history", "keep_days": 14, "keep_count": 0, "action": "archive" },
+    { "kind": "ceo_turns", "class": "history", "keep_days": 14, "keep_count": 100, "action": "archive" },
     { "kind": "unlanded_work", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
     { "kind": "branches", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
     { "kind": "decisions", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },

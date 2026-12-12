@@ -225,9 +225,10 @@ pub(crate) async fn sent_files(
             let mut rows: Vec<(String, String, String, String, bool)> = db
                 .prepare(
                     "SELECT u.project_id,u.id,a.name,a.kind FROM chat_attachment_uses_v1 u
-                     JOIN harness_turns t ON t.chat_id=u.chat_id AND t.id=u.message_id
                      JOIN chat_attachments_v1 a ON a.project_id=u.project_id AND a.id=u.id
-                     WHERE u.chat_id=?1 GROUP BY u.project_id,u.id ORDER BY u.id",
+                     WHERE u.chat_id=?1 AND NOT EXISTS(SELECT 1 FROM harness_message_queue_v1 q
+                       WHERE q.chat_id=u.chat_id AND q.id=u.message_id AND json_extract(q.stored,'$.record.state')='pending')
+                     GROUP BY u.project_id,u.id ORDER BY u.id",
                 )?
                 .query_map([&chat_id], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, false))
