@@ -180,6 +180,7 @@ test("an archived chat is read with its messages and never carries its environme
     record: { instance_id: "instance-pip", name: "Pip", spec: { title: "Lint", kind: "claude_code", cwd: "/work/atlas", environment: { set: { API_TOKEN: "example-value" } } } },
     chats: ["chat pip"],
     turns: [{ id: "turn-1", session_id: "session-1", state: "completed", text: "Fix the lint", provider_session_id: "p-1", created_at_ms: 1, updated_at_ms: 2 }, null],
+    replies: [{ turn_id: "turn-1", messages: ["Looking now.", "Fixed it."], extra: "dropped" }],
   };
   await withResponses([{ body: engine }], async (calls) => {
     const archived = await createSettingsClient("token").archived("chat", "chat pip");
@@ -189,7 +190,20 @@ test("an archived chat is read with its messages and never carries its environme
       archived: { kind: "chat", id: "chat pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048 },
       record: { name: "Pip", spec: { title: "Lint", kind: "claude_code" } },
       turns: [{ id: "turn-1", state: "completed", text: "Fix the lint", created_at_ms: 1, updated_at_ms: 2 }],
+      replies: [{ turn_id: "turn-1", messages: ["Looking now.", "Fixed it."] }],
     });
+  });
+});
+
+test("an archived reply keeps its messages in order and the engine's word on what was cut, and an older engine reads with none", async () => {
+  const unit = { kind: "chat", id: "chat-pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048 };
+  const cut = "the reply was cut after 65536 bytes; 12 more bytes of it stay in the archive";
+  const turns = [{ id: "turn-1", state: "completed", text: "Go" }];
+  const replies = [{ turn_id: "turn-1", messages: ["First.", "Second."], cut }, { turn_id: "", messages: [] }, { turn_id: "turn-2", messages: "not a list" }];
+  await withResponses([{ body: { archived: unit, record: {}, chats: [], turns, replies } }, { body: { archived: unit, record: {}, chats: [], turns } }], async () => {
+    const client = createSettingsClient("token");
+    assert.deepEqual((await client.archived("chat", "chat-pip")).replies, [{ turn_id: "turn-1", messages: ["First.", "Second."], cut }]);
+    assert.deepEqual((await client.archived("chat", "chat-pip")).replies, []);
   });
 });
 

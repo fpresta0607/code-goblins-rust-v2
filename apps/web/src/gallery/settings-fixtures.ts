@@ -384,6 +384,16 @@ export const ARCHIVED_CHAT: Archived = {
     { id: "turn-1", state: "completed", text: "Fix the lint warnings in the billing page and keep the tests passing", created_at_ms: Date.UTC(2026, 10, 4, 12), updated_at_ms: Date.UTC(2026, 10, 4, 12) },
     { id: "turn-2", state: "failed", text: "Run the billing tests again", error: "the agent stopped answering", created_at_ms: Date.UTC(2026, 10, 4, 13), updated_at_ms: Date.UTC(2026, 10, 4, 13) },
   ],
+  replies: [
+    {
+      turn_id: "turn-1",
+      messages: [
+        "I'll start with the lint report for the billing page.",
+        "Fixed all six warnings in billing-page.tsx: two unused imports, three missing dependency entries and one implicit any. The billing tests still pass.",
+      ],
+    },
+    { turn_id: "turn-2", messages: [], cut: "the reply could not be read: a part of its journal is missing from the archive" },
+  ],
 };
 
 export const DOCTOR: DoctorReport = {
