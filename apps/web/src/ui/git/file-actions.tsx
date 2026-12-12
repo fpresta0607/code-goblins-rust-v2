@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { displayGitPath } from "../../shell/git-model";
 import { IconButton } from "../icon-button";
 import { StateLine } from "../state-line";
 
@@ -16,7 +17,15 @@ export function FileActions({ projectId, folder, path }: { projectId: string; fo
   const [isBusy, setIsBusy] = useState(false);
   const desktop = window.__TAURI_INTERNALS__;
   const fullPath = `${folder.endsWith("/") ? folder : folder + "/"}${path}`;
-  if (!desktop && /\p{Cc}/u.test(fullPath)) return <StateLine kind="error" text="Path contains control characters" />;
+  const displayed = displayGitPath(fullPath);
+  if (!desktop && displayed !== fullPath) {
+    return (
+      <div className="grid min-w-0 gap-1 text-xs">
+        <span className="font-mono text-muted wrap-anywhere">{displayed}</span>
+        <StateLine kind="error" text="Path contains hidden characters" />
+      </div>
+    );
+  }
   const open = async (action: Action) => {
     if (!desktop) return;
     setIsBusy(true);

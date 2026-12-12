@@ -138,6 +138,16 @@ test("a change row names the file, its folder, its letter and how it reads", () 
   assert.deepEqual(changeRow(folder), { path: "notes/", name: "notes/", folder: "", letter: "N", word: "new file", tone: "add", added: undefined, removed: undefined });
 });
 
+test("Git labels escape hidden characters without changing the path used for file operations", () => {
+  const path = "src\u2066/café\u{e0100}.rs";
+  const [change] = changeViews([{ path, previousPath: "old\u200d.rs", status: "renamed" }], []);
+  const row = changeRow(change);
+  assert.equal(row.path, path);
+  assert.equal(row.folder, "src\\u{2066}");
+  assert.equal(row.name, "café\\u{e0100}.rs");
+  assert.equal(changeNote(change), "Renamed from old\\u{200d}.rs");
+});
+
 test("a new file's content reads as added lines numbered from one", () => {
   assert.deepEqual(addedLines("one\r\ntwo\n"), [
     { tone: "add", text: "one", oldLine: null, newLine: 1 },

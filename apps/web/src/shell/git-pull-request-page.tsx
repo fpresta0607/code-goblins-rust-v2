@@ -8,7 +8,7 @@ import { ready, type Loadable } from "../ui/loadable";
 import { useLoadable } from "../ui/use-loadable";
 import { useOperationPress } from "../use-operation-press";
 import { checkResult, pullRequestRow, shortAge, staleLine } from "./git-hosting-model";
-import { fileDiffViews, parseDiff } from "./git-model";
+import { displayGitPath, fileDiffViews, parseDiff } from "./git-model";
 import { MarkdownText } from "./markdown-text";
 import { useShell } from "./shell-context";
 
@@ -57,7 +57,7 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
   const send = (shownPage: Page, at: OpenNote, text: string) => {
     if (shownPage.head !== at.head) return;
     const location = at.end_line ? `lines ${at.line}-${at.end_line}` : `line ${at.line}`;
-    const message = `Note on ${shownPage.row.repository}#${shownPage.row.number} at ${at.head.slice(0, 7)}, ${at.path} ${location}: ${text}`;
+    const message = `Note on ${shownPage.row.repository}#${shownPage.row.number} at ${at.head.slice(0, 7)}, ${displayGitPath(at.path)} ${location}: ${text}`;
     void sending.press({ key: `note:${projectId}:${number}:${at.head}:${at.path}:${location}:${text}`, scope: "note" }, async (operationId) => {
       if (!ceoChat) throw new Error("The CEO is not running.");
       const latest = await client.pullRequest(projectId, number);

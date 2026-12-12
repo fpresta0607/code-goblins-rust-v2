@@ -1732,6 +1732,33 @@ async fn test_note_range_must_be_ordered_bounded_and_inside_the_file() {
 }
 
 #[tokio::test]
+async fn test_note_range_stops_at_the_scan_limit_on_a_sparse_file() {
+    use std::time::Duration;
+
+    let f = Fixture::new().await;
+    review_file(&f);
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+    let file = fs::File::create(f.root.path().join("project/src/main.rs")).unwrap();
+    file.set_len(128 * 1024 * 1024).unwrap();
+    let mut note = review_note("sparse", &head, "Here.");
+    note["line"] = json!(1);
+    note["end_line"] = json!(3);
+
+    let (status, refused) = tokio::time::timeout(Duration::from_secs(5), f.add_note(note.clone()))
+        .await
+        .expect("a sparse file must not hold the note request open");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["error"],
+        "invalid state: a note must stay within the first 64 MiB of the file"
+    );
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+
+    note["end_line"] = json!(1);
+    assert_eq!(f.add_note(note).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn test_ranges_count_lines_beyond_the_preview_limit_and_in_non_utf8_files() {
     let f = Fixture::new().await;
     review_file(&f);

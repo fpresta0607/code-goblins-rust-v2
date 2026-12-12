@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "../../Icon";
+import { displayGitPath } from "../../shell/git-model";
 import { CHECK_BLOCK_CLASSES, RESULT_WORDS, type CheckResult } from "../check-result";
 import { joinClasses } from "../join-classes";
 import { ListGroup } from "../list-group";
@@ -100,8 +101,8 @@ export function PullRequestPage({ page, staleLine, notes, readFile, noteFailure,
               ) : (
                 shown.files.map((file) => (
                   <div key={file.path} className="grid gap-1">
-                    <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{file.path}</span>
-                    {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${file.path}`} lines={file.lines} notes={notes(file.path)} path={file.path} readFile={readFile} />}
+                    <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{displayGitPath(file.path)}</span>
+                    {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${displayGitPath(file.path)}`} lines={file.lines} notes={notes(file.path)} path={file.path} readFile={readFile} />}
                   </div>
                 ))
               )}

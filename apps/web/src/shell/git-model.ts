@@ -210,9 +210,13 @@ export function changeViews(entries: readonly StatusEntry[], diffs: readonly Fil
   ];
 }
 
+export function displayGitPath(path: string): string {
+  return path.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/gu, (character) => `\\u{${character.codePointAt(0)?.toString(16)}}`);
+}
+
 export function changeRow(view: ChangeView): ChangeRowView {
   const isFolder = view.path.endsWith("/");
-  const path = isFolder ? view.path.slice(0, -1) : view.path;
+  const path = displayGitPath(isFolder ? view.path.slice(0, -1) : view.path);
   return {
     path: view.path,
     name: isFolder ? `${baseName(path)}/` : baseName(path),
@@ -271,7 +275,7 @@ export function changeNote(view: Pick<ChangeView, "path" | "previousPath" | "sta
   if (view.diff?.isBinary) return "Binary file";
   if (view.status === "untracked") return null;
   if (view.diff && view.diff.lines.length > 0) return null;
-  return view.previousPath ? `Renamed from ${view.previousPath}` : "No line changes";
+  return view.previousPath ? `Renamed from ${displayGitPath(view.previousPath)}` : "No line changes";
 }
 
 export function fileDiffViews(diffs: readonly FileDiff[]): FileDiffView[] {

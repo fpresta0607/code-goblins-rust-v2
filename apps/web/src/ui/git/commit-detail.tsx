@@ -1,3 +1,4 @@
+import { displayGitPath } from "../../shell/git-model";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { StateLine } from "../state-line";
@@ -24,8 +25,8 @@ export function CommitDetail({ row, files, readFile, onRetry }: CommitDetailProp
           ) : (
             list.map((file) => (
               <div key={file.path} className="grid gap-1">
-                <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{file.path}</span>
-                {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${file.path}`} lines={file.lines} path={file.path} readFile={readFile} />}
+                <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{displayGitPath(file.path)}</span>
+                {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${displayGitPath(file.path)}`} lines={file.lines} path={file.path} readFile={readFile} />}
               </div>
             ))
           )

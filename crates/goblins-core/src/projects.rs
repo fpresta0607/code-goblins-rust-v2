@@ -49,6 +49,7 @@ pub(crate) const SCHEMA: Schema = Schema {
 };
 
 const MAX_NOTE_LINES: u32 = 200;
+const MAX_NOTE_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_NOTES: usize = 64;
 pub const MAX_CEO_NOTES: usize = 16;
 const NAMED_FOR_MERGING: usize = 5;
@@ -1656,14 +1657,23 @@ impl ProjectService {
         let cwd = project.cwd.clone();
         let path = request.path.clone();
         let is_in_file = tokio::task::spawn_blocking(move || -> Result<bool> {
-            use std::io::{BufRead, BufReader};
-            let mut file = BufReader::new(open_project_file(&cwd, &path)?);
+            use std::io::{BufRead, BufReader, Read};
+            let file = open_project_file(&cwd, &path)?;
+            let mut reader = BufReader::new(file.take(MAX_NOTE_SCAN_BYTES));
             for _ in 1..end {
-                if file.skip_until(b'\n')? == 0 {
-                    return Ok(false);
+                if reader.skip_until(b'\n')? == 0 {
+                    break;
                 }
             }
-            Ok(!file.fill_buf()?.is_empty())
+            if !reader.fill_buf()?.is_empty() {
+                return Ok(true);
+            }
+            let limited = reader.into_inner();
+            ensure!(
+                limited.limit() > 0 || limited.get_ref().metadata()?.len() <= MAX_NOTE_SCAN_BYTES,
+                "a note must stay within the first 64 MiB of the file"
+            );
+            Ok(false)
         })
         .await?;
         let head = self.head(&project.cwd).await?;
