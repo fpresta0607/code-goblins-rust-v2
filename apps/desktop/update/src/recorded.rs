@@ -83,6 +83,11 @@ impl Recorded {
     pub fn returned(&self) -> Option<String> {
         match self.update().ok()? {
             Update::Returned { upgrade, reason } | Update::RolledBack { upgrade, reason }
+                if *upgrade.from() == self.shell && self.retained_runtime().is_some() =>
+            {
+                Some(format!("Returned to {}: {reason}", self.shell))
+            }
+            Update::Returned { upgrade, reason } | Update::RolledBack { upgrade, reason }
                 if *upgrade.to() == self.shell =>
             {
                 Some(format!(
@@ -95,7 +100,18 @@ impl Recorded {
         }
     }
 
+    pub fn retained_runtime(&self) -> Option<PathBuf> {
+        let runtime = self.builds.kept(&self.shell)?;
+        let shell = runtime
+            .join("desktop")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        (std::env::current_exe().ok()? == shell).then_some(runtime)
+    }
+
     pub fn tidy(&self) -> Result<(), String> {
+        if self.retained_runtime().is_some() {
+            return Ok(());
+        }
         let update = self.update()?;
         self.builds
             .tidy(&update, &self.shell)

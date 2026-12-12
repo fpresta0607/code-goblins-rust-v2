@@ -65,14 +65,39 @@ impl Builds {
         Some(self.folder(version)).filter(|folder| folder.is_dir())
     }
 
-    pub fn fresh_state_copy(&self, upgrade: &Upgrade) -> io::Result<PathBuf> {
-        let copies = self.root.join(STATE_COPIES);
-        fs::create_dir_all(&copies)?;
-        let copy = copies.join(upgrade.to().to_string());
-        if copy.exists() {
-            fs::remove_dir_all(&copy)?;
+    pub fn state_copy(&self, upgrade: &Upgrade) -> PathBuf {
+        self.root.join(STATE_COPIES).join(upgrade.to().to_string())
+    }
+
+    pub fn retire_state_copy(&self, upgrade: &Upgrade) -> io::Result<()> {
+        let copy = self.state_copy(upgrade);
+        if copy.try_exists()? {
+            let retired = copy.with_extension(format!(
+                "restored-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_nanos()
+            ));
+            fs::rename(copy, retired)?;
         }
-        Ok(copy)
+        Ok(())
+    }
+
+    pub fn keep_installed(
+        &self,
+        version: &Version,
+        runtime: &Path,
+        executable: &Path,
+    ) -> io::Result<PathBuf> {
+        let kept = self.keep(version, runtime)?;
+        let shell = kept
+            .join("desktop")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        let partial = kept.join(".partial-desktop");
+        fs::copy(executable, &partial)?;
+        fs::rename(partial, &shell)?;
+        Ok(shell)
     }
 
     pub fn tidy(&self, update: &Update, shell: &Version) -> io::Result<()> {
@@ -211,6 +236,52 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o111, 0o111);
+    }
+
+    #[test]
+    fn the_kept_shell_engine_and_web_files_survive_replacement_together() {
+        let folder = TempDir::new().unwrap();
+        let bundled = runtime(&folder, "old engine");
+        let executable = folder.path().join("desktop");
+        fs::write(&executable, "old shell").unwrap();
+        let builds = Builds::new(folder.path().join("updates"));
+
+        let shell = builds
+            .keep_installed(&version("2.0.0-3"), &bundled, &executable)
+            .unwrap();
+        fs::write(executable, "new shell").unwrap();
+        fs::remove_dir_all(bundled).unwrap();
+
+        let runtime = builds.kept(&version("2.0.0-3")).unwrap();
+        assert_eq!(fs::read_to_string(shell).unwrap(), "old shell");
+        assert_eq!(
+            fs::read_to_string(runtime.join("goblinsd")).unwrap(),
+            "old engine"
+        );
+        assert!(runtime.join("web/index.html").is_file());
+    }
+
+    #[test]
+    fn retrying_a_release_cannot_restore_data_from_an_earlier_attempt() {
+        let folder = TempDir::new().unwrap();
+        let builds = Builds::new(folder.path().join("updates"));
+        let upgrade = Upgrade::new(version("2.0.0-3"), version("2.0.0-4")).unwrap();
+        let copy = builds.state_copy(&upgrade);
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("original"), "before").unwrap();
+
+        builds.retire_state_copy(&upgrade).unwrap();
+
+        assert!(!copy.exists());
+        let retired = fs::read_dir(copy.parent().unwrap())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(retired.path().join("original")).unwrap(),
+            "before"
+        );
     }
 
     #[test]

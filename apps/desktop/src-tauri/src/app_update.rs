@@ -1,8 +1,8 @@
+use crate::{Shell, status::Quiet};
 use goblins_desktop_update::{
     Event, Update, Version, key, manifest, recorded::Recorded, signature,
 };
 use std::{
-    convert::Infallible,
     path::PathBuf,
     sync::{
         Arc,
@@ -30,9 +30,12 @@ impl AppUpdate {
         if let Some(problem) = problem {
             eprintln!("app update: {problem}");
         }
+        let runtime = recorded
+            .retained_runtime()
+            .unwrap_or_else(|| resources.join("runtime"));
         Ok(Self {
             recorded: Arc::new(recorded),
-            runtime: resources.join("runtime"),
+            runtime,
             busy: AtomicBool::new(false),
         })
     }
@@ -72,7 +75,7 @@ pub fn press(app: &AppHandle) {
         let state = app.state::<AppUpdate>();
         let line = match run(&app, &state) {
             Err(line) => line,
-            Ok(never) => match never {},
+            Ok(()) => return,
         };
         tell(&app, &line);
         state.busy.store(false, Ordering::Release);
@@ -95,7 +98,7 @@ fn refuse(recorded: &Recorded, event: Event, line: String) -> String {
     }
 }
 
-fn run(app: &AppHandle, state: &AppUpdate) -> Result<Infallible, String> {
+fn run(app: &AppHandle, state: &AppUpdate) -> Result<(), String> {
     let recorded = &state.recorded;
     let shell = recorded.shell().clone();
     let key = key::from_config(CONFIG).map_err(|problem| format!("Update refused: {problem}"))?;
@@ -120,11 +123,17 @@ fn run(app: &AppHandle, state: &AppUpdate) -> Result<Infallible, String> {
             version: offered.clone(),
         })
         .map_err(|problem| format!("Update refused: {problem}"))?;
-    if !matches!(asked, Update::Pending { .. }) {
-        return Err(format!(
-            "Update refused: Code Goblins {offered} is not newer than {shell}, or an update is under way"
-        ));
-    }
+    let upgrade = match &asked {
+        Update::Pending {
+            upgrade,
+            preparing: goblins_desktop_update::Preparing::Download,
+        } if upgrade.to() == &offered && upgrade.from() == &shell => upgrade,
+        _ => {
+            return Err(format!(
+                "Update refused: Code Goblins {offered} is not newer than {shell}, or an update is under way"
+            ));
+        }
+    };
     tell(app, &format!("Downloading Code Goblins {offered}"));
     let package = match tauri::async_runtime::block_on(offer.download(|_, _| {}, || {})) {
         Ok(package) => package,
@@ -165,22 +174,58 @@ fn run(app: &AppHandle, state: &AppUpdate) -> Result<Infallible, String> {
     recorded
         .apply(Event::Verified)
         .map_err(|problem| format!("Update stopped: {problem}"))?;
-    #[cfg(unix)]
-    if let Err(error) = recorded.builds().keep(&shell, &state.runtime) {
-        let reason =
-            format!("the running build could not be kept, so nothing was installed: {error}");
+    let kept = std::env::current_exe().and_then(|executable| {
+        recorded.builds().retire_state_copy(upgrade)?;
+        recorded
+            .builds()
+            .keep_installed(&shell, &state.runtime, &executable)?;
+        Ok(executable)
+    });
+    let executable = match kept {
+        Ok(executable) => executable,
+        Err(error) => {
+            let reason =
+                format!("the running build could not be kept, so nothing was installed: {error}");
+            return Err(refuse(
+                recorded,
+                Event::PackageFailed {
+                    reason: reason.clone(),
+                },
+                format!("Update stopped: {reason}"),
+            ));
+        }
+    };
+    let desktop = app.state::<Shell>();
+    let prepare = || {
+        if desktop.busy.swap(true, Ordering::AcqRel) {
+            return Err("Another desktop operation is under way".to_owned());
+        }
+        if crate::save(app) != Ok(true) {
+            crate::report(app, None, "Drafts and layout are unsaved");
+            return Err("Drafts and layout are unsaved".to_owned());
+        }
+        match desktop.engine.stop_when_quiet() {
+            Quiet::Stopped | Quiet::NotRunning => Ok(()),
+            refused => {
+                let reason = refused.refusal("Update deferred");
+                crate::report(app, None, &reason);
+                Err(reason)
+            }
+        }
+    };
+    if let Err(reason) = prepare() {
         return Err(refuse(
             recorded,
             Event::PackageFailed {
                 reason: reason.clone(),
             },
-            format!("Update stopped: {reason}"),
+            reason,
         ));
     }
-    #[cfg(windows)]
-    let _ = &state.runtime;
     tell(app, &format!("Installing Code Goblins {offered}"));
     if let Err(error) = offer.install(&package) {
+        desktop.busy.store(false, Ordering::Release);
+        crate::refresh(app, false);
         let reason = format!("the package was not installed: {error}");
         return Err(refuse(
             recorded,
@@ -197,5 +242,77 @@ fn run(app: &AppHandle, state: &AppUpdate) -> Result<Infallible, String> {
         app,
         &format!("Code Goblins {offered} is installed; starting it"),
     );
-    app.restart()
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(reason) = supervise(app, recorded, &executable, &offered) {
+            crate::report(app, None, &reason);
+            return Err(reason);
+        }
+        desktop.quitting.store(true, Ordering::Release);
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = executable;
+        app.restart()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn supervise(
+    app: &AppHandle,
+    recorded: &Recorded,
+    executable: &std::path::Path,
+    offered: &Version,
+) -> Result<(), String> {
+    use goblins_desktop_update::launch;
+    use std::{process::Command, time::Duration};
+
+    let shell = recorded.shell();
+    let mut candidate = Command::new(executable).spawn().ok();
+    if let Some(window) = app.get_webview_window("workshop") {
+        let _ = window.hide();
+    }
+    loop {
+        let latest = recorded
+            .builds()
+            .read(shell)
+            .map_err(|error| error.to_string())?;
+        if matches!(&latest, Update::Switched { upgrade } if upgrade.to() == offered) {
+            return Ok(());
+        }
+        if matches!(&latest, Update::Returned { .. } | Update::RolledBack { .. }) {
+            return Ok(());
+        }
+        if let Some(child) = &mut candidate
+            && child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_none()
+        {
+            thread::park_timeout(Duration::from_millis(500));
+            continue;
+        }
+        let latest = recorded
+            .builds()
+            .read(shell)
+            .map_err(|error| error.to_string())?;
+        let Some(returned) = launch::interrupted(&latest, shell, offered) else {
+            return Ok(());
+        };
+        let desktop = app.state::<Shell>();
+        if let Update::Switching { upgrade } = &latest {
+            desktop.engine.restore_interrupted(upgrade)?;
+        }
+        recorded.set(returned)?;
+        let kept = recorded
+            .builds()
+            .kept(shell)
+            .ok_or("The previous desktop is unavailable")?;
+        Command::new(kept.join("desktop"))
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
 }

@@ -110,7 +110,7 @@ impl Engine {
     ) -> Result<Url, Problem> {
         let (state, resources) = (self.state.as_path(), self.resources.as_path());
         progress(Step::FINDING);
-        let bundled = resources.join("runtime");
+        let bundled = self.runtime();
         let connected = record::connect(state);
         let prepared = self.prepare(&bundled, connected.is_ok());
         if let Ok(engine) = connected {
@@ -153,6 +153,26 @@ impl Engine {
                 format!("The previous engine was not started: {why}"),
             ),
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn restore_interrupted(
+        &self,
+        upgrade: &goblins_desktop_update::Upgrade,
+    ) -> Result<(), String> {
+        if self.is_recorded() {
+            return Err("A running engine may still be using the state".into());
+        }
+        let builds = self.update.builds();
+        let copy = builds.state_copy(upgrade);
+        if copy.try_exists().map_err(|error| error.to_string())? {
+            let kept = builds
+                .kept(upgrade.from())
+                .ok_or("The previous runtime is unavailable")?;
+            let words = ["restore".as_ref(), "--from".as_ref(), copy.as_os_str()];
+            engine_command(&kept, &self.state, &words)?;
+        }
+        Ok(())
     }
 
     fn prepare(&self, bundled: &Path, is_engine_running: bool) -> Option<Update> {
@@ -287,12 +307,18 @@ impl Engine {
             })
     }
 
+    fn runtime(&self) -> PathBuf {
+        self.update
+            .retained_runtime()
+            .unwrap_or_else(|| self.resources.join("runtime"))
+    }
+
     fn is_recorded(&self) -> bool {
         fs::symlink_metadata(self.state.join("connection.json")).is_ok()
     }
 
     fn ask_client(&self, command: &str, limit: Duration) -> Option<(Option<i32>, Vec<u8>)> {
-        let binary = executable(&self.resources.join("runtime/goblinsd")).ok()?;
+        let binary = executable(&self.runtime().join("goblinsd")).ok()?;
         let mut child = Command::new(binary)
             .arg("--state-dir")
             .arg(&self.state)
@@ -360,7 +386,7 @@ impl first_launch::Host for Machine<'_> {
     }
 
     fn may_still_answer(&self, problem: &Problem) -> bool {
-        *problem == Problem::start_unconfirmed()
+        *problem == Problem::start_unconfirmed() || *problem == Problem::launch_refused()
     }
 
     fn back_up_state(&mut self, previous: &Path, copy: &Path) -> Result<(), String> {
@@ -385,7 +411,9 @@ fn start_from(machine: &Machine<'_>, runtime: &Path) -> Result<Url, Problem> {
     if !ui.join("index.html").is_file() {
         return Err(Problem::engine_files_missing());
     }
-    let hc = herdr(resources).map_err(|_| herdr_missing())?;
+    let hc = executable(&runtime.join("herdr-core"))
+        .or_else(|_| herdr(resources))
+        .map_err(|_| herdr_missing())?;
     progress(Step::STARTING);
     let mut child = launch(state, &binary, &ui, &hc).map_err(|_| Problem::start_failed())?;
     progress(Step::WAITING);

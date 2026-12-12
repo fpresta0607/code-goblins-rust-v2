@@ -70,6 +70,31 @@ pub fn engine_to_stop<'a>(update: &'a Update, shell: &Version) -> Option<&'a Ver
     }
 }
 
+pub fn interrupted(update: &Update, from: &Version, to: &Version) -> Option<Update> {
+    let reason = format!("Code Goblins {to} closed before startup completed");
+    match update {
+        Update::Pending {
+            upgrade,
+            preparing: Preparing::Engine,
+        }
+        | Update::WaitingForQuiet { upgrade }
+        | Update::Switching { upgrade }
+            if upgrade.from() == from && upgrade.to() == to =>
+        {
+            Some(Update::Returned {
+                upgrade: upgrade.clone(),
+                reason,
+            })
+        }
+        Update::Returned { upgrade, .. } | Update::RolledBack { upgrade, .. }
+            if upgrade.from() == from && upgrade.to() == to =>
+        {
+            Some(update.clone())
+        }
+        _ => None,
+    }
+}
+
 pub fn runtime(
     update: &Update,
     shell: &Version,
@@ -116,23 +141,37 @@ pub fn start<H: Host>(
             launch_selected(host, update, shell, bundled, builds),
         );
     };
-    let previous = builds.kept(upgrade.from());
-    let copy = match builds.fresh_state_copy(upgrade) {
-        Ok(copy) => copy,
-        Err(error) => {
-            let returned = transition(
-                update,
-                Event::EngineFailed {
-                    reason: format!("no place for a copy of the state before the switch: {error}"),
-                },
-            );
-            let started = launch_selected(host, &returned, shell, bundled, builds);
-            return (returned, started);
-        }
+    let Some(previous) = builds.kept(upgrade.from()) else {
+        return (
+            update.clone(),
+            Err(Stopped::Unavailable(
+                "no copy of the previous build was kept".into(),
+            )),
+        );
     };
-    if let Some(previous) = &previous
-        && let Err(why) = host.back_up_state(previous, &copy)
-    {
+    let copy = builds.state_copy(upgrade);
+    let restore = |host: &mut H, reason: String| {
+        if let Err(why) = host.restore_state(&previous, &copy) {
+            return (
+                update.clone(),
+                Err(Stopped::Unavailable(format!(
+                    "the state from before the switch could not be restored, so the previous engine was not started: {why}"
+                ))),
+            );
+        }
+        let returned = transition(update, Event::EngineFailed { reason });
+        let started = launch_selected(host, &returned, shell, bundled, builds);
+        (returned, started)
+    };
+    match copy.try_exists() {
+        Ok(true) => return restore(host, "the previous startup was interrupted".into()),
+        Ok(false) => {}
+        Err(error) => return (update.clone(), Err(Stopped::Unavailable(error.to_string()))),
+    }
+    let backup = std::fs::create_dir_all(copy.parent().expect("state copies folder"))
+        .map_err(|error| error.to_string())
+        .and_then(|()| host.back_up_state(&previous, &copy));
+    if let Err(why) = backup {
         let returned = transition(
             update,
             Event::EngineFailed {
@@ -158,24 +197,8 @@ pub fn start<H: Host>(
             (update.clone(), Err(Stopped::Launch(problem)))
         }
         Err(problem) => {
-            let returned = transition(
-                update,
-                Event::EngineFailed {
-                    reason: format!("the new engine did not start: {}", host.reason(&problem)),
-                },
-            );
-            if let Some(previous) = &previous
-                && let Err(why) = host.restore_state(previous, &copy)
-            {
-                return (
-                    returned,
-                    Err(Stopped::Unavailable(format!(
-                        "the state from before the switch could not be restored, so the previous engine was not started: {why}"
-                    ))),
-                );
-            }
-            let started = launch_selected(host, &returned, shell, bundled, builds);
-            (returned, started)
+            let reason = format!("the new engine did not start: {}", host.reason(&problem));
+            restore(host, reason)
         }
     }
 }
@@ -414,6 +437,22 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_exit_can_only_recover_its_own_unfinished_switch() {
+        let pending = Update::Pending {
+            upgrade: upgrade(),
+            preparing: Preparing::Engine,
+        };
+        let switched = Update::Switched { upgrade: upgrade() };
+
+        assert!(matches!(
+            interrupted(&pending, &version(OLD), &version(NEW)),
+            Some(Update::Returned { .. })
+        ));
+        assert!(interrupted(&pending, &version(OLD), &version("3.0.0")).is_none());
+        assert!(interrupted(&switched, &version(OLD), &version(NEW)).is_none());
+    }
+
+    #[test]
     fn a_state_copy_that_fails_keeps_the_previous_engine_and_makes_no_switch() {
         let installed = installed();
         let mut machine = Machine {
@@ -458,12 +497,52 @@ mod tests {
 
         let (update, started) = first_launch(&mut machine, &installed);
 
-        assert!(matches!(update, Update::Returned { .. }), "{update:?}");
+        assert!(matches!(update, Update::Switching { .. }), "{update:?}");
         assert!(
             matches!(&started, Err(Stopped::Unavailable(why)) if why.contains("an engine holds the state")),
             "{started:?}"
         );
         assert_eq!(machine.launched, std::slice::from_ref(&installed.bundled));
+    }
+
+    #[test]
+    fn a_crash_after_migration_restores_the_original_copy_without_relaunching_the_candidate() {
+        let installed = installed();
+        let mut machine = Machine {
+            is_slow: true,
+            ..Machine::default()
+        };
+        let (switching, _) = first_launch(&mut machine, &installed);
+        let copy = installed.builds.state_copy(&upgrade());
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("before"), "original").unwrap();
+
+        let (returned, started) = start(
+            &mut machine,
+            &switching,
+            &version(NEW),
+            &installed.bundled,
+            &installed.builds,
+        );
+
+        assert!(matches!(returned, Update::Returned { .. }));
+        assert_eq!(started, Ok(installed.previous.clone()));
+        assert_eq!(machine.backed_up.len(), 1);
+        assert_eq!(machine.restored, [installed.previous.clone()]);
+        assert_eq!(machine.launched, [installed.bundled, installed.previous]);
+        assert_eq!(fs::read_to_string(copy.join("before")).unwrap(), "original");
+    }
+
+    #[test]
+    fn a_switch_without_the_kept_runtime_never_launches_the_candidate() {
+        let installed = installed();
+        fs::remove_dir_all(&installed.previous).unwrap();
+        let mut machine = Machine::default();
+
+        let (_, started) = first_launch(&mut machine, &installed);
+
+        assert!(matches!(started, Err(Stopped::Unavailable(_))));
+        assert!(machine.launched.is_empty());
     }
 
     #[test]

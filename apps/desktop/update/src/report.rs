@@ -43,7 +43,9 @@ impl Report {
             Update::Switched { upgrade } if upgrade.to() == shell => {
                 (upgrade, Outcome::Switched, None)
             }
-            Update::Returned { upgrade, reason } if upgrade.to() == shell => {
+            Update::Returned { upgrade, reason }
+                if upgrade.to() == shell || upgrade.from() == shell =>
+            {
                 (upgrade, Outcome::Returned, Some(one_line(reason)))
             }
             Update::RolledBack { upgrade, reason }
@@ -156,7 +158,8 @@ mod tests {
             reason: "the package's signature was refused".into(),
         };
 
-        assert_eq!(sent(&returned, "2.0.0"), None);
+        assert_eq!(sent(&returned, "2.0.0"), sent(&returned, "2.1.0"));
+        assert_eq!(sent(&returned, "2.2.0"), None);
         assert_eq!(sent(&refused, "2.2.0"), None);
     }
 }

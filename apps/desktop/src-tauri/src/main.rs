@@ -332,6 +332,22 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
     let returned = app
         .try_state::<app_update::AppUpdate>()
         .and_then(|update| update.recorded.returned());
+    #[cfg(target_os = "linux")]
+    if result.is_ok()
+        && returned.is_some()
+        && let Some(update) = app.try_state::<app_update::AppUpdate>()
+        && let Ok(record) = update.recorded.update()
+        && record.selected() != update.recorded.shell()
+        && let Some(runtime) = update.recorded.builds().kept(record.selected())
+        && runtime.join("desktop").is_file()
+        && std::process::Command::new(runtime.join("desktop"))
+            .spawn()
+            .is_ok()
+    {
+        shell.quitting.store(true, Ordering::Release);
+        app.exit(0);
+        return;
+    }
     let main = app.clone();
     let completed = busy.clone();
     if app
