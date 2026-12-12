@@ -502,6 +502,54 @@ pub(crate) fn raster(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
     bounded_raster(bytes, false)
 }
 
+fn validate_gif_frames(bytes: &[u8], width: u32, height: u32) -> Result<()> {
+    let palette_size = |flags: u8| {
+        if flags & 0x80 == 0 {
+            0
+        } else {
+            6usize << (flags & 7)
+        }
+    };
+    let mut blocks = bytes
+        .get(13 + palette_size(bytes[10])..)
+        .context("truncated GIF palette")?;
+    let mut has_frame = false;
+    while let Some(&marker) = blocks.split_off_first() {
+        match marker {
+            0x3b if has_frame => return Ok(()),
+            0x21 => {
+                blocks
+                    .split_off_first()
+                    .context("missing GIF extension label")?;
+            }
+            0x2c => {
+                let frame = blocks.split_off(..9).context("truncated GIF descriptor")?;
+                let word = |i: usize| u32::from(u16::from_le_bytes([frame[i], frame[i + 1]]));
+                let (left, top, w, h) = (word(0), word(2), word(4), word(6));
+                ensure!(
+                    w > 0 && h > 0 && left + w <= width && top + h <= height,
+                    "GIF frame exceeds image dimensions"
+                );
+                blocks
+                    .split_off(..palette_size(frame[8]) + 1)
+                    .context("truncated GIF image data")?;
+                has_frame = true;
+            }
+            _ => bail!("invalid GIF block"),
+        }
+        loop {
+            let size = *blocks.split_off_first().context("truncated GIF block")?;
+            if size == 0 {
+                break;
+            }
+            blocks
+                .split_off(..usize::from(size))
+                .context("truncated GIF data")?;
+        }
+    }
+    bail!("missing GIF trailer")
+}
+
 fn bounded_raster(bytes: &[u8], is_project_preview: bool) -> Result<(&'static str, u32, u32)> {
     let (media_type, width, height) = image_dimensions(bytes, is_project_preview)?;
     ensure!(
@@ -512,6 +560,9 @@ fn bounded_raster(bytes: &[u8], is_project_preview: bool) -> Result<(&'static st
             && u64::from(width) * u64::from(height) <= 32_000_000,
         "image dimensions exceed the preview limit"
     );
+    if media_type == "image/gif" {
+        validate_gif_frames(bytes, width, height)?;
+    }
     Ok((media_type, width, height))
 }
 
@@ -2616,10 +2667,14 @@ mod tests {
     fn only_project_previews_accept_gif_and_webp_dimensions() {
         for (bytes, expected) in [
             (
-                b"GIF87a\x20\x01\x80\0\0\0\0".as_slice(),
+                b"GIF87a\x20\x01\x80\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;".as_slice(),
                 ("image/gif", 288, 128),
             ),
-            (b"GIF89a\x01\0\x02\0\0\0\0", ("image/gif", 1, 2)),
+            (
+                b"GIF89a\x01\0\x02\0\0\0\0!\xfe\x02,;\x01!\0,\0\0\0\0\x01\0\x01\0\x80\
+                  \0\0\0\xff\xff\xff\x02\x02D\x01\0,\0\0\x01\0\x01\0\x01\0\0\x02\x02D\x01\0;",
+                ("image/gif", 1, 2),
+            ),
             (
                 b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x20\x41\x80\x80",
                 ("image/webp", 288, 128),
@@ -2647,6 +2702,11 @@ mod tests {
             b"GIF90a\x01\0\x02\0\0\0\0".as_slice(),
             b"GIF89a\0\0\x01\0\0\0\0",
             b"GIF87a\x40\x1f\x40\x1f\0\0\0",
+            b"GIF89a\x02\0\x02\0\0\0\0,\0\0\0\0\x01\0\x01\0",
+            b"GIF89a\x02\0\x02\0\0\0\0,\x01\0\0\0\x02\0\x01\0\0\x02\x02D\x01\0;",
+            b"GIF89a\x02\0\x02\0\0\0\0,\0\0\x01\0\x01\0\x02\0\0\x02\x02D\x01\0;",
+            b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0\
+              !\xfe\x01;\0,\0\0\0\0\x02\0\x02\0\0\x02\x02D\x01\0;",
             b"RIFF\x0c\0\0\0WAVEVP8X\0\0\0\0",
             b"RIFF\x0c\0\0\0WEBPVP8X\xff\xff\xff\xff",
             b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0",
