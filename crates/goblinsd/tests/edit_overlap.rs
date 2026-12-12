@@ -1698,3 +1698,57 @@ async fn a_follow_up_waiting_on_a_quest_that_is_cancelled_stops_and_says_why() {
     );
     assert_eq!(stopped["waits_for"], Value::Null);
 }
+
+#[tokio::test]
+async fn a_saved_graph_checks_every_stage_and_waits_on_the_named_quest() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    f.create_task("quest-a", &["src/forms"]).await;
+    let (_, catalog) = f
+        .tool("ceo", "goblins_playbooks", json!({"id":"export"}))
+        .await;
+    let mut stages = json!({});
+    for id in ["reproduce", "fix", "review", "test"] {
+        stages[id] = json!({"touches":["tests/export"],"assignment":{"choice":"new","reason":"Independent export work."}});
+    }
+    stages["reproduce"]["assignment"] =
+        json!({"choice":"queue","behind":"quest-a","reason":"Wait for the forms work."});
+    stages["fix"]["touches"] = json!(["src/forms"]);
+    let request = json!({"id":"export","catalog_revision":catalog["catalog_revision"],"reason":"Export stopped working.",
+        "playbook_id":"bug-fix","project_id":"project","objective":"Fix export and include empty forms.","stages":stages});
+    let tool = "goblins_propose_playbook";
+    let mut unknown = stages.clone();
+    unknown["other"] = unknown.as_object_mut().unwrap().remove("fix").unwrap();
+    let mut missing = stages.clone();
+    missing.as_object_mut().unwrap().remove("test");
+    let mut join = stages.clone();
+    join["review"]["assignment"] = json!({"choice":"join","behind":"quest-a","reason":"Join."});
+    let mut invalid = stages.clone();
+    invalid["test"]["touches"] = json!(["../outside"]);
+    let mut oversized = stages.clone();
+    oversized["fix"]["touches"] = json!(vec!["src"; 33]);
+    for bad in [missing, unknown, join, invalid, oversized] {
+        let mut changed = request.clone();
+        changed["stages"] = bad;
+        assert!(!f.tool("ceo", tool, changed).await.0.is_success());
+    }
+
+    let (status, answer) = f.tool("ceo", tool, request).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let proposal = answer["proposal_id"].as_str().unwrap();
+    let path = format!("/v2/portfolio/proposals/{proposal}");
+    let saved = f.call("GET", &path, None).await.1;
+    let nodes = saved["proposal"]["spec"]["nodes"].as_array().unwrap();
+    assert_eq!(by_id(nodes, "fix")["task"]["touches"], json!(["src/forms"]));
+    assert_eq!(
+        by_id(nodes, "reproduce")["assignment"],
+        stages["reproduce"]["assignment"]
+    );
+    let (status, approved) = f.call("POST", &format!("{path}/approve"), None).await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    f.tick().await;
+    let nodes = f.plan_nodes("export").await;
+    let queued = by_id(&nodes, "reproduce");
+    assert_eq!(queued["waits_for"], "quest-a", "{queued}");
+    assert_eq!(queued["phase"], "pending");
+}

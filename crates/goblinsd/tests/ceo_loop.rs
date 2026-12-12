@@ -2725,7 +2725,10 @@ async fn scripted_ceo_matches_unlabelled_requests_using_the_catalog_guidance() {
     let f = Fixture::new().await;
     for (index, (objective, expected)) in [
         ("Rework the settings screen.", "design-work"),
-        ("The export button is broken.", "bug-fix"),
+        (
+            "The export button is broken. Also cover empty exports.",
+            "bug-fix",
+        ),
         ("Add a new capability for importing orders.", "new-feature"),
         ("Give me an audit of sign-in.", "security-review"),
     ]
@@ -2745,7 +2748,12 @@ async fn scripted_ceo_matches_unlabelled_requests_using_the_catalog_guidance() {
                     .any(|term| objective.contains(term) && guidance.contains(term))
             })
             .unwrap();
-        let request = json!({"id":id,"catalog_revision":catalog["catalog_revision"],
+        let mut stages = json!({});
+        for stage in entry["stages"].as_array().unwrap() {
+            stages[stage["id"].as_str().unwrap()] = json!({"touches":["src"],
+                "assignment":{"choice":"new","reason":"No running quest covers this change."}});
+        }
+        let request = json!({"id":id,"catalog_revision":catalog["catalog_revision"],"stages":stages,
             "reason":entry["when_to_use"],"playbook_id":entry["id"],"project_id":"project","objective":objective});
 
         let (status, answer) = f.ceo_tool("goblins_propose_playbook", request).await;
@@ -2757,6 +2765,18 @@ async fn scripted_ceo_matches_unlabelled_requests_using_the_catalog_guidance() {
             .await
             .1;
         assert_eq!(saved["proposal"]["choice"]["playbook_id"], expected);
+        for node in saved["proposal"]["spec"]["nodes"].as_array().unwrap() {
+            assert_eq!(node["task"]["touches"], json!(["src"]));
+            assert_eq!(node["assignment"]["choice"], "new");
+            if expected == "bug-fix" {
+                assert!(
+                    node["task"]["instruction"]
+                        .as_str()
+                        .unwrap()
+                        .contains(objective)
+                );
+            }
+        }
         assert_eq!(saved["proposal"]["choice"]["reason"], entry["when_to_use"]);
         assert_eq!(saved["proposal"]["state"], "pending");
         assert_eq!(

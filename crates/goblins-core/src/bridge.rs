@@ -605,6 +605,7 @@ impl BridgeService {
                 struct Args {
                     id: String,
                     playbook_id: String,
+                    stages: std::collections::BTreeMap<String, crate::playbooks::StageFill>,
                     catalog_revision: String,
                     reason: String,
                     project_id: String,
@@ -615,8 +616,13 @@ impl BridgeService {
                     .into_iter()
                     .find(|playbook| playbook.id == a.playbook_id)
                     .context("unknown playbook")?;
-                let plan =
-                    crate::playbooks::instantiate(&playbook, &a.id, &a.project_id, &a.objective)?;
+                let plan = crate::playbooks::instantiate(
+                    &playbook,
+                    &a.id,
+                    &a.project_id,
+                    &a.objective,
+                    a.stages,
+                )?;
                 let choice = GraphChoice {
                     catalog_revision: a.catalog_revision,
                     playbook_id: Some(a.playbook_id),
@@ -1287,13 +1293,18 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_playbook",
-            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Use the catalog_revision from goblins_playbooks for this id and explain the fit in one plain line in reason.",
-            json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string(),"catalog_revision":string(),"reason":string()}),
+            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and one objective for related requests. First use goblins_propose_follow_up for work a goblin holds. For new work, supply stages keyed by every stage id. Each has touches (up to 32 paths or feature claims, empty means the whole project) and assignment with choice new or queue, a one-line reason and, only for queue, the quest id in behind. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Use the catalog_revision from goblins_playbooks for this id and explain the fit in one plain line in reason.",
+            json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string(),"catalog_revision":string(),"reason":string(),
+                "stages":{"type":"object","additionalProperties":{"type":"object","required":["touches","assignment"],"additionalProperties":false,
+                    "properties":{"touches":{"type":"array","items":string(),"maxItems":crate::overlap::MAX_CLAIMS},
+                    "assignment":{"type":"object","required":["choice","reason"],"additionalProperties":false,
+                        "properties":{"choice":{"enum":["new","queue"]},"behind":string(),"reason":string()}}}}}}),
             vec![
                 "id",
                 "playbook_id",
                 "project_id",
                 "objective",
+                "stages",
                 "catalog_revision",
                 "reason",
             ],

@@ -5,13 +5,14 @@
 use crate::{
     checking::CheckingTier,
     delivery_policy::TaskClass,
+    overlap::Assignment,
     portfolio_queue::{NodeSpec, PlanSpec},
     projects::validate_id,
     tasks::TaskStepKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_OBJECTIVE_BYTES: usize = 4096;
 const MAX_TITLE_BYTES: usize = 128;
@@ -56,6 +57,8 @@ pub enum PlaybookError {
     InvalidIdentifier(&'static str),
     #[error("objective must be 1 to {MAX_OBJECTIVE_BYTES} bytes and contain no NUL")]
     InvalidObjective,
+    #[error("fill every saved stage exactly once using its stage ID")]
+    InvalidStageFill,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -303,21 +306,34 @@ pub fn builtin_summaries() -> Result<Vec<PlaybookSummary>, PlaybookError> {
     Ok(load_builtin()?.iter().map(Playbook::summary).collect())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageFill {
+    pub touches: Vec<String>,
+    pub assignment: Assignment,
+}
+
 pub fn instantiate(
     playbook: &Playbook,
     plan_id: &str,
     project_id: &str,
     objective: &str,
+    mut stages: BTreeMap<String, StageFill>,
 ) -> Result<PlanSpec, PlaybookError> {
     validate_id(plan_id).map_err(|_| PlaybookError::InvalidIdentifier("plan"))?;
     validate_id(project_id).map_err(|_| PlaybookError::InvalidIdentifier("project"))?;
     if is_blank_or_oversized(objective, MAX_OBJECTIVE_BYTES) {
         return Err(PlaybookError::InvalidObjective);
     }
-    let nodes = playbook
-        .stages
-        .iter()
-        .map(|stage| NodeSpec {
+    if stages.len() != playbook.stages.len() {
+        return Err(PlaybookError::InvalidStageFill);
+    }
+    let mut nodes = Vec::with_capacity(stages.len());
+    for stage in &playbook.stages {
+        let fill = stages
+            .remove(&stage.id)
+            .ok_or(PlaybookError::InvalidStageFill)?;
+        nodes.push(NodeSpec {
             id: stage.id.clone(),
             depends_on: stage.depends_on.clone(),
             priority: 0,
@@ -329,13 +345,14 @@ pub fn instantiate(
                 "reviewer": {},
                 "gate": {"argv": DEFAULT_GATE_ARGV},
                 "skills": stage.skills,
+                "touches": fill.touches,
                 "class": stage.task_class,
                 "tier_floor": playbook.default_tier,
             }),
             follows: None,
-            assignment: None,
-        })
-        .collect();
+            assignment: Some(fill.assignment),
+        });
+    }
     Ok(PlanSpec {
         id: plan_id.into(),
         title: playbook.title.clone(),
@@ -351,8 +368,28 @@ pub fn instantiate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlap::AssignmentChoice;
     use serde_json::Value;
-    use std::collections::BTreeMap;
+
+    fn fills(playbook: &Playbook) -> BTreeMap<String, StageFill> {
+        playbook
+            .stages
+            .iter()
+            .map(|stage| {
+                (
+                    stage.id.clone(),
+                    StageFill {
+                        touches: vec!["src".into()],
+                        assignment: Assignment {
+                            choice: AssignmentChoice::New,
+                            behind: None,
+                            reason: "Separate work.".into(),
+                        },
+                    },
+                )
+            })
+            .collect()
+    }
 
     fn builtin(id: &str) -> Playbook {
         load_builtin()
@@ -596,7 +633,14 @@ mod tests {
     #[test]
     fn instantiate_mirrors_the_stages_as_valid_task_templates() {
         let design = builtin("design-work");
-        let spec = instantiate(&design, "design-plan", "site", "Rework the pricing page").unwrap();
+        let spec = instantiate(
+            &design,
+            "design-plan",
+            "site",
+            "Rework the pricing page",
+            fills(&design),
+        )
+        .unwrap();
         assert_eq!(spec.id, "design-plan");
         assert_eq!(spec.title, "Design work");
         assert_eq!(spec.nodes.len(), design.stages.len());
@@ -621,7 +665,7 @@ mod tests {
     #[test]
     fn instantiate_tells_the_worker_the_role_and_connector_fallbacks() {
         let design = builtin("design-work");
-        let spec = instantiate(&design, "p", "site", "Rework the page").unwrap();
+        let spec = instantiate(&design, "p", "site", "Rework the page", fills(&design)).unwrap();
         let research = spec.nodes[0].task["instruction"].as_str().unwrap();
         assert!(research.contains("Role: plan."));
         assert!(research.contains(
@@ -636,7 +680,7 @@ mod tests {
         let design = builtin("design-work");
         assert!(design.rules[0].contains("DESIGN.md"));
 
-        let spec = instantiate(&design, "p", "site", "Rework the page").unwrap();
+        let spec = instantiate(&design, "p", "site", "Rework the page", fills(&design)).unwrap();
 
         for node in &spec.nodes {
             let instruction = node.task["instruction"].as_str().unwrap();
@@ -656,7 +700,7 @@ mod tests {
         let bug = builtin("bug-fix");
         assert!(bug.rules.is_empty());
 
-        let spec = instantiate(&bug, "p", "site", "Fix the crash").unwrap();
+        let spec = instantiate(&bug, "p", "site", "Fix the crash", fills(&bug)).unwrap();
 
         assert!(spec.nodes.iter().all(|node| {
             !node.task["instruction"]
@@ -699,7 +743,14 @@ mod tests {
     #[test]
     fn instantiate_keeps_placeholders_inside_the_objective_literal() {
         let bug = builtin("bug-fix");
-        let spec = instantiate(&bug, "p", "site", "handle {project} and {objective}").unwrap();
+        let spec = instantiate(
+            &bug,
+            "p",
+            "site",
+            "handle {project} and {objective}",
+            fills(&bug),
+        )
+        .unwrap();
         let instruction = spec.nodes[0].task["instruction"].as_str().unwrap();
         assert!(instruction.contains("handle {project} and {objective}"));
     }
@@ -717,7 +768,7 @@ mod tests {
             ("plan", "site", &too_long),
         ];
         for (plan_id, project_id, objective) in cases {
-            let error = instantiate(&bug, plan_id, project_id, objective).unwrap_err();
+            let error = instantiate(&bug, plan_id, project_id, objective, fills(&bug)).unwrap_err();
             assert!(
                 matches!(
                     error,

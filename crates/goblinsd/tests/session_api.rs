@@ -2425,6 +2425,18 @@ async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_gra
         agent_tool(&f, ceo, "goblins_playbooks", json!({"id":"design-request"})).await;
     assert_eq!(status, StatusCode::OK, "{tool_listing}");
     assert_eq!(tool_listing["playbooks"], listing["playbooks"]);
+    let design = listing["playbooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "design-work")
+        .unwrap();
+    let mut stages = json!({});
+    for stage in design["stages"].as_array().unwrap() {
+        stages[stage["id"].as_str().unwrap()] = json!({"touches":["src/pricing"],
+            "assignment":{"choice":"new","reason":"Pricing is independent."}});
+    }
+    request["stages"] = stages;
     assert!(
         !agent_tool(&f, ceo, "goblins_propose_playbook", request.clone())
             .await

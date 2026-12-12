@@ -1,5 +1,6 @@
 use goblins_core::{
-    playbooks::{MAX_OBJECTIVE_BYTES, instantiate, load_builtin},
+    overlap::{Assignment, AssignmentChoice},
+    playbooks::{MAX_OBJECTIVE_BYTES, StageFill, instantiate, load_builtin},
     portfolio_queue::PortfolioQueue,
     state::StateStore,
 };
@@ -13,7 +14,24 @@ async fn every_built_in_playbook_passes_proposal_and_submission_validation() {
     let objective = "x".repeat(MAX_OBJECTIVE_BYTES);
     for playbook in load_builtin().unwrap() {
         let plan_id = format!("{}-plan", playbook.id);
-        let spec = instantiate(&playbook, &plan_id, "site", &objective).unwrap();
+        let stages = playbook
+            .stages
+            .iter()
+            .map(|stage| {
+                (
+                    stage.id.clone(),
+                    StageFill {
+                        touches: vec![format!("src/{}", stage.id)],
+                        assignment: Assignment {
+                            choice: AssignmentChoice::New,
+                            behind: None,
+                            reason: "Separate work.".into(),
+                        },
+                    },
+                )
+            })
+            .collect();
+        let spec = instantiate(&playbook, &plan_id, "site", &objective, stages).unwrap();
 
         let proposal = queue
             .propose(
