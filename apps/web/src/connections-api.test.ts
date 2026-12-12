@@ -80,31 +80,32 @@ test("a call in a state this build does not know is refused", async () => {
   });
 });
 
-test("a package confirmation carries the exact review and only the owner's tools", async () => {
-  const input = { project_id: "atlas", manifest: "{}", allowed_tools: ["read"] };
-  const review = {
-    revision: 5, project_id: input.project_id,
-    connector: {
-      version: "2.0.0",
-      server: {
-        id: "io-example-reader", label: "io.example/reader 2.0.0", enabled: true, approval_required: true, is_registry_import: true,
-        project_roots: ["/projects/atlas"], allowed_tools: input.allowed_tools, environment_id: "io-example-reader", auth_profile_id: null,
-        transport: { kind: "stdio", executable: "uvx", arguments: [{ kind: "literal", value: "reader==2.0.0" }] },
-      },
-      environment: {
-        id: "io-example-reader", mode: "allowlist", inherit: ["PATH", "HOME"],
-        set: { REGION: { kind: "secret", reference: { kind: "environment", name: "MCP_READER_REGION" } } },
-      },
+const IMPORT = { project_id: "atlas", manifest: "{}", allowed_tools: ["read"] };
+const REVIEW = {
+  revision: 5, project_id: IMPORT.project_id,
+  connector: {
+    version: "2.0.0",
+    server: {
+      id: "io-example-reader", label: "io.example/reader 2.0.0", enabled: true, approval_required: true, is_registry_import: true,
+      project_roots: ["/projects/atlas"], allowed_tools: IMPORT.allowed_tools, environment_id: "io-example-reader", auth_profile_id: null,
+      transport: { kind: "stdio", executable: "uvx", arguments: [{ kind: "literal", value: "reader==2.0.0" }] },
     },
-  };
-  await withResponses([{ body: { review } }, { body: { saved: true } }], async (calls) => {
+    environment: {
+      id: "io-example-reader", mode: "allowlist", inherit: ["PATH", "HOME"],
+      set: { REGION: { kind: "secret", reference: { kind: "environment", name: "MCP_READER_REGION" } } },
+    },
+  },
+};
+
+test("a package confirmation carries the exact review and only the owner's tools", async () => {
+  await withResponses([{ body: { review: REVIEW } }, { body: { saved: true } }], async (calls) => {
     const client = createConnectionsClient("token");
-    const preview = await client.review(input);
-    assert.deepEqual(preview, review);
+    const preview = await client.review(IMPORT);
+    assert.deepEqual(preview, REVIEW);
     assert.equal(calls.length, 1);
-    await client.confirm(input, preview);
+    await client.confirm(IMPORT, preview);
     assert.deepEqual(calls.map(({ path }) => path), ["/v2/mcp/import", "/v2/mcp/import"]);
-    assert.deepEqual(calls.map(({ options }) => JSON.parse(String(options.body))), [input, { ...input, confirm: review }]);
+    assert.deepEqual(calls.map(({ options }) => JSON.parse(String(options.body))), [IMPORT, { ...IMPORT, confirm: REVIEW }]);
     assert.ok(calls.every(({ options }) => options.redirect === "error"));
   });
 });
@@ -115,3 +116,28 @@ test("an invalid review cannot be confirmed", async () => {
     assert.equal(calls.length, 1);
   });
 });
+
+const { server, environment } = REVIEW.connector;
+const IMPORT_LISTS: readonly [string, number, (count: number) => object][] = [
+  ["project roots", 1, (count) => ({ server: { ...server, project_roots: Array(count).fill("/projects/atlas") } })],
+  ["allowed tools", 256, (count) => ({ server: { ...server, allowed_tools: Array.from({ length: count }, (_, index) => "tool" + index) } })],
+  ["arguments", 256, (count) => ({ server: { ...server, transport: { ...server.transport, arguments: Array(count).fill(server.transport.arguments[0]) } } })],
+  ["environment variables", 254, (count) => ({
+    environment: { ...environment, set: Object.fromEntries(Array.from({ length: count }, (_, index) => ["VAR_" + index, environment.set.REGION])) },
+  })],
+  ["inherited variables", 2, (count) => ({ environment: { ...environment, inherit: Array(count).fill("PATH") } })],
+  ["unset variables", 0, (count) => ({ environment: { ...environment, unset: Array(count).fill("REGION") } })],
+  ["environment roots", 1, (count) => ({ environment: { ...environment, project_roots: Array(count).fill("/projects/atlas") } })],
+];
+
+for (const [field, maximum, change] of IMPORT_LISTS) {
+  test(`connector review accepts the limit for ${field} and refuses one more`, async () => {
+    const reply = (count: number) => ({ review: { ...REVIEW, connector: { ...REVIEW.connector, ...change(count) } } });
+    await withResponses([{ body: reply(maximum) }, { body: reply(maximum + 1) }], async () => {
+      const client = createConnectionsClient("owner");
+
+      assert.deepEqual(await client.review(IMPORT), reply(maximum).review);
+      await assert.rejects(client.review(IMPORT), /connectors this screen does not understand/);
+    });
+  });
+}
