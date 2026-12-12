@@ -73,7 +73,7 @@ export function createSetup() {
       program("xvfb", "Xvfb", "21.1.11"),
       program("pasta", "pasta", null, { found: false, detail: "pasta was not found" }),
       program("herdr_core", "Herdr Core", "0.1.23", { detail: "requires 0.1.23", is_current: true }),
-      program("browser", "Browser", null, { found: false, detail: "GOBLINS_CHROMIUM is not set; this build carries no pinned browser with a published checksum, so Goblins cannot install one" }),
+      program("browser", "Browser", null, { found: false, detail: "Browser previews are unavailable without a working Bubblewrap sandbox" }),
       program("keyring", "System keyring", "0.12.0", { detail: "found its client program secret-tool; the keyring itself was not opened" }),
     ],
     preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
@@ -101,6 +101,10 @@ function answerSetup(fixture, url, method, body) {
   if (prepared.outcome === "installed") {
     for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) Object.assign(dependency, { found: true, version: "9.9.9", detail: null });
     setup.preparation = setup.preparation.filter((offered) => offered !== step);
+    if (step.prepares.includes("bubblewrap")) {
+      setup.dependencies.find((dependency) => dependency.id === "browser").detail = "Install the pinned browser in Setup";
+      setup.preparation.push({ id: "parts", title: "Install the browser", prepares: ["browser"], needs_administrator: false, by_hand: null });
+    }
   }
   return { prepared };
 }
@@ -113,9 +117,16 @@ function answerSetupParts(fixture, method, body) {
   assert.ok(step, "only a download the engine offers is pressed");
   const prepared = setup.partsOutcomes.shift() ?? { outcome: "installed" };
   if (prepared.outcome === "installed") {
-    for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) dependency.installed = "0.1.23";
-    const by_hand = "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it";
-    setup.preparation = setup.preparation.map((offered) => (offered === step ? { id: "open_again", title: "Open Code Goblins again", prepares: step.prepares, needs_administrator: false, by_hand } : offered));
+    setup.preparation = setup.preparation.filter((offered) => offered !== step);
+    if (step.prepares.includes("browser")) {
+      const browser = setup.dependencies.find((dependency) => dependency.id === "browser");
+      Object.assign(browser, { found: true, version: "1.2.3", installed: "1.2.3", is_current: true, detail: "The pinned browser and its sandbox are ready" });
+    }
+    if (step.prepares.includes("herdr_core")) {
+      setup.dependencies.find((dependency) => dependency.id === "herdr_core").installed = "0.1.23";
+      const by_hand = "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it";
+      setup.preparation.push({ id: "open_again", title: "Open Code Goblins again", prepares: ["herdr_core"], needs_administrator: false, by_hand });
+    }
   }
   return { prepared, dependencies: setup.dependencies, preparation: setup.preparation };
 }
@@ -352,6 +363,10 @@ export function signInCard(agentId, agentName, parts = {}) {
 export function keyCard(id, need, parts = {}) {
   const receives = need.kind === "provider_key" ? `Every agent signed in with ${need.provider_name} receives it, in every project` : `Every ${need.agent_ids.join(" and ")} conversation in Atlas receives it`;
   return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, receives, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
+}
+
+export function budgetCard(id, parts = {}) {
+  return { kind: "budget_spent", id, task_id: "fix-parser", project_id: "atlas", title: "Fix the parser", tier: "standard", repairs: 2, why: "Its standard checking allows 2 automatic repairs and all of them are used, yet the last check still failed. Nothing more changes until you look at it.", created_at_ms: Date.now() - 60_000, ...parts };
 }
 
 export function elicitationCard(id, ask, parts = {}) {
@@ -1546,7 +1561,7 @@ export function createFixtureController() {
             const message = {id:body.id,text:body.text,state:"pending",revision:1,priority:0,created_at_ms:0,updated_at_ms:0};
             if (chat.turns.some(t => ["running","queued","cancelling","uncertain"].includes(t.state)) ||
                 chat.takeovers.some(t => ["running","queued","cancelling","uncertain"].includes(t.state))) {
-              message.blocked_reason = "Waiting for the current invocation to finish.";
+              message.blocked_reason = "Waiting for the goblin to finish its current turn.";
               chat.message_queue.push(message);
             } else {
               chat.turns.push({...message,state:fixture.nextTurnState,session_id:"api-cleanup",provider_session_id:"fixture-provider-session"});

@@ -232,7 +232,7 @@ test("a part installed and waiting for the app to open again is a step by hand a
 });
 
 test("an optional program says what is missing, and a counted one keeps only its state", () => {
-  const said = "GOBLINS_CHROMIUM is not set; this build carries no pinned browser with a published checksum, so Goblins cannot install one";
+  const said = "Browser previews are unavailable on this computer";
   const view = setupMachine({
     dependencies: [dependency("browser", { found: false, version: null, detail: said }), dependency("pasta", { found: false, version: null, detail: "pasta was not found" })],
     preparation: [{ ...installStep, prepares: ["pasta"] }],
@@ -244,4 +244,28 @@ test("an optional program says what is missing, and a counted one keeps only its
       ["browser", said],
     ],
   );
+});
+
+test("the browser row keeps the engine's install result and shares the download with Herdr Core", () => {
+  const step = { ...partsStep, title: "Install Herdr Core and the browser", prepares: ["herdr_core", "browser"] };
+  const detail = "The browser digest does not match the pinned release";
+  const view = setupMachine({
+    dependencies: [dependency("herdr_core", { is_current: false }), dependency("browser", { found: false, version: null, detail })],
+    preparation: [step],
+  });
+
+  assert.equal(view.parts, step);
+  assert.equal(view.install, null);
+  assert.deepEqual(view.lit, [false, false]);
+  assert.equal(view.rows[1].detail, detail);
+});
+
+test("a verified browser shows its version and needs no restart", () => {
+  const browser = dependency("browser", { is_current: true, installed: "1.0.0", detail: "The pinned browser and its sandbox are ready" });
+  const view = setupMachine({ dependencies: [browser], preparation: [] });
+
+  assert.deepEqual(view.rows.map((row) => [row.state, row.version]), [["ready", "1.0.0"]]);
+  assert.equal(view.readyCount, 1);
+  assert.equal(view.isWaiting, false);
+  assert.equal(view.parts, null);
 });

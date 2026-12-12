@@ -202,8 +202,13 @@ The effort levels are those of the model selected at the probe, so they refuse o
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
 Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it; under WSL no keyring program is looked for, and the key store is reported as Goblins's own encrypted file.
 Herdr Core is current only at the pinned version; a core whose hello reports another version is reported out of date with that version, and the plan adds one step, `herdr_core`, that says to update Code Goblins, because the app carries the verified Herdr Core and no press here installs one. A core that does not answer, or answers at the pinned version but is refused for another reason, is reported with no version and no judgement, and nothing is planned for it.
-The browser is the Chromium that `GOBLINS_CHROMIUM` names, reported found or missing with its version; nothing pins its version yet, so it is never planned.
-The first run shows this report before the agents card when the plan has a step, and the agents card while it is read: one press sends `POST /v2/setup/prepare` with the `install` step, reads the setup again before the press ends, and the card says when the password was refused or the install failed. A missing program that no step prepares, such as the browser, is shown as optional and is not counted. A phone is refused setup with 403, and its first run goes straight to the agents card.
+The browser check reports the state of the engine's pinned Chromium install and its sandbox.
+Once the system packages are ready, Setup offers its own install step for Chromium when it is missing or fails verification.
+The first run shows this report before the agents card when the plan has a step, and shows the agents card while it reads that plan.
+One press sends `POST /v2/setup/prepare` with the `install` step and reads the setup again before the press ends.
+The card says when the password was refused or the install failed.
+A missing program with no preparation step is shown as optional and excluded from the count.
+A phone is refused setup with 403, and its first run goes straight to the agents card.
 The older registry listing at `GET /v2/acp/registry` is still sorted by name.
 
 A failure is told in plain words.

@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "goblins-core"
-version = "2.0.0-2"
+version = "2.0.0-3"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1127,6 +1127,7 @@ dependencies = [
  "cap-std",
  "flate2",
  "futures-util",
+ "goblins-core",
  "hex",
  "libc",
  "proc-macro2",
@@ -1165,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "goblinsd"
-version = "2.0.0-2"
+version = "2.0.0-3"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1175,6 +1176,7 @@ dependencies = [
  "clap",
  "futures-util",
  "goblins-core",
+ "goblinsd",
  "hex",
  "http-body-util",
  "hyper",

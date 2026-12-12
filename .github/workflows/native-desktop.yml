@@ -8,6 +8,7 @@ on:
       - 'crates/**'
       - 'Cargo.*'
       - 'scripts/native-desktop-smoke.sh'
+      - 'scripts/native_tray_smoke.py'
       - 'scripts/native-desktop-smoke-macos.sh'
       - 'scripts/macos-window.swift'
       - 'scripts/mark-msi-program.py'
@@ -15,6 +16,18 @@ on:
       - '.github/workflows/native-desktop.yml'
       - '.github/workflows/check-windows-installer-content.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      rehearsal:
+        required: true
+        type: boolean
+    outputs:
+      windows_sha256:
+        value: ${{ jobs.windows-installer-content.outputs.sha256 }}
+      disk_sha256:
+        value: ${{ jobs.desktop.outputs.disk_sha256 }}
+      update_sha256:
+        value: ${{ jobs.desktop.outputs.update_sha256 }}
 
 permissions:
   contents: read
@@ -29,14 +42,13 @@ concurrency:
 
 jobs:
   desktop:
+    outputs:
+      disk_sha256: ${{ steps.mounted.outputs.disk_sha256 }}
+      update_sha256: ${{ steps.mounted.outputs.update_sha256 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            bundle: deb
-          - os: macos-15
-            bundle: dmg
+        os: ${{ fromJSON(inputs.rehearsal && '["macos-15"]' || '["ubuntu-24.04","macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -50,7 +62,7 @@ jobs:
             if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
           done
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick openbox xdotool x11-utils dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick openbox xdotool x11-utils dbus-x11 python3-pyatspi python3-dbus at-spi2-core
       - name: Pinned Rust
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -108,9 +120,18 @@ jobs:
         run: |
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Guard against the raw X11 key listener surviving shell shutdown
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop/src-tauri
+        run: |
+          tao_features="$(cargo tree --locked --features tauri/custom-protocol --edges normal --invert tao --depth 0 --format '{f}')"
+          if [[ ",$tao_features," == *,x11,* ]]; then
+            echo 'Tao can read the Alt+F4 release after XFreeThreads. Keep keyboard input on GTK.' >&2
+            exit 1
+          fi
       - name: Bundle development desktop
         working-directory: apps/desktop
-        run: cargo tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
+        run: cargo tauri build --ci --bundles "${{ runner.os == 'Linux' && 'deb' || 'dmg' }}" -- --locked
       - name: Linux package check, install and visible native WebView smoke
         if: runner.os == 'Linux'
         shell: bash
@@ -126,11 +147,21 @@ jobs:
           export GOBLINS_TEST_RUNTIME="/usr/lib/Code Goblins/runtime"
           export GOBLINS_TEST_HERDR="$GOBLINS_TEST_RUNTIME/herdr-core"
           "$GOBLINS_TEST_HERDR" --version
+          export HOME="$RUNNER_TEMP/goblins-native-home"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/goblins-native-runtime"
+          mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+          restriction="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)"
+          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns="$restriction"' EXIT
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --ro-bind / / /bin/true
           # Use software rendering for the isolated test display, not as a
           # production runtime default. Capture the actual mapped window.
-          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" bash scripts/native-desktop-smoke.sh
+          xvfb-run -a -s "-nolisten local -screen 0 1440x1000x24" dbus-run-session -- bash scripts/native-desktop-smoke.sh
       - name: macOS mount native package and inspect bundled runtime
+        id: mounted
         if: runner.os == 'macOS'
+        env:
+          REHEARSAL: ${{ inputs.rehearsal }}
         shell: bash
         run: |
           set -euo pipefail
@@ -148,6 +179,20 @@ jobs:
           file "$app/Contents/MacOS/goblins-desktop"
           file "$app/Contents/Resources/runtime/goblinsd"
           echo "Mounted development DMG, verified runtime and Home assets. No notarization or physical-device claim."
+          if [[ "$REHEARSAL" == true ]]; then
+            mkdir "$RUNNER_TEMP/mac-rehearsal"
+            cp "$package" "$RUNNER_TEMP/mac-rehearsal/disk.dmg"
+            COPYFILE_DISABLE=1 tar -C "$mount" -czf "$RUNNER_TEMP/mac-rehearsal/update.tar.gz" "Code Goblins.app"
+            echo "disk_sha256=$(shasum -a 256 "$package" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+            echo "update_sha256=$(shasum -a 256 "$RUNNER_TEMP/mac-rehearsal/update.tar.gz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: runner.os == 'macOS' && inputs.rehearsal
+        with:
+          name: mac-rehearsal
+          path: ${{ runner.temp }}/mac-rehearsal
+          if-no-files-found: error
+          retention-days: 7
       - name: macOS launch from the dmg without Herdr, its window title and a picture
         if: runner.os == 'macOS'
         shell: bash
@@ -193,7 +238,7 @@ jobs:
   # right for recorded output. It starts no engine and builds no installer.
   windows-shell:
     name: Windows shell build and recorded-output tests (no WSL2, no installer)
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 45
     defaults:
       run:
@@ -232,7 +277,7 @@ jobs:
 
   windows-installer:
     name: Windows MSI build, unsigned, for the installer content check
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 60
     outputs:
       version: ${{ steps.placed.outputs.version }}

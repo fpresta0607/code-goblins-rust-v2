@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { MAX_KEPT_VALUE_BYTES } from "../kept-limits.ts";
 import { createAttachmentStore } from "../chat-attachments.ts";
-import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT } from "../chat-drafts.ts";
+import { createDraftStore, DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY, STORED_DRAFT_COUNT } from "../chat-drafts.ts";
 import { engineKeeper, openKeptPreferences, type KeptEngine } from "./kept-preferences.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
@@ -581,4 +581,56 @@ test("only final writes within the outstanding UTF-8 keepalive budget use it", {
   await keeper.keep("large", large);
 
   assert.deepEqual(flags, [false, true, false, true, false]);
+});
+
+for (const [key, maximum] of [["entries", 256], ["revisions", 10_000]] as const) {
+  test(`Home accepts ${maximum} ${key} and refuses one more before reading values`, async () => {
+    const rows = Object.fromEntries(Array.from({ length: maximum }, (_, index) => ["draft." + index, "saved"]));
+    const keeper = engineKeeper("owner", async () => {
+      const response = new Response();
+      response.json = async () => ({ entries: {}, revisions: {}, [key]: rows });
+      return response;
+    });
+
+    await keeper.read();
+    Object.defineProperty(rows, "extra", { enumerable: true, get: () => assert.fail("read an oversized record") });
+    await assert.rejects(keeper.read(), { name: "ZodError" });
+  });
+}
+
+test("Home restores a full set of queued edits but skips an oversized set or row", async () => {
+  const edits = Array.from({ length: STORED_DRAFT_COUNT }, (_, index) => ["pip", String(index), "edit", 1]);
+  const { preferences } = await opened({
+    "edits.pip": stored(1, ...edits),
+    "edits.other": stored(2, ...Array(STORED_DRAFT_COUNT + 1).fill(["other", "queued", "edit", 1])),
+    "edits.wide": stored(3, ["wide", "queued", "edit", 1, "extra"]),
+  });
+
+  assert.deepEqual(JSON.parse(preferences.storage.getItem(EDIT_STORAGE_KEY) ?? "[]"), edits);
+});
+
+test("an oversized legacy draft list is never erased as though it had migrated", async () => {
+  const legacy = JSON.stringify(Array.from({ length: STORED_DRAFT_COUNT + 1 }, (_, index) => [String(index), "draft"]));
+  const writes: string[] = [];
+  const preferences = await openKeptPreferences({
+    read: async () => ({ [DRAFT_STORAGE_KEY]: legacy }),
+    keep: async (key) => { writes.push(key); },
+  }, memory(), () => {});
+
+  assert.deepEqual(writes, []);
+  assert.equal(preferences.isUnsaved(), true);
+});
+
+test("resolving a draft preserves chats restored from more than one full draft list", async () => {
+  const drafts = Array.from({ length: STORED_DRAFT_COUNT + 1 }, (_, index) => ["chat-" + index, "saved"]);
+  const entries = Object.fromEntries(drafts.map(([chat, text], index) => ["draft." + chat, stored(index, [chat, text])]));
+  const local = memory({ [DRAFT_STORAGE_KEY]: '[["chat-0","mine"]]' });
+  const { preferences } = await opened(entries, local);
+  const choice = preferences.conflict();
+  assert.ok(choice);
+
+  preferences.resolve(choice, false);
+
+  const restored = createDraftStore(preferences.storage);
+  for (const [chat, text] of drafts) assert.equal(restored.read(chat), text);
 });

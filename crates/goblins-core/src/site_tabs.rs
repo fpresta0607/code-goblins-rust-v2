@@ -1,5 +1,5 @@
 use crate::{
-    browser::{Cdp, Event, Lease},
+    browser::{Cdp, Event, Lease, Permit},
     sites::{Site, SiteService, StarterKind, loopback_address},
 };
 use anyhow::{Context, Result};
@@ -135,11 +135,27 @@ struct Tab {
     site: Option<Site>,
     own_sockets: BTreeMap<String, String>,
     seen: Option<Seen>,
+    permits: BTreeMap<String, (Vec<u64>, Permit)>,
 }
 
 type Seen = ((i64, i64), String);
 
 impl Tab {
+    fn allow(&mut self, lease: &Lease, site: &Site) -> Result<()> {
+        if let Some((listeners, _)) = self.permits.get(&site.address) {
+            anyhow::ensure!(*listeners == site.listeners, "the local site changed");
+        } else {
+            self.permits.insert(
+                site.address.clone(),
+                (
+                    site.listeners.clone(),
+                    lease.allow_site(&site.address, &site.listeners)?,
+                ),
+            );
+        }
+        Ok(())
+    }
+
     fn view(&self) -> TabView {
         TabView {
             id: self.id.clone(),
@@ -197,7 +213,7 @@ pub struct ProjectView {
     project_id: String,
     sites: Arc<SiteService>,
     cdp: Arc<Cdp>,
-    _lease: Lease,
+    lease: Mutex<Option<Lease>>,
     context: String,
     tabs: tokio::sync::Mutex<Tabs>,
     notices: broadcast::Sender<Notice>,
@@ -217,6 +233,9 @@ impl Drop for ProjectView {
             .drain(..)
         {
             task.abort();
+        }
+        if self.sites.store.shutdown.is_cancelled() {
+            return;
         }
         let cdp = self.cdp.clone();
         let context = self.context.clone();
@@ -277,6 +296,26 @@ impl ProjectView {
         }
     }
 
+    fn allow(&self, tab: &mut Tab, site: &Site) -> Result<()> {
+        let lease = self.lease.lock().unwrap_or_else(PoisonError::into_inner);
+        tab.allow(lease.as_ref().context("the browser stopped")?, site)
+    }
+
+    fn stop(&self, reason: &str) {
+        if self
+            .lease
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some()
+        {
+            self.frames.send_replace(None);
+            let _ = self.notices.send(Notice::Closed {
+                reason: reason.into(),
+            });
+        }
+    }
+
     pub async fn new_tab(&self, address: Option<&str>) -> Result<(), String> {
         let site = match address {
             Some(address) => Some(self.local_site(address).await?),
@@ -303,6 +342,7 @@ impl ProjectView {
                 site: None,
                 own_sockets: BTreeMap::new(),
                 seen: None,
+                permits: BTreeMap::new(),
             });
             session
         };
@@ -344,7 +384,7 @@ impl ProjectView {
         self.cdp
             .call(
                 "Fetch.enable",
-                json!({"patterns": [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]}),
+                json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
                 page,
             )
             .await?;
@@ -360,6 +400,7 @@ impl ProjectView {
 
     async fn navigate(&self, session: &str, address: &str, site: Site) -> Result<(), String> {
         if let Some(tab) = self.tabs.lock().await.by_session(session) {
+            self.allow(tab, &site).map_err(|error| error.to_string())?;
             tab.site = Some(site);
             tab.seen = None;
         }
@@ -474,6 +515,10 @@ impl ProjectView {
                 None
             };
             let _ = self.notices.send(tabs.notice());
+            if tabs.open.is_empty() {
+                self.stop("The last browser tab closed");
+                return Ok(());
+            }
             (closed.target, next)
         };
         let _ = self
@@ -623,12 +668,20 @@ impl ProjectView {
                 }
             }
             "Fetch.requestPaused" => {
-                if self.tabs.lock().await.by_session(session).is_none() {
-                    return Ok(());
-                }
                 let address = event.params["request"]["url"].as_str().unwrap_or_default();
                 let mut answer = json!({"requestId": event.params["requestId"]});
-                if self.local_site(address).await.is_ok() {
+                let is_allowed = if is_inert(address) {
+                    true
+                } else if let Ok(site) = self.local_site(address).await {
+                    self.tabs
+                        .lock()
+                        .await
+                        .by_session(session)
+                        .is_some_and(|tab| self.allow(tab, &site).is_ok())
+                } else {
+                    false
+                };
+                if is_allowed {
                     self.cdp
                         .call("Fetch.continueRequest", answer, Some(session))
                         .await?;
@@ -719,8 +772,43 @@ impl ProjectView {
         Ok(())
     }
 
+    async fn release_stopped_sites(&self) {
+        let held: Vec<_> = self
+            .tabs
+            .lock()
+            .await
+            .open
+            .iter()
+            .flat_map(|tab| {
+                tab.permits.iter().map(|(address, (listeners, _))| {
+                    (tab.session.clone(), address.clone(), listeners.clone())
+                })
+            })
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        for (session, address, listeners) in held {
+            if !matches!(
+                self.sites.site_at(&self.project_id, &address).await,
+                Ok(Some(site)) if site.listeners == listeners
+            ) && let Some(tab) = self.tabs.lock().await.by_session(&session)
+            {
+                tab.permits.remove(&address);
+            }
+        }
+        let mut tabs = self.tabs.lock().await;
+        if tabs.open.iter().all(|tab| tab.permits.is_empty()) {
+            tabs.open.clear();
+            tabs.shown = None;
+            let _ = self.notices.send(tabs.notice());
+            self.stop("The local site stopped");
+        }
+    }
+
     pub async fn follow_edits(&self) -> Result<()> {
         let _following = self.following.lock().await;
+        self.release_stopped_sites().await;
         let watched: Vec<(String, Site, Option<Seen>, bool)> = self
             .tabs
             .lock()
@@ -761,6 +849,12 @@ impl ProjectView {
         }
         Ok(())
     }
+}
+
+fn is_inert(address: &str) -> bool {
+    ["data:", "blob:", "about:"].iter().any(|scheme| {
+        address.len() >= scheme.len() && address[..scheme.len()].eq_ignore_ascii_case(scheme)
+    })
 }
 
 fn same_host_and_port(left: &str, right: &str) -> bool {
@@ -870,8 +964,18 @@ impl SiteTabs {
 
     pub async fn view(&self, project_id: &str) -> Result<Viewing> {
         let mut views = self.views.kept.lock().await;
+        anyhow::ensure!(
+            !self.sites.store.shutdown.is_cancelled(),
+            "the engine is stopping"
+        );
         if let Some(kept) = views.get_mut(project_id)
             && !kept.view.cdp.is_closed()
+            && kept
+                .view
+                .lease
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
         {
             kept.viewers += 1;
             kept.generation += 1;
@@ -881,11 +985,11 @@ impl SiteTabs {
                 views: self.views.clone(),
             });
         }
-        let (cdp, lease) = self.sites.chromium().lease().await?;
+        let (cdp, lease) = self.sites.chromium().lease(project_id).await?;
         let context = cdp
             .call(
                 "Target.createBrowserContext",
-                json!({"disposeOnDetach": true}),
+                lease.context_parameters(),
                 None,
             )
             .await?["browserContextId"]
@@ -898,7 +1002,7 @@ impl SiteTabs {
             project_id: project_id.to_owned(),
             sites: self.sites.clone(),
             cdp: cdp.clone(),
-            _lease: lease,
+            lease: Mutex::new(Some(lease)),
             context,
             tabs: tokio::sync::Mutex::new(Tabs::default()),
             notices,
@@ -913,10 +1017,19 @@ impl SiteTabs {
         let shutdown = self.sites.store.shutdown.clone();
         let listen = self.sites.store.tasks.spawn(async move {
             loop {
-                let event = match tokio::select! {
-                    () = shutdown.cancelled() => break,
-                    event = heard.recv() => event,
-                } {
+                let event = tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => None,
+                    _ = cdp.closed() => None,
+                    event = heard.recv() => Some(event),
+                };
+                let Some(event) = event else {
+                    if let Some(view) = listening.upgrade() {
+                        view.stop("the browser stopped");
+                    }
+                    break;
+                };
+                let event = match event {
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
                         eprintln!("browser tabs missed {missed} browser events");
@@ -940,12 +1053,6 @@ impl SiteTabs {
                     )
                     .await;
                 } else if let Err(error) = view.heard(event).await {
-                    if view.cdp.is_closed() {
-                        let _ = view.notices.send(Notice::Closed {
-                            reason: "the browser stopped".into(),
-                        });
-                        break;
-                    }
                     eprintln!("browser tabs: {error:#}");
                 }
             }
@@ -963,7 +1070,10 @@ impl SiteTabs {
                 let Some(view) = following.upgrade() else {
                     break;
                 };
-                let failure = match view.follow_edits().await {
+                let failure = match tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    result = view.follow_edits() => result,
+                } {
                     Ok(()) => String::new(),
                     Err(error) => format!("{error:#}"),
                 };

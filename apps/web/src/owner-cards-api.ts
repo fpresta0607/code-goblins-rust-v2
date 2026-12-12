@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { isPlainLine } from "./overlap-api.ts";
 
@@ -45,7 +46,7 @@ export type SignInCard = z.infer<typeof signInCardSchema>;
 
 const keyNeedSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("provider_key"), provider: id, provider_name: shown(MAX_AGENT_NAME_BYTES) }).strict(),
-  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: z.array(id) }).strict(),
+  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: boundedArray(id, 65) }).strict(),
 ]);
 
 const keyCardSchema = z
@@ -61,6 +62,21 @@ const keyCardSchema = z
   })
   .strict();
 export type KeyCard = z.infer<typeof keyCardSchema>;
+
+const budgetCardSchema = z
+  .object({
+    kind: z.literal("budget_spent"),
+    id,
+    task_id: id,
+    project_id: id,
+    title: shown(MAX_LINE_BYTES),
+    tier: z.enum(["mechanical", "standard", "deep", "critical"]).optional(),
+    repairs: z.number().int().nonnegative().max(1000),
+    why: shown(MAX_TEXT_BYTES),
+    created_at_ms: time,
+  })
+  .strict();
+export type BudgetCard = z.infer<typeof budgetCardSchema>;
 
 const isHttpsOf = (url: string, host: string) => {
   const parsed = URL.canParse(url) ? new URL(url) : null;
@@ -98,12 +114,21 @@ const eventSchema = z.discriminatedUnion("kind", [
 ]);
 export type EventCard = z.infer<typeof eventSchema>;
 
-const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, eventSchema]);
+const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, budgetCardSchema, eventSchema]);
+const listedCardSchema = z.unknown().refine((value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return true;
+  let count = 0;
+  for (const key in value) {
+    if (Object.hasOwn(value, key) && ++count > 16) return false;
+  }
+  return true;
+});
+const cardIdentitySchema = z.object({ id: z.unknown(), kind: z.unknown(), created_at_ms: z.unknown() });
 
 export type UnreadableCard = {
   kind: "unreadable";
   id: string;
-  of: "sign_in" | "key" | "elicitation" | null;
+  of: "sign_in" | "key" | "elicitation" | "budget_spent" | null;
   can_decline: boolean;
   created_at_ms: number;
 };
@@ -112,9 +137,9 @@ export type OwnerCard = z.infer<typeof cardSchema> | UnreadableCard;
 function readListed(value: unknown, index: number): OwnerCard {
   const read = cardSchema.safeParse(value);
   if (read.success) return read.data;
-  const raw = z.record(z.unknown()).safeParse(value).data ?? {};
+  const raw = cardIdentitySchema.safeParse(value).data ?? {};
   const named = id.safeParse(raw.id);
-  const of = z.enum(["sign_in", "key", "elicitation"]).safeParse(raw.kind).data ?? null;
+  const of = z.enum(["sign_in", "key", "elicitation", "budget_spent"]).safeParse(raw.kind).data ?? null;
   return {
     kind: "unreadable",
     id: named.success ? named.data : `unreadable-${index}`,
@@ -126,7 +151,7 @@ function readListed(value: unknown, index: number): OwnerCard {
 
 export function readCards(value: unknown): readonly OwnerCard[] {
   const refusal = "The controller returned cards this screen does not understand.";
-  const reply = z.object({ cards: z.array(z.unknown()).max(MAX_CARDS) }).strict().safeParse(value);
+  const reply = z.object({ cards: boundedArray(listedCardSchema, MAX_CARDS) }).strict().safeParse(value);
   if (!reply.success) throw new Error(refusal);
   const cards = reply.data.cards.map(readListed);
   if (new Set(cards.map((card) => card.id)).size !== cards.length) throw new Error(refusal);
