@@ -189,12 +189,12 @@ export function landingCardView(landing: LandingNeed, persona: string, project: 
   };
 }
 
-export function trainGroups(trains: readonly ProjectTrain[], quests: QuestStates, projectName: (projectId: string) => string, nowMs: number, timeZone?: string): TrainGroupView[] {
+export function trainGroups(trains: readonly ProjectTrain[], quests: QuestStates, projectName: (projectId: string) => string, nowMs: number, timeZone?: string, shouldShowEmpty = false): TrainGroupView[] {
   return trains.flatMap(({ projectId, train, readFailure }): TrainGroupView[] => {
     const name = projectName(projectId);
     if (train === null) return readFailure === null ? [] : [{ projectId, name, content: { kind: "error", message: readFailure } }];
     const { hold, entries, open_not_listed: moreOpen } = train;
-    if (hold === null && entries.length === 0 && moreOpen === 0 && readFailure === null) return [];
+    if (!shouldShowEmpty && hold === null && entries.length === 0 && moreOpen === 0 && readFailure === null) return [];
     const { open, ended } = trainOrder(entries);
     const rows = (listed: readonly TrainEntry[]) => listed.map((entry) => rowView(entry, entries, quests, readFailure === null, nowMs, timeZone));
     const held = hold === null ? null : { since: formatFinished(hold.held_at_ms, "en-US", timeZone), reason: shownText(hold.reason) };

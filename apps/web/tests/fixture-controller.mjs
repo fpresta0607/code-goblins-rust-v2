@@ -533,7 +533,14 @@ function storedLanding(projectId, entry, hasPossibleMerge) {
     ...Object.fromEntries(Object.entries(entry).filter(([key]) => !LISTED_ONLY.includes(key))),
     project_id: projectId,
     worktree_project_id: `task-${entry.task_id}`,
-    branch: `goblins/${entry.task_id}`,
+    installation_id: "12ab34cd-1234-4321-8123-0123456789ab",
+    branch: `goblins/12ab34cd/${entry.task_id}`,
+    base: null,
+    round: 0,
+    updates: 0,
+    returned: false,
+    reviewed_fingerprint: null,
+    repair: null,
     fingerprint: "f".repeat(64),
     gate: { id: "", argv: ["cargo", "test"], resources: { memory_bytes: 2 * gib, cpu_slots: 1, disk_bytes: 256 * 1024 ** 2, max_processes: 512, enforcement: "admission_only" }, priority: 0, environment_digest: "local-default-v1" },
     body: `Goblins task ${entry.task_id}, verified and reviewed.\n\n${entry.title}\n`,
@@ -1979,6 +1986,21 @@ export function createFixtureController() {
           const projectId = url.searchParams.get("project");
           assert.ok(projects.some((project) => project.id === projectId), "only a registered project's train is read");
           value = fixture.trains.get(projectId) ?? { project_id: projectId, hold: null, entries: [], open_not_listed: 0 };
+        } else if (parts[2] === "projects" && parts[4] === "merge-train" && parts.length === 6 && method === "POST" && fixture.trains) {
+          const projectId = decodeURIComponent(parts[3]);
+          assert.ok(projects.some((project) => project.id === projectId));
+          const train = fixture.trains.get(projectId) ?? { project_id: projectId, hold: null, entries: [], open_not_listed: 0 };
+          if (parts[5] === "hold") {
+            assert.deepEqual(Object.keys(body), ["reason"]);
+            assert.ok(body.reason.trim());
+            train.hold ??= { reason: body.reason, held_at_ms: Date.now() };
+          } else {
+            assert.equal(parts[5], "release");
+            assert.deepEqual(body, {});
+            train.hold = null;
+          }
+          fixture.trains.set(projectId, train);
+          value = { hold: train.hold };
         } else if (parts[2] === "merge-train" && parts[4] === "remove" && parts.length === 5 && method === "POST" && fixture.trains) {
           assert.deepEqual(body, {}, "a removal carries nothing but the entry its address names");
           const id = decodeURIComponent(parts[3]);

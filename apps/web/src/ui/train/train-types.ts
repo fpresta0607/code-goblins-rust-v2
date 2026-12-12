@@ -38,4 +38,10 @@ export type LandingCardView = {
   canRemove: boolean;
 };
 
+export type HoldControl = {
+  busyProjectId: string | null;
+  failure: { scope: string; message: string } | null;
+  setHold: (projectId: string, reason: string | null) => Promise<boolean>;
+};
+
 export type RemovalState = { busyEntryId: string | null; failure: { entryId: string; message: string } | null };

@@ -432,6 +432,14 @@ for (const [name, hold, content] of HOLDS) {
   });
 }
 
+test("the desktop Git tile can hold an empty train before the first landing", () => {
+  const trains = [fresh(train("atlas", []))];
+  assert.deepEqual(trainGroups(trains, [], String, NOW), []);
+  assert.deepEqual(trainGroups(trains, [], String, NOW, "UTC", true), [
+    { projectId: "atlas", name: "atlas", content: { kind: "rows", hold: null, open: [], moreOpen: 0, ended: [], outOfDate: null } },
+  ]);
+});
+
 test("a train that is not held has no hold line", () => {
   const [group] = trainGroups([fresh(train("atlas", [entry("a", 1, "queued")]))], [], () => "Atlas", NOW, "UTC");
   assert.ok(group.content.kind === "rows");

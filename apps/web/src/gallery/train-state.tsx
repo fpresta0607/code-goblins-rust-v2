@@ -8,7 +8,14 @@ type TrainStateProps = { detail: string; groups: readonly TrainGroupView[]; remo
 export function TrainState({ detail, groups, removal }: TrainStateProps) {
   return (
     <StateTile icon="inbox" name="Command Center" detail={detail}>
-      <MergeTrainList groups={groups} removal={removal} onOpenQuest={noop} onRemove={noop} onRetry={noop} />
+      <MergeTrainList
+        groups={groups}
+        removal={removal}
+        holdControl={{ busyProjectId: null, failure: null, setHold: async () => false }}
+        onOpenQuest={noop}
+        onRemove={noop}
+        onRetry={noop}
+      />
     </StateTile>
   );
 }

@@ -28,6 +28,7 @@ export function useMergeTrains(token: string, projectIds: readonly string[]) {
   }, POLL_INTERVAL_MS);
   const { refresh } = polled;
   const operation = useOperationPress<string>();
+  const holdOperation = useOperationPress<string>();
   const [removals, setRemovals] = useState<ReadonlyMap<string, Removal>>(() => new Map());
 
   const projectKey = projectIds.join("\n");
@@ -56,7 +57,19 @@ export function useMergeTrains(token: string, projectIds: readonly string[]) {
   };
 
   const removal: RemovalState = { busyEntryId: operation.busy?.scope ?? null, failure: operation.failure && { entryId: operation.failure.scope, message: operation.failure.message } };
-  return { trains, removal, remove, retry: refresh };
+  const holdControl = {
+    busyProjectId: holdOperation.busy?.scope ?? null,
+    failure: holdOperation.failure,
+    setHold: (projectId: string, reason: string | null) =>
+      holdOperation.press({ key: `train:${projectId}`, scope: projectId }, async () => {
+        try {
+          await client.setHold(projectId, reason);
+        } finally {
+          refresh();
+        }
+      }),
+  };
+  return { trains, removal, remove, holdControl, retry: refresh };
 }
 
 export type MergeTrains = ReturnType<typeof useMergeTrains>;

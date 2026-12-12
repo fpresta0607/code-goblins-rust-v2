@@ -110,6 +110,7 @@ const review = async (name, shown) => {
       await page.setViewportSize(viewport);
       await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
       await openCommandCenter();
+      if (label === "phone") await expect(train.getByRole("button", { name: /^(Hold|Release) train/ })).toHaveCount(0);
       await shown().first().scrollIntoViewIfNeeded();
       await checkDesign(`${name} ${theme} ${label}`);
       await picture(`merge-train-${name}-${theme}-${label}`, viewport);
@@ -210,6 +211,53 @@ try {
   assert.ok(await heldLine("Atlas").evaluate((line) => line.previousElementSibling?.tagName === "H3"), "the hold heads its project's group");
   await expect(heldLine("Studio"), "a train that is not held says nothing of a hold").toHaveCount(0);
   await review("held", () => heldLine("Atlas"));
+
+  const hold = project("Studio").getByRole("button", { name: "Hold train", exact: true });
+  const reason = project("Studio").getByRole("textbox", { name: "Hold reason" });
+  const place = project("Studio").getByRole("button", { name: "Hold", exact: true });
+  const resume = project("Studio").getByRole("button", { name: "Release train", exact: true });
+  const trainChanges = () => requests.filter(({ path }) => path.startsWith("/v2/projects/"));
+  await hold.focus();
+  await page.keyboard.press("Enter");
+  await expect(reason).toBeFocused();
+  await reason.fill("   ");
+  await expect(place).toBeDisabled();
+  await reason.fill("Wait for review");
+  await project("Studio").getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual(trainChanges(), []);
+  await hold.click();
+  await reason.fill("Wait for review");
+  const holdPath = "/v2/projects/studio/merge-train/hold";
+  const releasePath = "/v2/projects/studio/merge-train/release";
+  const refuse = (route) => {
+    fixture.failedOnPurpose.add(route.request().url());
+    return route.fulfill({ status: 409, json: { error: "The train changed" } });
+  };
+  await page.route(`**${holdPath}`, refuse);
+  await place.click();
+  await expect(project("Studio").getByRole("alert")).toContainText("The train changed");
+  await expect(reason).toHaveValue("Wait for review");
+  await expect(heldLine("Studio")).toHaveCount(0);
+  await page.unroute(`**${holdPath}`, refuse);
+  let finishHold;
+  const pendingHold = new Promise((resolve) => { finishHold = resolve; });
+  await page.route(`**${holdPath}`, async (route) => {
+    await pendingHold;
+    await route.fallback();
+  });
+  await place.click();
+  await expect(project("Studio").getByRole("status")).toHaveText("Holding");
+  await expect(place).toHaveCount(0);
+  finishHold();
+  await expect(heldLine("Studio").locator("bdi")).toHaveText("Wait for review");
+  await expect(heldLine("Atlas")).toHaveText(ATLAS_HELD);
+  await resume.click();
+  await expect(heldLine("Studio")).toBeVisible();
+  assert.deepEqual(trainChanges(), [{ path: holdPath, body: { reason: "Wait for review" } }]);
+  await project("Studio").getByRole("button", { name: "Release", exact: true }).click();
+  await expect(hold).toBeVisible();
+  await expect(heldLine("Studio")).toHaveCount(0);
+  assert.deepEqual(trainChanges(), [{ path: holdPath, body: { reason: "Wait for review" } }, { path: releasePath, body: {} }]);
 
   await row("Search ranking").getByRole("button", { name: "Search ranking", exact: true }).click();
   const quests = page.locator('[data-feature="quests"]');
@@ -329,6 +377,7 @@ try {
   await expect(project("Atlas").getByRole("alert"), "a title with a control character refuses the project's train whole").toContainText(NOT_UNDERSTOOD);
   await expect(project("Atlas").getByRole("alert"), "and the last good train is kept, drawn as possibly out of date").toContainText("Possibly out of date: ");
   await expect(row(MARKUP_TITLE), "with its rows").toBeVisible();
+  await expect(project("Atlas").getByRole("button", { name: "Release train" })).toHaveCount(0);
   await expect(project("Atlas").getByRole("button", { name: /^Remove/ }), "and no removal on them until a fresh read").toHaveCount(0);
   await expect(tile.getByText("Forged line")).toHaveCount(0);
   await expect(row("Theme switch"), "another project's train is read on its own").toBeVisible();
@@ -418,8 +467,8 @@ try {
   }
 
   assert.ok(
-    requests.every((request) => request.path.startsWith("/v2/merge-train/")),
-    "the Command Center writes nothing but the owner's removals",
+    requests.every((request) => request.path.startsWith("/v2/merge-train/") || [holdPath, releasePath].includes(request.path)),
+    "the Command Center writes only the requested train changes",
   );
   assert.deepEqual(errors, []);
   console.log(

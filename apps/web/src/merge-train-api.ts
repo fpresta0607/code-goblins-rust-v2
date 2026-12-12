@@ -52,9 +52,10 @@ const trainEntrySchema = z
   .strict();
 export type TrainEntry = z.infer<typeof trainEntrySchema> & { has_possible_merge?: boolean };
 
+export const holdReason = z.string().refine((value) => isPlainLine(value, MAX_TEXT_BYTES));
 const holdSchema = z
   .object({
-    reason: z.string().refine((value) => isPlainLine(value, MAX_TEXT_BYTES)),
+    reason: holdReason,
     held_at_ms: time,
   })
   .strict();
@@ -95,7 +96,14 @@ const storedEntrySchema = z
     task_id: id,
     state,
     lander,
+    installation_id: z.string().uuid().optional(),
     worktree_project_id: id,
+    base: head.nullable(),
+    round: count,
+    updates: count,
+    returned: z.boolean(),
+    reviewed_fingerprint: bounded(MAX_STORED_TEXT_BYTES).nullable(),
+    repair: bounded(MAX_BODY_BYTES).nullable(),
     branch: bounded(MAX_STORED_TEXT_BYTES),
     fingerprint: bounded(MAX_STORED_TEXT_BYTES),
     gate: gateSchema,
@@ -132,6 +140,14 @@ export function createMergeTrainClient(token: string) {
   const request = createRequester(token);
   return {
     train: async (projectId: string, signal?: AbortSignal) => readTrain(await request(`/merge-train?project=${encodeURIComponent(projectId)}`, undefined, signal), projectId),
+    setHold: async (projectId: string, reason: string | null) => {
+      if (reason !== null && !holdReason.safeParse(reason).success) throw new Error("Enter a hold reason on one line of up to 1024 bytes.");
+      const action = reason === null ? "release" : "hold";
+      const response = await request(`/projects/${encodeURIComponent(projectId)}/merge-train/${action}`, reason === null ? {} : { reason });
+      const reply = z.object({ hold: holdSchema.nullable() }).strict().safeParse(response);
+      if (!reply.success || (reply.data.hold === null) !== (reason === null)) throw new Error("The controller did not confirm the train change.");
+      return reply.data.hold;
+    },
     remove: async (entryId: string) => readRemoval(await request(`/merge-train/${encodeURIComponent(entryId)}/remove`, {}), entryId),
   };
 }

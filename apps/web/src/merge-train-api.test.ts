@@ -187,7 +187,14 @@ const STORED = {
   state: "removed",
   lander: "ceo",
   worktree_project_id: "task-search",
-  branch: "goblins/search",
+  installation_id: "12ab34cd-1234-4321-8123-0123456789ab",
+  branch: "goblins/12ab34cd/search",
+  base: HEAD,
+  round: 1,
+  updates: 2,
+  returned: false,
+  reviewed_fingerprint: "f".repeat(64),
+  repair: null,
   fingerprint: "f".repeat(64),
   gate: {
     id: "",
@@ -223,6 +230,7 @@ const REFUSED_REMOVALS: readonly (readonly [string, unknown, RegExp])[] = [
   ["a reply with an unknown field", { entry: STORED, url: "https://example.org/" }, /removal this screen does not understand/],
   ["a reply with no entry", {}, /removal this screen does not understand/],
   ["an entry with an unknown field", withStored({ html: "<b>x</b>" }), /removal this screen does not understand/],
+  ["an invalid installation", withStored({ installation_id: "unknown" }), /removal this screen does not understand/],
   ["an entry without its possible merge flag", { entry: Object.fromEntries(Object.entries(STORED).filter(([key]) => key !== "has_possible_merge")) }, /removal this screen does not understand/],
   ["a gate with an unknown field", withStored({ gate: { ...STORED.gate, shell: "sh" } }), /removal this screen does not understand/],
   ["resources with an unknown field", withStored({ gate: { ...STORED.gate, resources: { ...STORED.gate.resources, gpus: 1 } } }), /removal this screen does not understand/],
@@ -286,6 +294,46 @@ for (const status of [404, 405, 501]) {
       () => new Response("", { status }),
       async () => {
         await assert.rejects(createMergeTrainClient(OWNER).train("atlas"), (error: unknown) => error instanceof ApiError && error.status === status);
+      },
+    );
+  });
+}
+
+for (const reason of [HOLD.reason, null]) {
+  const action = reason === null ? "release" : "hold";
+  test(`a train ${action} goes only to the selected project`, async () => {
+    const hold = reason === null ? null : HOLD;
+    await withResponse(
+      () => new Response(JSON.stringify({ hold })),
+      async (calls) => {
+        const reply = await createMergeTrainClient(OWNER).setHold("atlas", reason);
+        assert.deepEqual(reply, hold);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].path, `/v2/projects/atlas/merge-train/${action}`);
+        assert.equal(calls[0].options.method, "POST");
+        assert.equal(new Headers(calls[0].options.headers).get("X-Goblins-Token"), OWNER);
+        assert.deepEqual(JSON.parse(String(calls[0].options.body)), reason === null ? {} : { reason });
+      },
+    );
+  });
+
+  test(`a train ${action} needs the controller to confirm the requested state`, async () => {
+    await withResponse(
+      () => new Response(JSON.stringify({ hold: reason === null ? HOLD : null })),
+      async () => {
+        await assert.rejects(createMergeTrainClient(OWNER).setHold("atlas", reason), /did not confirm/);
+      },
+    );
+  });
+}
+
+for (const reason of [" ", "a\nb", RIGHT_TO_LEFT_OVERRIDE, "é".repeat(513)]) {
+  test(`an invalid ${reason.length}-character reason never reaches the controller (${reason.charCodeAt(0)})`, async () => {
+    await withResponse(
+      () => new Response(),
+      async (calls) => {
+        await assert.rejects(createMergeTrainClient(OWNER).setHold("atlas", reason), /reason/);
+        assert.equal(calls.length, 0);
       },
     );
   });

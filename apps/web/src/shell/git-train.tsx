@@ -9,9 +9,9 @@ import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
 export function GitTrain({ tileId }: { tileId: string }) {
-  const { mergeTrains, crewSources, tiles, newQuest } = useShell();
+  const { mergeTrains, crewSources, isPhone, tiles, newQuest } = useShell();
   const projectName = (projectId: string) => crewSources.projects.find((project) => project.id === projectId)?.name ?? projectId;
-  const groups = trainGroups(mergeTrains.trains, crewSources.tasks, projectName, Date.now());
+  const groups = trainGroups(mergeTrains.trains, crewSources.tasks, projectName, Date.now(), undefined, !isPhone);
   return (
     <TileFrame tileId={tileId} data-feature="git" lead={<Icon name="repo" />} name="Git" heading={<GitSectionMenu tileId={tileId} section="merge-train" />}>
       {groups.length === 0 ? (
@@ -22,6 +22,7 @@ export function GitTrain({ tileId }: { tileId: string }) {
             hasHeading={false}
             groups={groups}
             removal={mergeTrains.removal}
+            holdControl={isPhone ? undefined : mergeTrains.holdControl}
             onOpenQuest={(taskId) => tiles.open({ kind: "quests", questId: taskId }, tileId)}
             onRemove={mergeTrains.remove}
             onRetry={mergeTrains.retry}

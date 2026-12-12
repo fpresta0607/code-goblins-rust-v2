@@ -375,6 +375,17 @@ try {
   await expect(train.getByRole("link", { name: "Pull request of Sign-in session expiry", exact: true })).toHaveAttribute("href", "https://github.com/acme/atlas/pull/44");
   await expect(train.getByRole("img", { name: "Checks failed", exact: true })).toHaveCount(1);
   await review("git-merge-train", "Merge train", () => train);
+  const atlasTrain = train.getByRole("group", { name: "Atlas", exact: true });
+  await atlasTrain.getByRole("button", { name: "Release train" }).click();
+  await atlasTrain.getByRole("button", { name: "Release", exact: true }).click();
+  await atlasTrain.getByRole("button", { name: "Hold train" }).click();
+  await atlasTrain.getByRole("textbox", { name: "Hold reason" }).fill("Wait for the release");
+  await page.keyboard.press("Enter");
+  await expect(atlasTrain.locator("bdi").filter({ hasText: "Wait for the release" })).toBeVisible();
+  assert.deepEqual(requests.filter(({ path }) => path.includes("/merge-train/")), [
+    { path: "/v2/projects/atlas/merge-train/release", body: {} },
+    { path: "/v2/projects/atlas/merge-train/hold", body: { reason: "Wait for the release" } },
+  ]);
 
   await chooseSection("Merge train", "Changes");
   await tile.getByRole("group", { name: "Projects", exact: true }).getByRole("button", { name: "Atlas /projects/atlas", exact: true }).click();
