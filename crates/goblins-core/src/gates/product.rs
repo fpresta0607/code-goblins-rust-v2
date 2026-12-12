@@ -531,12 +531,7 @@ mod tests {
     fn a_product_command_must_be_an_executable_file_of_the_snapshot() {
         let snapshot = tempfile::tempdir().unwrap();
         fs::write(snapshot.path().join("plain"), "text").unwrap();
-        fs::write(snapshot.path().join("run"), "#!/bin/sh\n").unwrap();
-        fs::set_permissions(
-            snapshot.path().join("run"),
-            fs::Permissions::from_mode(0o500),
-        )
-        .unwrap();
+        crate::support::write_executable(&snapshot.path().join("run"), "#!/bin/sh\n", "500");
 
         for refused in ["plain", "missing", "../run", "/bin/sh"] {
             assert!(command(snapshot.path(), refused, &[]).is_err(), "{refused}");

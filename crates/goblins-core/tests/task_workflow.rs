@@ -615,8 +615,7 @@ impl Fixture {
         for (path, text) in output {
             let file = build.join(path);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(&file, text).unwrap();
-            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+            support::write_executable(&file, text, "755");
         }
         self.finish_gate(0).await;
     }
@@ -5636,8 +5635,7 @@ async fn the_product_command_runs_outside_the_testers_sandbox() {
 
     let live = fixture.active().await.worktree.unwrap().path.join("dist");
     fs::create_dir_all(&live).unwrap();
-    fs::write(live.join("check"), "#!/bin/sh\nprintf 'stale\\n'\n").unwrap();
-    fs::set_permissions(live.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(&live.join("check"), "#!/bin/sh\nprintf 'stale\\n'\n", "755");
 
     let result = agent_tool(
         &fixture,
@@ -5662,7 +5660,7 @@ async fn the_product_command_runs_outside_the_testers_sandbox() {
         .join(&gate.session_id)
         .join("dist/check");
     fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(command, "#!/bin/sh\nprintf changed\n").unwrap();
+    support::write_executable(&command, "#!/bin/sh\nprintf changed\n", "700");
     let tampered = agent_tool(
         &fixture,
         &tester,

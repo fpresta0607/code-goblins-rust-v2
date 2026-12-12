@@ -509,8 +509,11 @@ impl Fixture {
             .join(gate.session_id)
             .join("dist");
         if dist.is_dir() {
-            fs::write(dist.join("check"), "#!/bin/sh\nprintf 'the line\\n'\n").unwrap();
-            fs::set_permissions(dist.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
+            support::write_executable(
+                &dist.join("check"),
+                "#!/bin/sh\nprintf 'the line\\n'\n",
+                "755",
+            );
         }
         self.finish_live_terminals();
         self.tick().await;

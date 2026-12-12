@@ -799,8 +799,7 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
         .join("product-builds")
         .join(&gate.session_id)
         .join("dist/check");
-    fs::write(&command, "#!/bin/sh\nprintf 'TODO\\n'\n").unwrap();
-    fs::set_permissions(command, fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(&command, "#!/bin/sh\nprintf 'TODO\\n'\n", "755");
     f.pass_gate("deep").await;
     f.settle_stage("deep", TaskStepKind::Review, APPROVED_REVIEW)
         .await;
