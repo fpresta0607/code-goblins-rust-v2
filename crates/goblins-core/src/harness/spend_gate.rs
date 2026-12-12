@@ -7,7 +7,7 @@ use crate::{
     controller::{private_dir, write_json},
     decision_model::ModelCatalog,
     environment::{self, ResolvedEnvironment},
-    integrations::{HarnessVendor, competing_api_keys},
+    integrations::PROVIDER_API_KEYS,
     secrets::SecretAddress,
     state::{Result as StateResult, StateError, now_ms},
 };
@@ -161,12 +161,9 @@ fn prepare(
             variables.insert(name.to_ascii_uppercase(), provider.id.as_str());
         }
     }
-    for (vendor, provider) in [
-        (HarnessVendor::ClaudeCode, "anthropic"),
-        (HarnessVendor::Codex, "openai"),
-    ] {
-        for name in competing_api_keys(vendor) {
-            variables.insert((*name).to_owned(), provider);
+    for &(provider, names) in PROVIDER_API_KEYS {
+        for name in names {
+            variables.insert(name.to_ascii_uppercase(), provider);
         }
     }
     let plan = &descriptor.environment;
