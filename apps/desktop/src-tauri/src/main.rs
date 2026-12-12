@@ -89,6 +89,11 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
         if result.is_ok() {
             app_update::engine_answered(&app);
         }
+        #[cfg(unix)]
+        if result.is_ok() {
+            let again = app.clone();
+            engine.when_previous_stops(move || refresh(&again, false));
+        }
         let returned = app
             .try_state::<app_update::AppUpdate>()
             .and_then(|update| update.recorded.returned());

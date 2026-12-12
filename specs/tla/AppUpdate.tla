@@ -6,9 +6,13 @@ CONSTANTS MaxVersion, MaxRestarts, MaxTurns
 NoVersion == 0
 Versions == 1..MaxVersion
 Settled == {"idle", "switched", "returned", "rolled_back"}
-InProgress == {"pending_package", "pending_engine", "waiting_for_quiet", "switching"}
+InProgress ==
+    {"pending_download", "pending_verify", "pending_package", "pending_engine",
+     "waiting_for_quiet", "switching"}
 Returning == {"returned", "rolled_back"}
+Fetching == {"pending_download", "pending_verify"}
 Pending == {"pending_package", "pending_engine"}
+BeforeThePackage == Fetching \cup {"pending_package"}
 
 VARIABLES
     phase, current, asked,
@@ -58,11 +62,30 @@ Ask(v) ==
     /\ shell # NoVersion
     /\ engine # NoVersion
     /\ v > current
-    /\ phase' = "pending_package"
+    /\ phase' = "pending_download"
     /\ asked' = v
     /\ askedHere' = TRUE
     /\ refused' = refused \ {v}
     /\ UNCHANGED <<current, shell, package, engines, turns, restarts>>
+
+Download ==
+    /\ phase = "pending_download"
+    /\ askedHere
+    /\ phase' = "pending_verify"
+    /\ UNCHANGED <<current, asked, shells, engines, refused, turns, restarts>>
+
+Verify ==
+    /\ phase = "pending_verify"
+    /\ askedHere
+    /\ phase' = "pending_package"
+    /\ UNCHANGED <<current, asked, shells, engines, refused, turns, restarts>>
+
+SignatureRefused ==
+    /\ phase = "pending_verify"
+    /\ askedHere
+    /\ phase' = "rolled_back"
+    /\ refused' = refused \cup {asked}
+    /\ UNCHANGED <<current, asked, shells, engines, turns, restarts>>
 
 PackageAlreadyInstalled ==
     /\ phase = "pending_package"
@@ -71,9 +94,9 @@ PackageAlreadyInstalled ==
     /\ UNCHANGED <<current, asked, shells, engines, refused, turns, restarts>>
 
 PackageFails ==
-    /\ phase = "pending_package"
+    /\ \/ phase = "pending_download"
+       \/ phase = "pending_package" /\ shell # asked
     /\ askedHere
-    /\ shell # asked
     /\ phase' = "rolled_back"
     /\ refused' = refused \cup {asked}
     /\ UNCHANGED <<current, asked, shells, engines, turns, restarts>>
@@ -97,12 +120,21 @@ InstallerExitsTheShell ==
     /\ askedHere' = FALSE
     /\ UNCHANGED <<update, engines, refused, turns, restarts>>
 
-PackageStep == PackageFails \/ PackageInstalledBeforeRestart \/ InstallerExitsTheShell
+PackageStep ==
+    \/ Download
+    \/ Verify
+    \/ SignatureRefused
+    \/ PackageFails
+    \/ PackageInstalledBeforeRestart
+    \/ InstallerExitsTheShell
 
 ShellStarts ==
     /\ shell = NoVersion
     /\ shell' = package
-    /\ IF phase \in Pending
+    /\ IF phase \in Fetching
+          THEN /\ phase' = "rolled_back"
+               /\ refused' = refused \cup {asked}
+       ELSE IF phase \in Pending
           THEN IF package = asked
                   THEN /\ phase' = "pending_engine"
                        /\ UNCHANGED refused
@@ -244,14 +276,20 @@ ReturnedVersionWaitsForANewAsk == phase \in InProgress => asked \notin refused
 UpdateGoesOnlyToAHigherVersion == phase \in InProgress \cup Returning => asked > current
 
 PackageStepOnlyInTheShellThatAsked ==
-    phase = "pending_package" /\ shell # NoVersion => askedHere
+    phase \in BeforeThePackage /\ shell # NoVersion => askedHere
 
 NoTurnOutlivesItsEngine == turns > 0 => engine # NoVersion
 
 EngineNeverRunsOnANewerState == engine # NoVersion => schema <= engine
 
 OnlyAnAskLeavesASettledState ==
-    [][(phase \in Settled /\ phase' # phase) => (phase' = "pending_package" /\ asked' > current)]_vars
+    [][(phase \in Settled /\ phase' # phase) => (phase' = "pending_download" /\ asked' > current)]_vars
+
+OnlyAVerifiedDownloadReachesThePackage ==
+    [][(phase # "pending_package" /\ phase' = "pending_package") => phase = "pending_verify"]_vars
+
+OnlyThePackageStepInstallsAPackage ==
+    [][package' # package => phase = "pending_package" /\ asked > shell]_vars
 
 OnlyAQuietEngineStartsTheSwitch ==
     [][(phase # "switching" /\ phase' = "switching") =>

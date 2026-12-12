@@ -223,6 +223,16 @@ enum Command {
         #[arg(long, help = "Remove what is listed; without this nothing is removed")]
         confirm: bool,
     },
+    #[command(
+        about = "Ask the running engine to stop once no turn, landing or install is in flight; it refuses nothing new while it waits"
+    )]
+    Stop {
+        #[arg(
+            long,
+            help = "Stop once quiet; the engine checks every second and answers what it still waits for"
+        )]
+        when_quiet: bool,
+    },
     #[command(about = "Measure the decision model against a labelled set within a money budget")]
     Decide {
         #[command(subcommand)]
@@ -574,6 +584,13 @@ async fn main() -> Result<()> {
         } => show(
             state_commands::uninstall(state_dir, install_dir, remove_data, backup, confirm).await?,
         )?,
+        Command::Stop { when_quiet } => {
+            ensure!(
+                when_quiet,
+                "only --when-quiet is offered; it lets every turn, landing and install finish first"
+            );
+            show(call(&state_dir, "POST", goblinsd::engine_stop_api::PATH, None).await?)?
+        }
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
