@@ -10,6 +10,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+import uuid
 from unittest.mock import patch
 
 from gate_obligations import OBLIGATIONS
@@ -42,8 +43,13 @@ class LiveGateTests(unittest.TestCase):
         self.assertEqual(len(qualifications), 10)
         for row in qualifications:
             self.assertEqual(row["binding"]["label"], "fixture")
-            self.assertEqual(row["checks"], dict.fromkeys(LIVE.QUALIFICATION.split(), True))
-            self.assertEqual(set(row["measurements"]), {"cost_microusd", "billing", "qualified_until"})
+            receipt = LIVE.read(self.folder / "qualifications" / f"{row['run_id']}.json")
+            self.assertEqual(receipt["source"], "ad_hoc")
+            self.assertIsNone(receipt["binding"]["machine_id"])
+            self.assertEqual(receipt["steps"], dict.fromkeys(LIVE.QUALIFICATION.split(), "passed"))
+            self.assertEqual(receipt["outcome"], "passed")
+            self.assertEqual(receipt["schema_version"], 1)
+        self.assertFalse((self.folder / "pre-removal-02-result.json").exists())
         for text in ("private prompt", "old history", "foreign output", "final answer", "raw-input-marker"):
             self.assertNotIn(text, json.dumps(report) + result.stdout + result.stderr)
         with self.assertRaises(ValueError):
@@ -59,15 +65,6 @@ class LiveGateTests(unittest.TestCase):
                 remaining = remaining.split(expected, 1)[1]
                 self.assertIn(action, remaining)
 
-    def test_an_expired_qualification_blocks_the_next_owner_action(self):
-        now = int(time.time())
-        plan = LIVE.fixture_plan("pre-removal")
-        plan["expires"] = now + 7200
-        LIVE.write(self.folder / "pre-removal.json", plan)
-        LIVE.run(self.folder, "pre-removal", "fixture")
-        with patch.object(LIVE.time, "time", return_value=now + 3700), self.assertRaisesRegex(ValueError, "qualification expired"):
-            LIVE.run(self.folder, "pre-removal", "fixture")
-
     def test_live_matrix_matches_gate_obligations_for_each_platform(self):
         LIVE.rehearse(self.folder)
         report = LIVE.read(self.folder / "final-complete.json")
@@ -79,13 +76,13 @@ class LiveGateTests(unittest.TestCase):
             observed.add(f"{platform}:{binding['phase']}")
             observed.add(f"{platform}:live-gates-final")
             if binding["scenario"] == "qualify":
-                observed.add(f"{platform}:{binding['account_alias']}")
+                observed.add(f"{platform}:{binding['account_slot']}")
         required = {test for tests in OBLIGATIONS.values() for test in tests
                     if test.startswith(("live-linux:", "live-wsl:"))}
         self.assertFalse(required - observed)
         for account in LIVE.PRIMARY:
             cases = [row["binding"]["scenario"] for row in report["observations"]
-                     if row["binding"]["account_alias"] == account]
+                     if row["binding"]["account_slot"] == account]
             self.assertEqual(cases.count("discovery"), 4 if account == "claude-code" else 2)
             self.assertEqual(cases.count("session-continuity"), 2)
             for case in ("permissions", "steer", "reconcile", "tool-activity"):
@@ -98,8 +95,9 @@ class LiveGateTests(unittest.TestCase):
             LIVE.run(self.folder, "final", "fixture")
         self.assertFalse((self.folder / "final-01-request.json").exists())
         LIVE.run(self.folder, "pre-removal", "fixture")
-        (self.folder / "pre-removal-02-result.json").unlink()
-        with self.assertRaisesRegex(ValueError, "missing completed"):
+        run_id = LIVE.read(self.folder / "pre-removal-02-run.json")
+        (self.folder / "qualifications" / f"{run_id}.json").unlink()
+        with self.assertRaisesRegex(ValueError, "harness item 9"):
             LIVE.run(self.folder, "final", "fixture")
 
     def prepare_sign_in(self):
@@ -132,71 +130,112 @@ class LiveGateTests(unittest.TestCase):
         self.assertEqual(second["binding"]["scenario"], "qualify")
         self.assertFalse((self.folder / "pre-removal-complete.json").exists())
 
-    def test_owner_cli_identifies_the_missing_harness_item_without_echoing_input(self):
+    def installed_receipt(self):
         self.prepare_sign_in()
-        command = [sys.executable, str(SCRIPT), "--phase", "pre-removal", "--directory", str(self.folder)]
-        result_path = self.folder / "pre-removal-02-result.json"
-        for payload, item in (
-            (None, 9),
-            ({"outcome": "challenge_passed", "scope": "private detail"}, 8),
-            ({"checks": {"stream": True}}, 8),
-            ({"checks": dict.fromkeys(LIVE.QUALIFICATION.split(), True)}, 9),
+        run_id = str(uuid.uuid4())
+        self.state = self.folder / "state"
+        directory = self.state / "qualifications"
+        directory.mkdir(parents=True)
+        with patch("builtins.input", return_value=run_id), self.assertRaisesRegex(ValueError, "harness item 9"):
+            LIVE.run(self.folder, "pre-removal", "live", self.state)
+        self.request = LIVE.read(self.folder / "pre-removal-02-request.json")
+        self.path = directory / f"{run_id}.json"
+        self.machine = str(uuid.UUID(int=1))
+        self.receipt = {
+            "schema_version": 1, "run_id": run_id, "source": "installed",
+            "binding": {
+                "machine_id": self.machine, "build_sha256": LIVE.digest("pre-removallive-linuxengine"),
+                "platform": "linux-x86_64", "registry_id": "claude-acp", "adapter_version": "1.0",
+                "adapter_sha256": LIVE.digest("claude-acp"), "program_sha256": LIVE.digest("programclaude-acp"),
+                "launch_sha256": LIVE.digest("claude-code"), "account_alias": "default",
+                "sdk_version": "5.6.1", "scenario": "acp-six-step-v1",
+            },
+            "started_at_ms": self.request["issued_ms"], "finished_at_ms": self.request["issued_ms"],
+            "continuation": "load", "outcome": "passed",
+            "steps": {"negotiate": "passed", "stream": "passed", "permission_tool": "passed",
+                      "cancel": "passed", "continue_session": "passed", "connector": "passed"},
+        }
+        return run_id
+
+    def test_cli_reads_only_the_requested_installed_file_and_rechecks_on_resume(self):
+        run_id = self.installed_receipt()
+        command = [sys.executable, str(SCRIPT), "--phase", "pre-removal", "--directory", str(self.folder),
+                   "--state-dir", str(self.state)]
+        for payload, reason in (
+            (None, "harness item 9"),
+            ({"outcome": "challenge_passed", "scope": "private detail"}, "harness item 8"),
+            (dict(self.receipt, steps={"stream": "passed"}), "harness item 8"),
+            (dict(self.receipt, source="ad_hoc"), "installed"),
+            (dict(self.receipt, run_id=str(uuid.uuid4())), "run_id"),
+            (dict(self.receipt, prompt="private detail"), "fields"),
         ):
             if payload is not None:
-                result_path.write_text(json.dumps(payload))
-            with self.subTest(item=item, payload=payload):
-                result = subprocess.run(command, input="\n", text=True, capture_output=True,
+                self.path.write_text(json.dumps(payload))
+            with self.subTest(reason=reason):
+                result = subprocess.run(command, input=run_id + "\n", text=True, capture_output=True,
                                         env={}, timeout=10)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn(f"harness item {item}", result.stderr)
-                self.assertIn("pre-removal-02-result.json", result.stderr)
+                self.assertIn(reason, result.stderr)
                 self.assertNotIn("private detail", result.stdout + result.stderr)
                 self.assertFalse((self.folder / "pre-removal-03-request.json").exists())
-                self.assertFalse((self.folder / "pre-removal-complete.json").exists())
+        self.path.write_text(json.dumps(self.receipt))
+        with patch("builtins.input", side_effect=[run_id, EOFError]), self.assertRaises(EOFError):
+            LIVE.run(self.folder, "pre-removal", "live", self.state)
+        self.assertEqual(LIVE.read(self.folder / "pre-removal-02-run.json"), run_id)
+        self.assertTrue((self.folder / "pre-removal-03-request.json").exists())
+        self.path.write_text(json.dumps(dict(self.receipt, outcome="failed")))
+        with patch("builtins.input") as pause, self.assertRaisesRegex(ValueError, "outcome"):
+            LIVE.run(self.folder, "pre-removal", "live", self.state)
+        pause.assert_not_called()
 
-    def test_each_qualification_step_is_required_even_if_the_request_is_altered(self):
-        LIVE.rehearse(self.folder)
-        request = LIVE.read(self.folder / "pre-removal-02-request.json")
-        receipt = LIVE.read(self.folder / "pre-removal-02-result.json")
-        steps = {"start", "stream", "tool_once", "cancel", "loaded_turn", "connector"}
-        self.assertEqual(receipt["checks"], dict.fromkeys(steps, True))
-        self.assertEqual(receipt["binding"]["qualification_revision"], "acp-six-step-v1")
-        for step in steps:
-            remaining = {key: True for key in steps - {step}}
-            with self.subTest(step=step), self.assertRaisesRegex(ValueError, "harness item 8"):
-                LIVE.validate_result(dict(receipt, checks=remaining), dict(request, checks=" ".join(remaining)),
-                                     set(), {}, time.time())
-
-    def test_wrong_build_agent_or_session_never_qualifies(self):
-        LIVE.rehearse(self.folder)
-        request = LIVE.read(self.folder / "pre-removal-02-request.json")
-        result = LIVE.read(self.folder / "pre-removal-02-result.json")
-        for key in request["binding"]:
-            wrong = copy.deepcopy(result)
-            wrong["binding"][key] = "different"
-            with self.subTest(field=key), self.assertRaises(ValueError):
-                LIVE.validate_result(wrong, request, set(), {}, time.time())
-
-    def test_partial_duplicate_stale_or_unsanitized_qualification_is_refused(self):
-        LIVE.rehearse(self.folder)
-        request = LIVE.read(self.folder / "pre-removal-02-request.json")
-        result = LIVE.read(self.folder / "pre-removal-02-result.json")
-        checks = result["checks"]
-        now = int(time.time())
-        for change in ({"checks": {}}, {"checks": dict(checks, stream=False)},
-                       {"checks": dict(checks, connector=1)}, {"observed": request["issued"] - 1},
-                       {"observed": now + 10}, {"request_id": "old"}, {"prompt": "private"},
-                       {"measurements": dict(result["measurements"], qualified_until=now)},
-                       {"measurements": dict(result["measurements"], cost_microusd=True)},
-                       {"measurements": dict(result["measurements"], account="private")}):
-            with self.subTest(field=next(iter(change))), self.assertRaises(ValueError):
-                LIVE.validate_result({**result, **change}, request, set(), {}, now)
+    def test_qualification_rejects_unsafe_paths_wrong_source_or_stale_run(self):
+        run_id = self.installed_receipt()
+        for value in ("../other", None, 1, "123", run_id.upper(), run_id.replace("-", "")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "UUID"):
+                LIVE.read_qualification(self.state, value, self.request, set())
+        for change in ({"schema_version": True}, {"schema_version": 2}, {"source": "fixture"},
+                       {"continuation": None}, {"continuation": "unknown"}, {"outcome": "not_run"},
+                       {"started_at_ms": self.request["issued_ms"] - 1}, {"started_at_ms": False},
+                       {"finished_at_ms": self.request["issued_ms"] - 1},
+                       {"finished_at_ms": int(time.time() * 1000) + 60000}):
+            self.path.write_text(json.dumps({**self.receipt, **change}))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                LIVE.read_qualification(self.state, run_id, self.request, set())
+        self.path.write_bytes(json.dumps(self.receipt).encode("utf-16"))
+        with self.assertRaisesRegex(ValueError, "UTF-8"):
+            LIVE.read_qualification(self.state, run_id, self.request, set())
+        self.path.write_text(json.dumps(self.receipt))
         seen = set()
-        LIVE.validate_result(result, request, seen, {}, now)
+        row = LIVE.read_qualification(self.state, run_id, self.request, seen)
+        self.assertNotIn(self.machine, json.dumps(row))
         with self.assertRaisesRegex(ValueError, "duplicate"):
-            LIVE.validate_result(result, request, seen, {}, now)
-        with self.assertRaises(ValueError):
-            LIVE.validate_result({"outcome": "challenge_passed"}, request, set(), {}, now)
+            LIVE.read_qualification(self.state, run_id, self.request, seen)
+
+    def test_every_binding_value_and_step_must_match_in_the_same_file(self):
+        run_id = self.installed_receipt()
+        for key in self.receipt["binding"]:
+            wrong = copy.deepcopy(self.receipt)
+            wrong["binding"][key] = str(uuid.uuid4()) if key == "machine_id" else "different"
+            self.path.write_text(json.dumps(wrong))
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, key):
+                LIVE.read_qualification(self.state, run_id, self.request, set())
+        for step in self.receipt["steps"]:
+            for status in ("failed", "not_run", True, None):
+                wrong = copy.deepcopy(self.receipt)
+                wrong["steps"][step] = status
+                self.path.write_text(json.dumps(wrong))
+                with self.subTest(step=step, status=status), self.assertRaisesRegex(ValueError, step):
+                    LIVE.read_qualification(self.state, run_id, self.request, set())
+
+    def test_same_connection_cannot_prove_a_legacy_session_load(self):
+        run_id = self.installed_receipt()
+        self.path.write_text(json.dumps(dict(self.receipt, continuation="same_connection")))
+        with self.assertRaisesRegex(ValueError, "continuity"):
+            LIVE.read_qualification(self.state, run_id, self.request, set())
+        self.request["binding"]["phase"] = "final"
+        self.request["binding"]["install"] = "ubuntu"
+        row = LIVE.read_qualification(self.state, run_id, self.request, set())
+        self.assertEqual(row["continuation"], "same_connection")
 
     def test_continuity_checks_compare_original_values_across_restarts_and_upgrade(self):
         LIVE.rehearse(self.folder)
@@ -218,6 +257,8 @@ class LiveGateTests(unittest.TestCase):
         continuity = {}
         seen = set()
         for row in rows:
+            if row["binding"]["scenario"] == "qualify":
+                continue
             if row is original:
                 row = replacement
             request = {"binding": row["binding"], "request_id": row["request_id"],
@@ -256,9 +297,10 @@ class LiveGateTests(unittest.TestCase):
 
     def test_receipt_mutation_or_plan_replacement_invalidates_the_session(self):
         LIVE.rehearse(self.folder)
-        file = self.folder / "final-02-result.json"
+        run_id = LIVE.read(self.folder / "final-02-run.json")
+        file = self.folder / "qualifications" / f"{run_id}.json"
         result = LIVE.read(file)
-        result["measurements"]["cost_microusd"] += 1
+        result["binding"]["adapter_sha256"] = LIVE.digest("replaced")
         file.write_text(json.dumps(result))
         with self.assertRaises(ValueError):
             LIVE.run(self.folder, "final", "fixture")

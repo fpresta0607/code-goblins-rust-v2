@@ -16,40 +16,41 @@ Before booking the owner
      coordinator. Supply pre-removal.json from the independently verified build
      and installed agent inventory, following the rehearsal file's exact shape.
      Supply final.json only after signing. Use the same pinned SDK and six-step
-     qualification revision. Use anonymous local aliases as shown, actual model
-     IDs and fresh random installation tags. Retain the original tag for upgrade.
-     Use a 12-hour window, UTC epoch seconds, lowercase SHA-256 digests and a
-     full Git SHA. Hash links by logical name and target content, without paths.
-     Never export machine or account IDs.
-     Test the local controller and UI receipt exporters before owner sign-in.
-     Each reads the numbered request, writes the matching numbered result once
-     with its own observed binding, unique receipt digest and UTC epoch seconds.
-     Transfer only these sanitized observations from the two installations.
-     Harness item 8 runs all six steps. Harness item 9 exports each sanitized
-     qualification to <phase>-NN-result.json beside its numbered request.
-     For example, pre-removal-02-result.json holds the first qualification.
-     Keep binding, request_id, receipt_sha256, observed, checks and measurements.
-     Use the observed build, adapter, program, account alias, platform and scenario.
-     For acp-six-step-v1, checks must contain exactly start, stream, tool_once,
-     cancel, loaded_turn and connector, all true. Measurements must include
-     cost_microusd, billing and qualified_until. The fixture uses this same format.
-     A single challenge or manual pass cannot qualify.
+     qualification revision. Pin installation to the SHA-256 of the controller's
+     lowercase hyphenated installation UUID (ASCII, no newline), binary_sha256
+     to the running controller and controller_platform to its Rust OS-architecture
+     (for example linux-x86_64 in WSL2). Use each actual opaque account_alias.
+     Pin adapter_sha256 to the installed tree, program_sha256 to the adapter
+     executable and launch_sha256 to the controller launch configuration.
+     Use a 12-hour window, UTC epoch seconds, lowercase digests and full Git SHAs.
+     Hash shared links by logical name and target content, without paths.
+  4. Verify the controller and UI exporters before sign-in. Ordinary observations
+     use numbered requests and results. Qualification reads only the controller's
+     UTF-8 schema_version 1 file STATE/qualifications/<run_id>.json (harness
+     item 9). Give --state-dir STATE on both runs. For a separate installation
+     stage only its sanitized qualification files under that same relative path.
+     Never transfer sign-ins or other state. Preserve those files for resume.
+     The runner checks the installed source, binding, UTC milliseconds, six
+     passed steps from harness item 8 and final outcome. Rehearsals write
+     ad_hoc receipts with a null machine_id and cannot qualify live installs.
 
 Owner session (allow 3 to 4 hours plus approval, checks and signing)
   1. Have Claude Code, Codex, Pi with capped OpenRouter access, a second
      distinct Claude account, two approved models, a documented balance source,
      GitHub billing visibility and an approved remote OAuth connector ready.
      Keep credentials in the local product or provider's own sign-in screen.
-  2. Run python3 scripts/live-gates.py --phase pre-removal --directory DIR.
+  2. Run python3 scripts/live-gates.py --phase pre-removal --directory DIR --state-dir STATE.
      Follow each numbered instruction. Sign in only on the named installation.
      Approve one sign-in at a time, including the second Claude account.
-     Press Enter after the local result is available. Stop with Ctrl+C if any
+     At Qualify enter only the run UUID shown by the installed controller after
+     it finishes. For other steps press Enter after the local result is ready.
+     Stop with Ctrl+C if any
      effect is uncertain. Reconcile it locally before resuming the same command.
      Never repeat a dispatched action just because a receipt is missing.
   3. Keep the original homes and pending CEO wake intact. After pre-removal
      completes, wait for main approval, retirement, green checks and signing.
      Verify the frozen packages and have the operator supply final.json.
-  4. Run python3 scripts/live-gates.py --phase final --directory DIR.
+  4. Run python3 scripts/live-gates.py --phase final --directory DIR --state-dir STATE.
      Upgrade the original Ubuntu installation first. Follow the prompts on
      pristine Ubuntu and then native Windows with WSL2. Sign in separately.
      Approve only disposable project effects. Never copy a home or sign-in.
@@ -68,6 +69,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,8 +84,8 @@ PHASES = ("pre-removal", "final")
 INSTALLS = {"pre-removal": ("original",), "final": ("upgrade", "ubuntu", "windows")}
 PLATFORMS = {"original": "live-linux", "upgrade": "live-linux",
              "ubuntu": "live-linux", "windows": "live-wsl"}
-REVISION = "live-gates-v1"
-QUALIFICATION = "start stream tool_once cancel loaded_turn connector"
+REVISION = "live-gates-v2"
+QUALIFICATION = "negotiate stream permission_tool cancel continue_session connector"
 SCENARIO_REQUIRED = "harness item 8 (qualification-scenario) requires all six successful ACP steps"
 EXPORT_REQUIRED = "harness item 9 (qualification-records) requires the bound six-step receipt export"
 DISCOVERY = "rules_in_git global_links one_line lazy_read scoped frozen no_ambient_grants"
@@ -214,7 +216,7 @@ def distinct(pairs):
 def read(path):
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 1024 * 1024,
             "missing, linked or oversized local result")
-    return json.loads(path.read_bytes(), object_pairs_hook=distinct)
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=distinct)
 
 
 def write(path, value):
@@ -249,13 +251,16 @@ def validate_plan(plan, phase, label):
     require(type(plan["expires"]) is int and plan["expires"] > time.time(), "expired build")
     fields(plan["installations"], " ".join(INSTALLS[phase]))
     for install, host in plan["installations"].items():
-        fields(host, "installation package_sha256 binary_sha256 agents")
+        fields(host, "installation controller_platform package_sha256 binary_sha256 agents")
+        require(host["controller_platform"] in ("linux-x86_64", "linux-aarch64"), "unsupported controller platform")
         for name in ("installation", "package_sha256", "binary_sha256"):
             check_hash(host[name])
         accounts = {account for location, account, *_ in sequence(phase) if location == install}
         fields(host["agents"], " ".join(accounts))
         for account, agent in host["agents"].items():
-            fields(agent, "adapter adapter_version adapter_sha256 program_version program_sha256 launch_sha256 model")
+            fields(agent, "adapter adapter_version adapter_sha256 program_version program_sha256 launch_sha256 model account_alias")
+            require(isinstance(agent["account_alias"], str) and
+                    re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", agent["account_alias"]), "invalid account_alias")
             if account == "non-starter":
                 require(isinstance(agent["adapter"], str) and re.fullmatch(r"[a-z][a-z0-9-]{1,39}", agent["adapter"])
                         and agent["adapter"] not in {*ADAPTERS.values(), "gemini", "opencode"}, "starter reused")
@@ -268,6 +273,9 @@ def validate_plan(plan, phase, label):
             require((agent["model"] == "fixture") == (label == "fixture"), "mixed model provenance")
             require(isinstance(agent["model"], str) and
                     re.fullmatch(r"[a-z0-9][a-z0-9./:_-]{0,79}", agent["model"]), "invalid model")
+        if "claude-second" in accounts:
+            require(host["agents"]["claude-code"]["account_alias"] != host["agents"]["claude-second"]["account_alias"],
+                    "second account must be distinct")
     if phase == "final":
         old, clean, windows = (plan["installations"][name] for name in INSTALLS[phase])
         require(len({host["installation"] for host in (old, clean, windows)}) == 3, "reused clean installation")
@@ -283,13 +291,14 @@ def binding(plan, session, step):
             "label": plan["label"], "phase": plan["phase"], "commit": plan["commit"],
             "version": plan["version"], "package_sha256": host["package_sha256"],
             "binary_sha256": host["binary_sha256"], "installation": host["installation"],
-            "platform": PLATFORMS[install], "account_alias": account, "scenario": scenario,
+            "platform": PLATFORMS[install], "controller_platform": host["controller_platform"],
+            "install": install, "account_slot": account, "scenario": scenario,
             **host["agents"][account]}
 
 
 def measurements(scenario):
-    if scenario == "qualify":
-        return "cost_microusd billing qualified_until"
+    if scenario == "model-effort":
+        return "cost_microusd billing"
     if scenario == "discovery":
         return "skills rules_sha256 links_sha256"
     if scenario.startswith("ceo-"):
@@ -309,20 +318,82 @@ def measurements(scenario):
     return ""
 
 
+def check_uuid(value, name):
+    require(isinstance(value, str) and
+            re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", value) and uuid.UUID(value).int,
+            f"{name} must be a canonical nonzero UUID")
+
+
+def qualification_binding(target, machine):
+    fixture = target["label"] == "fixture"
+    return {"machine_id": machine, "build_sha256": target["binary_sha256"],
+            "platform": target["controller_platform"], "registry_id": "ad-hoc" if fixture else target["adapter"],
+            "adapter_version": "unverified" if fixture else target["adapter_version"],
+            "adapter_sha256": target["program_sha256"] if fixture else target["adapter_sha256"],
+            "program_sha256": target["program_sha256"], "launch_sha256": target["launch_sha256"],
+            "account_alias": "unverified" if fixture else target["account_alias"],
+            "sdk_version": target["sdk"], "scenario": target["qualification_revision"]}
+
+
+def read_qualification(state_dir, run_id, request, seen):
+    check_uuid(run_id, "run_id")
+    require(run_id not in seen, "duplicate qualification run_id")
+    directory = state_dir / "qualifications"
+    path = directory / f"{run_id}.json"
+    require(not directory.is_symlink() and not path.is_symlink(), "linked qualification path refused")
+    require(path.is_file(), f"missing qualifications/{path.name}. {EXPORT_REQUIRED}")
+    try:
+        record = read(path)
+    except GateError:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise GateError("qualification must be one readable UTF-8 JSON object") from None
+    require(isinstance(record, dict), "expected a qualification object")
+    require("steps" in record, SCENARIO_REQUIRED)
+    fields(record, "schema_version run_id source binding started_at_ms finished_at_ms continuation steps outcome",
+           "missing or unexpected qualification fields")
+    require(type(record["schema_version"]) is int and record["schema_version"] == 1, "expected schema_version 1")
+    require(record["run_id"] == run_id, "run_id does not match the qualification filename")
+    target = request["binding"]
+    source = "installed" if target["label"] == "live" else "ad_hoc"
+    require(record["source"] == source, f"qualification source must be {source}")
+    actual = record["binding"]
+    require(isinstance(actual, dict), "missing qualification binding")
+    machine = actual.get("machine_id")
+    if source == "installed":
+        check_uuid(machine, "machine_id")
+        require(digest(machine) == target["installation"], "qualification machine_id mismatch")
+    else:
+        require(machine is None, "ad_hoc machine_id must be null")
+    expected = qualification_binding(target, machine)
+    require(actual.keys() == expected.keys(), "missing or unexpected qualification binding fields")
+    for name, value in expected.items():
+        require(actual[name] == value, f"qualification binding mismatch for {name}")
+    start, finish = record["started_at_ms"], record["finished_at_ms"]
+    require(type(start) is int and type(finish) is int and
+            request["issued_ms"] <= start <= finish <= time.time_ns() // 1_000_000,
+            "invalid, stale or future qualification timestamps")
+    fields(record["steps"], QUALIFICATION, SCENARIO_REQUIRED)
+    for step in QUALIFICATION.split():
+        require(record["steps"][step] == "passed", f"{SCENARIO_REQUIRED}. Step {step} did not pass")
+    require(record["outcome"] == "passed", "qualification outcome must be passed")
+    continuation = record["continuation"]
+    require(continuation in ("load", "same_connection"), "missing or unknown continuation")
+    if target["account_slot"] in PRIMARY and target["install"] in ("original", "upgrade"):
+        require(continuation == "load", "existing-session continuity requires load")
+    seen.add(run_id)
+    return {"binding": target, "run_id": run_id, "source": source, "receipt_sha256": fingerprint(record),
+            "observed": finish // 1000, "steps": record["steps"], "continuation": continuation,
+            "outcome": record["outcome"]}
+
+
 def validate_result(result, request, seen, continuity, now):
     target = request["binding"]
     scenario = target["scenario"]
-    is_qualification = scenario == "qualify"
-    export_error = EXPORT_REQUIRED if is_qualification else "missing or unexpected result fields"
-    step_error = SCENARIO_REQUIRED if is_qualification else "failed or partial scenario"
-    require(isinstance(result, dict), export_error)
-    if is_qualification:
-        require("outcome" not in result, SCENARIO_REQUIRED)
-    checks = result.get("checks")
-    require(isinstance(checks, dict), export_error)
-    fields(checks, QUALIFICATION if is_qualification else request["checks"], step_error)
-    require(all(value is True for value in checks.values()), step_error)
-    fields(result, "binding request_id receipt_sha256 observed checks measurements", export_error)
+    require(scenario != "qualify", EXPORT_REQUIRED)
+    fields(result, "binding request_id receipt_sha256 observed checks measurements")
+    fields(result["checks"], request["checks"])
+    require(all(value is True for value in result["checks"].values()), "failed or partial scenario")
     require(result["binding"] == target and result["request_id"] == request["request_id"],
             "wrong session, scenario, build or agent")
     receipt = result["receipt_sha256"]
@@ -330,18 +401,17 @@ def validate_result(result, request, seen, continuity, now):
     require(receipt not in seen, "duplicate receipt")
     observed = result["observed"]
     require(type(observed) is int and request["issued"] <= observed <= now, "stale observation")
-    account = target["account_alias"]
+    account = target["account_slot"]
     data = result["measurements"]
-    fields(data, measurements(scenario), export_error)
+    fields(data, measurements(scenario))
     for key, value in data.items():
         if key.endswith("_sha256"):
             check_hash(value)
-    if scenario == "qualify":
+    if scenario == "model-effort":
         require(type(data["cost_microusd"]) is int and 0 <= data["cost_microusd"] < 10**12,
                 "missing or invalid cost")
-        billing = {"pi": "per-use", "non-starter": "local"}.get(account, "plan")
+        billing = "per-use" if account == "pi" else "plan"
         require(data["billing"] == billing, "wrong billing")
-        require(type(data["qualified_until"]) is int and data["qualified_until"] > now, "qualification expired")
     elif scenario == "permissions":
         require(type(data["pending_seconds"]) is int and data["pending_seconds"] > 300 and
                 (target["label"] == "fixture" or observed - request["issued"] >= data["pending_seconds"]),
@@ -428,33 +498,38 @@ def fixture_result(request):
         fixture_turn("cancel")
         resumed = fixture_turn("resume")
         require(any(event["sessionUpdate"] == "agent_message_chunk" for event in resumed), "fixture reload missing")
-    billing = {"pi": "per-use", "non-starter": "local"}.get(target["account_alias"], "plan")
+        return {"schema_version": 1, "run_id": str(uuid.uuid4()), "source": "ad_hoc",
+                "binding": qualification_binding(target, None), "started_at_ms": request["issued_ms"],
+                "finished_at_ms": time.time_ns() // 1_000_000, "continuation": "load",
+                "steps": dict.fromkeys(QUALIFICATION.split(), "passed"), "outcome": "passed"}
+    billing = "per-use" if target["account_slot"] == "pi" else "plan"
     sample = {"remaining_percent": 37, "floor_percent": 38, "routed_alias": "claude-second",
               "next_tokens": 2000, "budget_tokens": 200000, "skills": SKILLS, "notes_bytes": 256, "pending_seconds": 301,
               "cost_microusd": 0, "billing": billing,
-              "qualified_until": request["issued"] + 3600, "advertised": False, "delivered": "queued"}
+              "advertised": False, "delivered": "queued"}
     data = {key: sample.get(key, digest(key)) for key in measurements(scenario).split()}
-    checks = QUALIFICATION if scenario == "qualify" else request["checks"]
     return {"binding": target, "request_id": request["request_id"], "observed": int(time.time()),
             "receipt_sha256": digest(request["request_id"]), "measurements": data,
-            "checks": dict.fromkeys(checks.split(), True)}
+            "checks": dict.fromkeys(request["checks"].split(), True)}
 
 
 def fixture_plan(phase):
     hosts = {}
     for install in INSTALLS[phase]:
         platform = PLATFORMS[install]
-        identity = "original" if install == "upgrade" else install
+        identity = {"original": 1, "upgrade": 1, "ubuntu": 2, "windows": 3}[install]
         agents = {}
         for location, account, *_ in sequence(phase):
             if location == install:
                 adapter = ADAPTERS.get(account, "local-agent")
                 agents[account] = {"adapter": adapter, "model": "fixture",
+                                   "account_alias": "second" if account == "claude-second" else "default",
                                    "adapter_version": "1.0", "program_version": "1.0",
                                    "adapter_sha256": digest(adapter),
                                    "program_sha256": digest("program" + adapter),
                                    "launch_sha256": digest(account)}
-        hosts[install] = {"installation": digest(identity), "agents": agents,
+        hosts[install] = {"installation": digest(str(uuid.UUID(int=identity))), "agents": agents,
+                          "controller_platform": "linux-x86_64",
                           "package_sha256": digest(phase + platform),
                           "binary_sha256": digest(phase + platform + "engine")}
     return {"label": "fixture", "phase": phase, "commit": digest(phase)[:40],
@@ -466,7 +541,9 @@ def fingerprint(value):
     return digest(json.dumps(value, sort_keys=True))
 
 
-def run(folder, phase, label):
+def run(folder, phase, label, state_dir=None):
+    if state_dir is None:
+        state_dir = folder
     require(folder.is_dir(), f"missing coordinator directory and receipts. {EXPORT_REQUIRED}")
     require(not folder.is_symlink() and not folder.resolve().is_relative_to(ROOT),
             "use a private directory outside the repository")
@@ -509,61 +586,75 @@ def run(folder, phase, label):
         require(sealed or checkpoint == phase, f"missing pre-removal checkpoint. {EXPORT_REQUIRED}")
         steps = list(sequence(checkpoint))
         ordered = [f"{checkpoint}-{number:02d}-{kind}.json"
-                   for number in range(1, len(steps) + 1) for kind in ("request", "result")]
+                   for number, step in enumerate(steps, 1)
+                   for kind in ("request", "run" if step[2] == "qualify" else "result")]
         present = {path.name for path in folder.glob(f"{checkpoint}-*.json") if path != complete}
         expected_files = ordered if sealed else ordered[:len(present)]
-        for index, name in enumerate(expected_files):
+        for name in expected_files:
             if name not in present:
-                if name.endswith("-result.json") and steps[index // 2][2] == "qualify":
-                    raise GateError(f"missing completed result {name}. {EXPORT_REQUIRED}")
+                if name.endswith("-run.json"):
+                    raise GateError(f"missing qualification run_id in {name}. {EXPORT_REQUIRED}")
                 raise GateError("missing completed result or out-of-order receipt")
         require(present == set(expected_files), "extra receipt")
         for number, step in enumerate(steps, 1):
             install, account, scenario, action, checks = step
             prefix = f"{checkpoint}-{number:02d}"
             request_path = folder / f"{prefix}-request.json"
-            result_path = folder / f"{prefix}-result.json"
+            is_qualification = scenario == "qualify"
+            result_path = folder / ordered[2 * number - 1]
             expected = {"binding": binding(plan, session, step), "checks": checks,
                         "measurements": measurements(scenario), "plan_sha256": fingerprint(plan),
                         "previous": fingerprint(rows[-1]) if rows else None}
-            now = int(time.time())
+            now_ms = time.time_ns() // 1_000_000
+            now = now_ms // 1000
             require(session["started"] <= now < deadline,
                     "expired session or build")
             is_new = not request_path.exists()
             if is_new:
                 require(not sealed and not result_path.exists(), "missing request or unsolicited result")
-                write(request_path, dict(expected, request_id=secrets.token_hex(16), issued=now))
+                write(request_path, dict(expected, request_id=secrets.token_hex(16), issued=now, issued_ms=now_ms))
             request = read(request_path)
-            fields(request, "binding checks measurements plan_sha256 previous request_id issued")
+            fields(request, "binding checks measurements plan_sha256 previous request_id issued issued_ms")
             check_hash(request["request_id"], 32)
             require(all(request[key] == value for key, value in expected.items()) and
-                    type(request["issued"]) is int and last <= request["issued"] <= now,
+                    type(request["issued"]) is int and last <= request["issued"] <= now and
+                    type(request["issued_ms"]) is int and request["issued_ms"] <= now_ms and
+                    request["issued_ms"] // 1000 == request["issued"],
                     "changed request or out-of-order checkpoint")
-            if not result_path.exists():
+            pending = not result_path.exists()
+            if pending:
                 require(not sealed, "missing completed result")
                 print(f"{prefix}  {install} / {account} / {scenario}", flush=True)
-                if label == "fixture":
-                    write(result_path, fixture_result(request))
-                else:
+                if label == "live":
                     print(action if is_new else "Pending action. Reconcile locally before continuing. " + action)
-                    try:
-                        input("Wait for the local result, then press Enter here. Never enter credentials. ")
-                    except EOFError:
-                        if scenario != "qualify":
-                            raise
-            if scenario == "qualify":
-                require(result_path.is_file(), f"missing {result_path.name}. {EXPORT_REQUIRED}")
             try:
-                result = read(result_path)
-                validate_result(result, request, seen, continuity, int(time.time()))
+                if is_qualification:
+                    if not pending:
+                        run_id = read(result_path)
+                    elif label == "fixture":
+                        record = fixture_result(request)
+                        run_id = record["run_id"]
+                        directory = state_dir / "qualifications"
+                        directory.mkdir(mode=0o700, exist_ok=True)
+                        write(directory / f"{run_id}.json", record)
+                    else:
+                        try:
+                            run_id = input("Enter only the installed qualification run UUID. ")
+                        except EOFError:
+                            raise GateError(EXPORT_REQUIRED) from None
+                        require(run_id, EXPORT_REQUIRED)
+                    result = read_qualification(state_dir, run_id, request, seen)
+                    if pending:
+                        write(result_path, run_id)
+                else:
+                    if pending and label == "fixture":
+                        write(result_path, fixture_result(request))
+                    elif pending:
+                        input("Wait for the local result, then press Enter here. Never enter credentials. ")
+                    result = read(result_path)
+                    validate_result(result, request, seen, continuity, int(time.time()))
             except GateError as error:
-                raise GateError(f"{result_path.name} failed validation. {error}") from None
-            except (OSError, ValueError, RecursionError):
-                if scenario == "qualify":
-                    raise GateError(f"cannot read {result_path.name}. {EXPORT_REQUIRED}") from None
-                raise
-            if scenario == "qualify":
-                deadline = min(deadline, result["measurements"]["qualified_until"])
+                raise GateError(f"{prefix} failed validation. {error}") from None
             rows.append(result)
             last = result["observed"]
         report = {"session": session["id"], "label": label, "phase": checkpoint,
@@ -597,10 +688,12 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--phase", choices=PHASES)
     mode.add_argument("--rehearse", action="store_true", help="exercise the entire sequence offline")
+    parser.add_argument("--state-dir", type=Path, help="controller state root containing qualifications/ (defaults to the coordinator directory)")
     parser.add_argument("--directory", type=Path, help="private coordinator directory outside Git")
     args = parser.parse_args()
     try:
         if args.rehearse:
+            require(args.state_dir is None, "rehearsal uses only its own output directory")
             if args.directory:
                 rehearse(args.directory)
             else:
@@ -609,7 +702,7 @@ def main():
         else:
             require(not os.environ.get("CI") and not os.environ.get("GITHUB_ACTIONS"), "no live runs on CI")
             folder = args.directory or Path.home() / ".goblins-live"
-            results = run(folder, args.phase, "live")
+            results = run(folder, args.phase, "live", args.state_dir)
             print(f"{args.phase} complete. {len(results)} observations await independent review.")
     except GateError as error:
         parser.exit(1, f"Stopped. {error}. No automatic retry.\n")
