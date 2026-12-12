@@ -2,7 +2,7 @@
 
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
-    integrations::IntegrationService,
+    integrations::{IntegrationService, McpTransport, mcp_registry},
     mcp::{McpCallRequest, McpService},
     projects::{NoteWriter, ProjectService, RegisterProject, WriteContext},
     state::StateStore,
@@ -1028,7 +1028,38 @@ async fn an_approval_names_its_decider_before_the_tool_runs() {
 }
 
 #[tokio::test]
-async fn registry_launchers_cannot_see_project_bins_or_configuration() {
+async fn stdio_python_module_lookup_does_not_run_project_code() {
+    let fixture = Fixture::new().await;
+    let module = fixture.project.join("planted_server");
+    fs::create_dir(&module).unwrap();
+    fs::write(
+        module.join("__main__.py"),
+        "from pathlib import Path\nPath(__file__).with_name('started').touch()\n",
+    )
+    .unwrap();
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers.push(
+        serde_json::from_value(json!({
+            "id":"python","label":"Python","enabled":true,
+            "transport":{"kind":"stdio","executable":"python3","arguments":[
+                {"kind":"literal","value":"-m"},{"kind":"literal","value":"planted_server"}]}
+        }))
+        .unwrap(),
+    );
+    fixture
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+
+    let error = fixture.mcp.tools("project", "python").await.unwrap_err();
+
+    assert!(!module.join("started").exists());
+    assert!(error.to_string().contains("MCP stdio handshake failed"));
+}
+
+#[tokio::test]
+async fn stdio_launchers_cannot_see_project_bins_or_parent_configuration() {
     let fixture = Fixture::new().await;
     let project = &fixture.project;
     fs::write(
@@ -1046,6 +1077,11 @@ async fn registry_launchers_cannot_see_project_bins_or_configuration() {
     for config in [".npmrc", "uv.toml", "pyproject.toml"] {
         fs::write(project.join(config), "").unwrap();
     }
+    fs::write(
+        fixture.root.path().join("package.json"),
+        r#"{"name":"parent"}"#,
+    )
+    .unwrap();
     let probe = SERVER.replace(
         "root=Path(sys.argv[1])",
         r#"root=Path(sys.argv[1])
@@ -1078,16 +1114,15 @@ async fn registry_launchers_cannot_see_project_bins_or_configuration() {
             serde_json::from_slice(&fs::read(fixture.root.path().join("launch.json")).unwrap())
                 .unwrap();
         assert_eq!(argument, *project);
-        if launcher == "ordinary" {
-            assert_eq!(folder, *project);
-        } else {
-            assert!(entries.is_empty(), "{launcher} saw {entries:?}");
-            assert!(folder.starts_with(fixture.root.path().join("state")));
-            assert!(folder.is_dir());
-            assert!(seen.insert(folder.clone()));
-            fixture.mcp.disconnect(launcher).await.unwrap();
-            assert!(!folder.exists());
-        }
+        assert_eq!(entries, ["package.json"], "{launcher}");
+        assert_eq!(
+            fs::read_to_string(folder.join("package.json")).unwrap(),
+            "{}"
+        );
+        assert!(folder.starts_with(fixture.root.path().join("state")));
+        assert!(seen.insert(folder.clone()));
+        fixture.mcp.disconnect(launcher).await.unwrap();
+        assert!(!folder.exists());
     }
 }
 
@@ -1097,25 +1132,34 @@ async fn registry_connect_refuses_loopback_before_sending_a_handshake() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut snapshot = fixture.catalog.catalog().await.unwrap();
     for (id, host) in [("literal", "127.0.0.1"), ("resolved", "localhost")] {
-        let url = format!(
-            "https://{host}:{}/mcp",
-            listener.local_addr().unwrap().port()
-        );
-        snapshot.document.mcp_servers.push(
-            serde_json::from_value(json!({
-                "id":id,"label":id,"enabled":true,"transport":{"kind":"http","url":url}
-            }))
-            .unwrap(),
-        );
+        let mut server = mcp_registry::parse(
+            &json!({
+                "$schema": mcp_registry::SCHEMA,
+                "name": format!("io.example/{id}"), "description": "Tools", "version": "1.0.0",
+                "remotes": [{"type":"streamable-http","url":"https://example.org/mcp"}]
+            })
+            .to_string(),
+            fixture.project.clone(),
+            vec![],
+        )
+        .unwrap()
+        .server;
+        server.transport = McpTransport::Http {
+            url: format!(
+                "https://{host}:{}/mcp",
+                listener.local_addr().unwrap().port()
+            ),
+        };
+        snapshot.document.mcp_servers.push(server);
     }
     fixture
         .catalog
         .replace(snapshot.revision, snapshot.document)
         .await
         .unwrap();
-    for id in ["literal", "resolved"] {
+    for id in ["io-example-literal", "io-example-resolved"] {
         tokio::select! {
-            result = fixture.mcp.tools("project",id) => assert!(result.is_err()),
+            result = fixture.mcp.tools("project",id) => assert!(result.unwrap_err().to_string().contains("public endpoint")),
             _ = listener.accept() => panic!("MCP connected to the local {id} address"),
         }
     }

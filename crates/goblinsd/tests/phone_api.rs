@@ -1013,6 +1013,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("POST", "/v2/projects/{id}/environment/{name}/remove"),
         ("POST", "/v2/secret-store"),
         ("GET", "/v2/tool-stores"),
+        ("POST", "/v2/catalog"),
         ("POST", "/v2/mcp/import"),
         ("POST", "/v2/tool-stores"),
         ("POST", "/v2/tool-stores/remove"),
@@ -2120,6 +2121,61 @@ async fn a_phone_sees_only_the_host_of_an_address_an_agent_asks_to_open() {
     writable(f.root.path());
 }
 
+#[tokio::test]
+async fn manually_configured_http_servers_can_list_local_tools() {
+    use axum::{Json, response::IntoResponse, routing::post};
+    let fixture = Fixture::new().await;
+    fixture.register_project().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route(
+        "/mcp",
+        post(|Json(request): Json<Value>| async move {
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({
+                    "protocolVersion":request["params"]["protocolVersion"],
+                    "capabilities":{"tools":{}}, "serverInfo":{"name":"local","version":"1"}
+                }),
+                "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+                "tools/list" => json!({"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}),
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            };
+            Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result})).into_response()
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_, catalog) = fixture.owner("GET", "/v2/catalog", None).await;
+    let entries = ["localhost", "127.0.0.1"].map(|host| {
+        json!({
+            "id":host.replace('.',"-"), "label":"Local", "enabled":true,
+            "transport":{"kind":"http","url":format!("http://{host}:{port}/mcp")}
+        })
+    });
+    let (status, _) = fixture
+        .owner(
+            "POST",
+            "/v2/catalog",
+            Some(json!({
+                "expected_revision":catalog["revision"], "document":{"mcp_servers":entries}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for id in ["localhost", "127-0-0-1"] {
+        let (status, response) = fixture
+            .owner(
+                "GET",
+                &format!("/v2/mcp/servers/{id}/tools?project_id=project"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["tools"][0]["name"], "echo");
+    }
+    server.abort();
+}
+
 const IMPORT: &str = "/v2/mcp/import";
 
 #[tokio::test]
@@ -2149,7 +2205,17 @@ async fn only_the_owner_can_confirm_the_exact_reviewed_connector() {
         preview["review"]["connector"]["server"]["transport"]["url"],
         "https://example.org/mcp"
     );
+    assert_eq!(
+        preview["review"]["connector"]["server"]["is_registry_import"],
+        true
+    );
     request["confirm"] = preview["review"].clone();
+    let mut changed = request.clone();
+    changed["confirm"]["connector"]["server"]["is_registry_import"] = false.into();
+    assert_eq!(
+        fixture.owner("POST", IMPORT, Some(changed)).await.0,
+        StatusCode::CONFLICT
+    );
     let descriptor = fixture
         .application
         .bridge
@@ -2268,6 +2334,7 @@ async fn importing_a_package_only_stores_references_and_never_installs_or_connec
     assert!(!catalog.to_string().contains(&hidden));
     let server = &catalog["document"]["mcp_servers"][0];
     assert_eq!(server["transport"]["executable"], "npx");
+    assert_eq!(server["is_registry_import"], true);
     let env = catalog["document"]["environments"]
         .as_array()
         .unwrap()

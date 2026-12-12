@@ -141,7 +141,21 @@ The result explains why each profile is eligible or blocked. For a fixed choice,
 
 Credentials belong in the provider's own login storage, a private credential file, or a named environment variable. Catalog secret references name those locations; do not put token values in literal environment entries or command arguments. A secret file must belong to the account and deny group/other access. An `external_login` profile uses the existing provider login and removes competing provider API-key overrides where the runtime knows their names. Marking a login `declared_ready` records your declaration, not a verified remote login check.
 
-MCP registry entries use the official SDK client over stdio or streamable HTTP. Their exact `allowed_tools` list and project scope control what Goblins exposes; an empty allowlist permits no tool calls. Tools requiring approval appear in Home's approval flow. The scoped provider bridge is generated automatically for chats and never receives the global controller token. A browser URL tile is a viewer or link. Actual browser control requires a configured MCP browser server and its supported tools; registering a URL alone does not add automation.
+Goblins uses the official MCP SDK client over stdio or streamable HTTP.
+Each stdio server starts in a fresh working directory under the engine state directory.
+Use a `{"kind":"project_dir"}` argument to pass the project path explicitly.
+A server whose program lives inside a project runs code that goblins can edit.
+Even listing tools starts the server, so keep trusted programs outside the project.
+Registry imports require a public HTTPS endpoint for remote servers.
+To use a local or private HTTP server, add it manually in Connections.
+
+The exact `allowed_tools` list and project scope control what Goblins exposes.
+An empty allowlist permits no tool calls.
+Tools requiring approval appear in Home's approval flow.
+The scoped provider bridge is generated automatically for chats and never receives the global controller token.
+A browser URL tile is a viewer or link.
+Actual browser control requires a configured MCP browser server and its supported tools.
+Registering a URL alone does not add automation.
 
 ## Start a structured conversation
 

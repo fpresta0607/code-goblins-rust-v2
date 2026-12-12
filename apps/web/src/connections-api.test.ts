@@ -87,7 +87,7 @@ test("a package confirmation carries the exact review and only the owner's tools
     connector: {
       version: "2.0.0",
       server: {
-        id: "io-example-reader", label: "io.example/reader 2.0.0", enabled: true, approval_required: true,
+        id: "io-example-reader", label: "io.example/reader 2.0.0", enabled: true, approval_required: true, is_registry_import: true,
         project_roots: ["/projects/atlas"], allowed_tools: input.allowed_tools, environment_id: "io-example-reader", auth_profile_id: null,
         transport: { kind: "stdio", executable: "uvx", arguments: [{ kind: "literal", value: "reader==2.0.0" }] },
       },

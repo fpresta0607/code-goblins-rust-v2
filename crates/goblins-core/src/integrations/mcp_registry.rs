@@ -309,6 +309,7 @@ pub fn parse(
             label,
             enabled: true,
             transport,
+            is_registry_import: true,
             environment_id: environment.as_ref().map(|env| env.id.clone()),
             auth_profile_id: None,
             project_roots: roots,

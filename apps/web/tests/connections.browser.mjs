@@ -184,7 +184,7 @@ try {
     remotes: [{ type: "streamable-http", url: endpoint }],
   });
   const server = {
-    id: "io-example-weather", label: "io.example/weather 1.2.3", enabled: true, approval_required: true,
+    id: "io-example-weather", label: "io.example/weather 1.2.3", enabled: true, approval_required: true, is_registry_import: true,
     project_roots: ["/projects/atlas"], environment_id: null, auth_profile_id: null,
     transport: { kind: "http", url: endpoint }, allowed_tools: ["forecast", "read_alerts"],
   };

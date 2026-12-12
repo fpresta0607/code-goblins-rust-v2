@@ -31,6 +31,7 @@ const reviewSchema = z.object({
       id,
       label: id,
       enabled: z.literal(true),
+      is_registry_import: z.literal(true),
       approval_required: z.literal(true),
       project_roots: z.array(id).length(1),
       allowed_tools: z.array(id),
