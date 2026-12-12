@@ -1,4 +1,6 @@
+import subprocess
 import unittest
+from pathlib import Path
 
 import test_install_development as fixtures
 
@@ -14,7 +16,7 @@ class InstalledUpdateTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
         self.root = self.fixture.installs
-        previous = self.fixture.package(PREVIOUS)
+        previous = self.fixture.package(PREVIOUS, engine=Path("/bin/true").read_bytes())
         self.previous_signature = previous[-1]
         INSTALL.install(self.root, *previous)
         INSTALL.select(self.root, PREVIOUS)
@@ -35,6 +37,28 @@ class InstalledUpdateTests(unittest.TestCase):
                 self.assertEqual(INSTALL.status(self.root)["installed"], [PREVIOUS])
                 self.assertEqual(INSTALL.status(self.root)["selected"], PREVIOUS)
                 self.assertFalse(list(self.root.glob(".stage-*")))
+
+    def test_a_failed_signed_candidate_returns_to_the_runnable_previous_install(self):
+        state = self.fixture.root / "state"
+        state.mkdir(mode=0o700)
+        original = state / "work"
+        original.write_text("one quest")
+        herdr = Path("/bin/true").resolve()
+        candidate = self.fixture.package(OFFERED, engine=Path("/bin/false").read_bytes())
+        INSTALL.install(self.root, *candidate)
+        INSTALL.select(self.root, OFFERED)
+
+        failed = subprocess.run(INSTALL.launch_args(self.root, state, herdr), check=False, timeout=5)
+        self.assertEqual(failed.returncode, 1)
+        INSTALL.select(self.root, rollback=True)
+
+        for _ in range(2):
+            launch = INSTALL.launch_args(self.root, state, herdr)
+            self.assertEqual(Path(launch[0]), self.root / "versions" / PREVIOUS / "bin/goblinsd")
+            self.assertEqual(Path(launch[launch.index("--ui-dist") + 1]), self.root / "versions" / PREVIOUS / "web")
+            subprocess.run(launch, check=True, timeout=5)
+        self.assertEqual(original.read_text(), "one quest")
+        self.assertEqual(INSTALL.status(self.root)["selected"], PREVIOUS)
 
     def test_rollback_rechecks_the_entire_previous_install_before_selection(self):
         INSTALL.install(self.root, *self.fixture.package(OFFERED))

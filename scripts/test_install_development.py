@@ -24,11 +24,11 @@ class InstallerTests(unittest.TestCase):
         self.private.chmod(0o600)
         subprocess.run(["openssl", "pkey", "-in", str(self.private), "-pubout", "-out", str(self.public)], check=True, capture_output=True)
 
-    def package(self, commit, extra=None, corrupt_inventory=False):
+    def package(self, commit, extra=None, corrupt_inventory=False, *, engine=b"inert test bytes"):
         name = f"code-goblins-v2-dev-{INSTALL.host_platform()}-{commit[:12]}"
         archive = self.root / (name + ".tar.gz")
         manifest, signature = self.root / (name + ".json"), self.root / (name + ".sig")
-        data = {"SOURCE_COMMIT": (commit + "\n").encode(), "QUALIFICATION.txt": b"fixture only", "bin/goblinsd": b"inert test bytes", "web/index.html": b"<html>fixture</html>", "README.md": b"readme", "LICENSE": b"MIT", "docs/empty.md": b""}
+        data = {"SOURCE_COMMIT": (commit + "\n").encode(), "QUALIFICATION.txt": b"fixture only", "bin/goblinsd": engine, "web/index.html": b"<html>fixture</html>", "README.md": b"readme", "LICENSE": b"MIT", "docs/empty.md": b""}
         inventory = "\n".join(f"{hashlib.sha256(content).hexdigest()}  {path}" for path, content in sorted(data.items())) + "\n"
         data["SHA256SUMS"] = (inventory if not corrupt_inventory else inventory.replace(hashlib.sha256(data["bin/goblinsd"]).hexdigest(), "0" * 64)).encode()
         with tarfile.open(archive, "w:gz") as tar:
