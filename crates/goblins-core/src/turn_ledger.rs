@@ -201,12 +201,12 @@ impl TurnAccounting {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Summary {
-    pub turns: u64,
-    pub stalled: u64,
-    pub slow: u64,
-    pub tools: u64,
-    pub tool_errors: u64,
-    pub unknown_costs: u64,
+    pub turns: i64,
+    pub stalled: i64,
+    pub slow: i64,
+    pub tools: i64,
+    pub tool_errors: i64,
+    pub unknown_costs: i64,
     pub costs_micros: BTreeMap<String, i64>,
 }
 
@@ -223,12 +223,12 @@ pub async fn summary(store: &StateStore, month: String) -> state::Result<Summary
             let mut rows = statement.query([month])?;
             let mut result = Summary::default();
             while let Some(row) = rows.next()? {
-                let count = row.get::<_, u64>(1)?;
+                let count = row.get::<_, i64>(1)?;
                 result.turns += count;
-                result.stalled += row.get::<_, u64>(2)?;
-                result.slow += row.get::<_, u64>(3)?;
-                result.tools += row.get::<_, u64>(4)?;
-                result.tool_errors += row.get::<_, u64>(5)?;
+                result.stalled += row.get::<_, i64>(2)?;
+                result.slow += row.get::<_, i64>(3)?;
+                result.tools += row.get::<_, i64>(4)?;
+                result.tool_errors += row.get::<_, i64>(5)?;
                 if let Some(currency) = row.get::<_, Option<String>>(0)? {
                     result.costs_micros.insert(currency, row.get(6)?);
                 } else {
