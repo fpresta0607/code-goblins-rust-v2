@@ -1,24 +1,27 @@
 pub mod cdp;
 mod install;
 mod proxy;
+mod relay;
 mod sandbox;
+mod seccomp;
 
 pub use cdp::{Cdp, Event};
 pub use install::{ChromiumRelease, InstallStatus, PINNED_CHROMIUM};
+pub use proxy::Permit;
+pub use relay::{INTERNAL_COMMAND, Relay, run as run_relay};
 
-use crate::agents::{Fetch, HttpsFetch, plain_words};
-use install::{Install, PROGRAM};
-use proxy::LocalProxy;
+use crate::agents::{Fetch, HttpsFetch};
+use install::{Install, PROGRAM, Problem};
+use proxy::{IDLE_LIMIT, Proxy, Slot};
+use relay::{NO_LEASE_SLOT, RELAY_PORT};
 use sandbox::{BrowserSandbox, CHROMIUM, PROFILE};
 
 use anyhow::{Context, Result, bail};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::OwnedFd,
     path::Path,
-    process::Stdio,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -26,23 +29,21 @@ use tokio::net::unix::pipe;
 
 const IDLE_STOP: Duration = Duration::from_secs(60);
 const START_LIMIT: Duration = Duration::from_secs(20);
-const PIPE_IN: i32 = 3;
-const PIPE_OUT: i32 = 4;
 
 struct Running {
     child: tokio::process::Child,
     cdp: Arc<Cdp>,
-    _profile: tempfile::TempDir,
-    _proxy: LocalProxy,
+    proxy: Arc<Proxy>,
 }
 
 pub struct Chromium {
     install: Install,
     sandbox: BrowserSandbox,
+    relay: Relay,
     install_gate: tokio::sync::RwLock<()>,
     last_failure: Mutex<Option<InstallStatus>>,
     running: tokio::sync::Mutex<Option<Running>>,
-    leases: Arc<Mutex<Leases>>,
+    leases: Mutex<Leases>,
     leased: tokio::sync::Notify,
 }
 
@@ -50,40 +51,30 @@ pub struct Chromium {
 struct Leases {
     held: usize,
     generation: u64,
-    destinations: BTreeMap<SocketAddr, usize>,
 }
 
-pub struct Lease {
+struct Hold {
     chromium: Arc<Chromium>,
-    addresses: Mutex<BTreeSet<SocketAddr>>,
 }
 
-impl Lease {
-    pub(crate) fn allow_site(&self, address: &str) -> Result<()> {
-        let url = crate::sites::loopback_address(address)?;
-        let ip = match url.host() {
-            Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
-            Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),
-            _ => bail!("a discovered site must have a numeric address"),
-        };
-        let address = SocketAddr::new(ip, url.port().context("a discovered site has no port")?);
-        let mut addresses = self
-            .addresses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if addresses.insert(address) {
-            let mut leases = self
-                .chromium
+impl Hold {
+    fn new(chromium: &Arc<Chromium>) -> Self {
+        {
+            let mut leases = chromium
                 .leases
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            *leases.destinations.entry(address).or_default() += 1;
+            leases.held += 1;
+            leases.generation += 1;
         }
-        Ok(())
+        chromium.leased.notify_waiters();
+        Self {
+            chromium: chromium.clone(),
+        }
     }
 }
 
-impl Drop for Lease {
+impl Drop for Hold {
     fn drop(&mut self) {
         let generation = {
             let mut leases = self
@@ -91,21 +82,6 @@ impl Drop for Lease {
                 .leases
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            for address in self
-                .addresses
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-            {
-                if let std::collections::btree_map::Entry::Occupied(mut entry) =
-                    leases.destinations.entry(*address)
-                {
-                    *entry.get_mut() -= 1;
-                    if *entry.get() == 0 {
-                        entry.remove();
-                    }
-                }
-            }
             leases.held -= 1;
             leases.generation += 1;
             if leases.held > 0 {
@@ -124,23 +100,66 @@ impl Drop for Lease {
     }
 }
 
-impl Chromium {
-    pub fn new(state_dir: &Path) -> Arc<Self> {
-        Self::with_source(state_dir, PINNED_CHROMIUM, Arc::new(HttpsFetch))
+pub struct Lease {
+    slot: Slot,
+    _hold: Hold,
+}
+
+impl Lease {
+    pub fn context_parameters(&self) -> Value {
+        json!({
+            "disposeOnDetach": true,
+            "proxyServer": self.slot.server(),
+            "proxyBypassList": "<-loopback>",
+        })
     }
 
+    pub(crate) fn allow_site(&self, address: &str) -> Result<Permit> {
+        let url = crate::sites::loopback_address(address)?;
+        let ip = match url.host() {
+            Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
+            Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),
+            _ => bail!("a discovered site must have a numeric address"),
+        };
+        let address = SocketAddr::new(ip, url.port().context("a discovered site has no port")?);
+        Ok(self.slot.allow(address))
+    }
+}
+
+impl Chromium {
+    pub fn new(state_dir: &Path) -> Arc<Self> {
+        Self::open(
+            state_dir,
+            PINNED_CHROMIUM,
+            Arc::new(HttpsFetch),
+            Relay::of_this_program(),
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_source(
         state_dir: &Path,
         release: ChromiumRelease,
         fetch: Arc<dyn Fetch>,
+        relay: Relay,
+    ) -> Arc<Self> {
+        Self::open(state_dir, release, fetch, relay)
+    }
+
+    fn open(
+        state_dir: &Path,
+        release: ChromiumRelease,
+        fetch: Arc<dyn Fetch>,
+        relay: Relay,
     ) -> Arc<Self> {
         Arc::new(Self {
             install: Install::new(state_dir, release, fetch),
             sandbox: BrowserSandbox::default(),
+            relay,
             install_gate: tokio::sync::RwLock::new(()),
             last_failure: Mutex::new(None),
             running: tokio::sync::Mutex::new(None),
-            leases: Arc::default(),
+            leases: Mutex::default(),
             leased: tokio::sync::Notify::new(),
         })
     }
@@ -196,33 +215,25 @@ impl Chromium {
             .last_failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *failure = (status != InstallStatus::Ready).then(|| status.clone());
+        *failure = (!matches!(status, InstallStatus::Ready | InstallStatus::Installing))
+            .then(|| status.clone());
         status
     }
 
     pub async fn lease(self: &Arc<Self>) -> Result<(Arc<Cdp>, Lease)> {
-        {
-            let mut leases = self.leases.lock().unwrap_or_else(PoisonError::into_inner);
-            leases.held += 1;
-            leases.generation += 1;
-        }
-        self.leased.notify_waiters();
-        let lease = Lease {
-            chromium: self.clone(),
-            addresses: Mutex::default(),
-        };
+        let hold = Hold::new(self);
         let mut running = self.running.lock().await;
-        if let Some(current) = running.as_mut()
-            && !current.cdp.is_closed()
-            && current.child.try_wait()?.is_none()
-        {
-            return Ok((current.cdp.clone(), lease));
+        let alive = match running.as_mut() {
+            Some(current) => !current.cdp.is_closed() && current.child.try_wait()?.is_none(),
+            None => false,
+        };
+        if !alive {
+            *running = None;
+            *running = Some(self.start().await?);
         }
-        *running = None;
-        let started = self.start().await?;
-        let cdp = started.cdp.clone();
-        *running = Some(started);
-        Ok((cdp, lease))
+        let current = running.as_ref().context("the browser is not running")?;
+        let slot = current.proxy.open()?;
+        Ok((current.cdp.clone(), Lease { slot, _hold: hold }))
     }
 
     async fn stop_if_idle(&self, generation: u64) {
@@ -249,68 +260,50 @@ impl Chromium {
             .ready()
             .await
             .context(InstallStatus::SandboxUnavailable.detail())?;
-        let profile = tempfile::Builder::new()
-            .prefix("profile-")
-            .tempdir_in(&self.install.root)?;
-        let proxy = LocalProxy::start(self.leases.clone()).await?;
+        let proxy = Proxy::new(IDLE_LIMIT)?;
         let (browser_reads, engine_writes) = std::io::pipe()?;
         let (engine_reads, browser_writes) = std::io::pipe()?;
         let child_in = OwnedFd::from(browser_reads);
         let child_out = OwnedFd::from(browser_writes);
-        let mut command = sandbox.browser(
-            &self.install.folder(),
-            profile.path(),
-            proxy.port,
-            &Path::new(CHROMIUM).join(PROGRAM),
-            &[
-                "--headless",
-                "--no-sandbox",
-                "--remote-debugging-pipe",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-background-networking",
-                "--disable-component-update",
-                "--disable-default-apps",
-                "--disable-extensions",
-                "--disable-sync",
-                "--hide-scrollbars",
-                "--mute-audio",
-                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                "--proxy-bypass-list=<-loopback>",
-                &format!("--proxy-server=socks5://127.0.0.1:{}", proxy.port),
-                &format!("--user-data-dir={PROFILE}"),
-            ],
-        );
-        command.stdout(Stdio::null()).stderr(Stdio::null());
-        let (read_end, write_end) = (child_in.as_raw_fd(), child_out.as_raw_fd());
-        unsafe {
-            command.pre_exec(move || {
-                let read_copy = libc::fcntl(read_end, libc::F_DUPFD, 10);
-                let write_copy = libc::fcntl(write_end, libc::F_DUPFD, 10);
-                if read_copy < 0
-                    || write_copy < 0
-                    || libc::dup2(read_copy, PIPE_IN) < 0
-                    || libc::dup2(write_copy, PIPE_OUT) < 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-                libc::close(read_copy);
-                libc::close(write_copy);
-                Ok(())
-            });
-        }
-        let child = command.spawn().context("start the sandboxed browser")?;
+        let browser_arguments: Vec<String> = [
+            "--headless",
+            "--no-sandbox",
+            "--remote-debugging-pipe",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--disable-sync",
+            "--hide-scrollbars",
+            "--mute-audio",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--proxy-bypass-list=<-loopback>",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([
+            format!("--proxy-server=socks5://127.0.0.{NO_LEASE_SLOT}:{RELAY_PORT}"),
+            format!("--user-data-dir={PROFILE}"),
+        ])
+        .collect();
+        let child = sandbox
+            .launch(
+                &self.install.folder(),
+                proxy.directory(),
+                &self.relay,
+                &Path::new(CHROMIUM).join(PROGRAM),
+                &browser_arguments,
+                [&child_in, &child_out],
+            )
+            .context("start the sandboxed browser")?;
         drop((child_in, child_out));
         let cdp = Cdp::new(
             pipe::Receiver::from_owned_fd(OwnedFd::from(engine_reads))?,
             pipe::Sender::from_owned_fd(OwnedFd::from(engine_writes))?,
         );
-        let mut running = Running {
-            child,
-            cdp,
-            _profile: profile,
-            _proxy: proxy,
-        };
+        let mut running = Running { child, cdp, proxy };
         let ready = tokio::time::timeout(START_LIMIT, async {
             running
                 .cdp
@@ -337,7 +330,12 @@ impl Chromium {
 }
 
 fn failed(error: anyhow::Error) -> InstallStatus {
-    InstallStatus::Failed(plain_words(&format!("{error:#}")))
+    InstallStatus::Failed(
+        error
+            .downcast::<Problem>()
+            .unwrap_or(Problem::Other)
+            .to_string(),
+    )
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -355,6 +353,11 @@ mod tests {
         let executable = installed.join(PROGRAM);
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
         fs::copy("/usr/bin/dash", &executable).unwrap();
+        fs::set_permissions(
+            directory.path().join("browser"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
         let digest = crate::agents::tree_digest(&installed).unwrap();
         let mut chromium = Chromium::with_source(
             directory.path(),
@@ -363,6 +366,7 @@ mod tests {
                 ..PINNED_CHROMIUM
             },
             Arc::new(HttpsFetch),
+            Relay::new("/nonexistent", Vec::new()),
         );
         Arc::get_mut(&mut chromium).unwrap().sandbox.bwrap = directory.path().join("missing");
         assert_eq!(

@@ -1,0 +1,168 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+#[allow(dead_code)]
+#[path = "fixtures/chromium.rs"]
+mod chromium;
+
+use chromium::FixtureArchive;
+use futures_util::FutureExt;
+use goblins_core::browser::{Chromium, InstallStatus};
+use serde_json::{Value, json};
+use std::{
+    ffi::CStr,
+    fs,
+    net::{Ipv4Addr, SocketAddr},
+    sync::Arc,
+};
+use tokio::net::TcpListener;
+
+const UNREACHABLE: &str = "Network is unreachable";
+const REFUSED: &str = "Connection refused";
+const MIB: u64 = 1024 * 1024;
+
+struct Sandboxed {
+    root: tempfile::TempDir,
+    chromium: Arc<Chromium>,
+}
+
+impl Sandboxed {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let archive = FixtureArchive::stand_in();
+        let chromium = chromium::chromium(root.path(), archive.release, archive);
+        assert_eq!(chromium.install().await, InstallStatus::Ready);
+        Self { root, chromium }
+    }
+
+    async fn probe(&self, method: &str, parameters: Value) -> Value {
+        chromium::probe(&self.chromium, method, parameters).await
+    }
+
+    async fn connect(&self, address: &str, port: u16) -> String {
+        let result = self
+            .probe("Probe.connect", json!({"host": address, "port": port}))
+            .await;
+        result["result"].as_str().unwrap().to_owned()
+    }
+}
+
+fn non_loopback_addresses() -> Vec<Ipv4Addr> {
+    let mut found = Vec::new();
+    let mut interfaces: *mut libc::ifaddrs = std::ptr::null_mut();
+    assert_eq!(unsafe { libc::getifaddrs(&mut interfaces) }, 0);
+    let mut current = interfaces;
+    while !current.is_null() {
+        let interface = unsafe { &*current };
+        let name = unsafe { CStr::from_ptr(interface.ifa_name) };
+        if !interface.ifa_addr.is_null()
+            && unsafe { (*interface.ifa_addr).sa_family } == libc::AF_INET as u16
+            && name.to_bytes() != b"lo"
+        {
+            let address = unsafe { *(interface.ifa_addr as *const libc::sockaddr_in) };
+            found.push(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)));
+        }
+        current = interface.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(interfaces) };
+    found
+}
+
+#[tokio::test]
+async fn the_browser_namespace_reaches_no_address_but_its_own_loopback() {
+    let sandboxed = Sandboxed::new().await;
+    let host_addresses = non_loopback_addresses();
+    assert!(
+        !host_addresses.is_empty(),
+        "this test needs a non-loopback address on the machine"
+    );
+    let any_interface = TcpListener::bind(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0))
+        .await
+        .unwrap();
+    let port = any_interface.local_addr().unwrap().port();
+    let engine_loopback = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let loopback_port = engine_loopback.local_addr().unwrap().port();
+
+    let mut reached = Vec::new();
+    for address in &host_addresses {
+        reached.push(sandboxed.connect(&address.to_string(), port).await);
+    }
+    for address in ["169.254.169.254", "192.0.2.1", "198.51.100.7", "100.64.0.1"] {
+        reached.push(sandboxed.connect(address, port).await);
+    }
+    let engine = sandboxed.connect("127.0.0.1", loopback_port).await;
+
+    assert!(
+        reached.iter().all(|result| result == UNREACHABLE),
+        "{reached:?}"
+    );
+    assert_eq!(engine, REFUSED);
+    assert!(
+        any_interface.accept().now_or_never().is_none(),
+        "the browser reached the host"
+    );
+    assert!(engine_loopback.accept().now_or_never().is_none());
+}
+
+#[tokio::test]
+async fn the_sandbox_has_no_new_privileges_a_syscall_filter_resource_limits_and_capped_scratch() {
+    let sandboxed = Sandboxed::new().await;
+
+    let report = sandboxed.probe("Probe.sandbox", json!({})).await;
+
+    assert_eq!(report["no_new_privs"], "1");
+    assert_eq!(report["seccomp"], "2");
+    assert_eq!(report["limits"]["Max open files"], json!(["8192", "8192"]));
+    assert_eq!(report["limits"]["Max processes"], json!(["2048", "2048"]));
+    assert_eq!(
+        report["limits"]["Max data size"],
+        json!(["8589934592", "8589934592"])
+    );
+    assert_eq!(report["limits"]["Max core file size"], json!(["0", "0"]));
+    assert_eq!(report["tmp_bytes"], 256 * MIB);
+    assert_eq!(report["profile_bytes"], 512 * MIB);
+}
+
+#[tokio::test]
+async fn a_denied_syscall_fails_with_a_permission_error_while_ordinary_ones_run() {
+    let sandboxed = Sandboxed::new().await;
+
+    let report = sandboxed.probe("Probe.sandbox", json!({})).await;
+
+    for denied in ["unshare", "keyctl", "ptrace", "mount"] {
+        assert_eq!(
+            report["syscalls"][denied],
+            json!([-1, libc::EPERM]),
+            "{denied}"
+        );
+    }
+    assert!(report["syscalls"]["getpid"][0].as_i64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn the_sandbox_shows_only_the_install_the_proxy_folder_and_a_scratch_profile() {
+    let sandboxed = Sandboxed::new().await;
+    let owner = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+    let sentinels = [
+        owner.path().join("sentinel"),
+        sandboxed.root.path().join("sentinel"),
+    ];
+    for sentinel in &sentinels {
+        fs::write(sentinel, "private").unwrap();
+    }
+
+    let report = sandboxed
+        .probe(
+            "Probe.sandbox",
+            json!({"paths": sentinels.map(|path| path.to_string_lossy().into_owned())}),
+        )
+        .await;
+    let writes = sandboxed.probe("Probe.write", json!({})).await;
+
+    assert_eq!(report["visible"], json!([]));
+    assert_eq!(report["environment"], json!(["HOME"]));
+    assert_eq!(report["home"], "/profile");
+    assert_eq!(writes["/chromium/new-file"], "Read-only file system");
+    assert_eq!(writes["/proxy/new-file"], "Read-only file system");
+    assert_eq!(writes["/profile/new-file"], "written");
+    assert_eq!(writes["/tmp/new-file"], "written");
+}

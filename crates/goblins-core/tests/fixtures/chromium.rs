@@ -7,8 +7,9 @@ use std::{
 
 use goblins_core::{
     agents::{Fetch, FetchFuture},
-    browser::ChromiumRelease,
+    browser::{Chromium, ChromiumRelease, INTERNAL_COMMAND, Relay},
 };
+use serde_json::Value;
 
 const ARCHIVE: &str = r#"
 import hashlib, pathlib, shutil, sys, sysconfig, zipfile
@@ -51,11 +52,9 @@ print(digest.hexdigest())
 "#;
 
 const STAND_IN: &str = r#"#!/chromium/python3 -S
-import base64, json, os, sys
-from pathlib import Path
-profile = Path(os.environ['HOME'])
-log = profile / 'calls.jsonl'
-(profile / 'arguments.json').write_text(json.dumps(sys.argv[1:]))
+import base64, json, os, socket, sys
+calls = []
+contexts = {}
 incoming = os.fdopen(3, 'rb', buffering=0)
 outgoing = os.fdopen(4, 'wb', buffering=0)
 picture = bytes([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]) + (400).to_bytes(2, 'big') + (640).to_bytes(2, 'big') + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
@@ -88,6 +87,74 @@ def request(session, url):
         return
     paused['r%d' % count] = (session, url)
     event(session, 'Fetch.requestPaused', {'requestId': 'r%d' % count, 'request': {'url': url}, 'resourceType': 'Document', 'frameId': 'f'})
+def through(proxy, host, port):
+    try:
+        return negotiate(proxy, host, port)
+    except OSError:
+        return {'reply': -1, 'response': ''}
+def negotiate(proxy, host, port):
+    address, number = proxy.rsplit(':', 1)
+    connection = socket.create_connection((address, int(number)), timeout=5)
+    connection.settimeout(5)
+    connection.sendall(b'\x05\x01\x00')
+    if connection.recv(2) != b'\x05\x00':
+        return {'reply': -1, 'response': ''}
+    name = host.encode()
+    connection.sendall(b'\x05\x01\x00\x03' + bytes([len(name)]) + name + int(port).to_bytes(2, 'big'))
+    answer = connection.recv(10)
+    code = answer[1] if len(answer) > 1 else -1
+    response = b''
+    if code == 0:
+        connection.sendall(('GET / HTTP/1.0\r\nHost: %s:%s\r\n\r\n' % (host, port)).encode())
+        while True:
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            response += chunk
+    connection.close()
+    return {'reply': code, 'response': response.decode('latin-1')}
+def attempt(host, port):
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+        return 'connected'
+    except socket.timeout:
+        return 'timeout'
+    except OSError as error:
+        return os.strerror(error.errno)
+def sandbox(paths):
+    import ctypes
+    status = dict(line.split(':\t') for line in open('/proc/self/status').read().splitlines() if ':\t' in line)
+    limits = {}
+    for line in open('/proc/self/limits').read().splitlines()[1:]:
+        name = line[:25].strip()
+        soft, hard = line[25:].split()[:2]
+        limits[name] = [soft, hard]
+    size = lambda path: os.statvfs(path).f_blocks * os.statvfs(path).f_frsize
+    libc = ctypes.CDLL(None, use_errno=True)
+    denied = {}
+    for name, number in (('unshare', 272), ('keyctl', 250), ('ptrace', 101), ('mount', 165)):
+        denied[name] = [libc.syscall(number, 0, 0, 0, 0), ctypes.get_errno()]
+    denied['getpid'] = [libc.syscall(39), 0]
+    return {
+        'no_new_privs': status['NoNewPrivs'].strip(),
+        'seccomp': status['Seccomp'].strip(),
+        'limits': limits,
+        'tmp_bytes': size('/tmp'),
+        'profile_bytes': size('/profile'),
+        'syscalls': denied,
+        'visible': [path for path in paths if os.path.exists(path)],
+        'environment': sorted(os.environ),
+        'home': os.environ.get('HOME'),
+    }
+def write_outside():
+    results = {}
+    for path in ('/chromium/new-file', '/proxy/new-file', '/profile/new-file', '/tmp/new-file'):
+        try:
+            open(path, 'w').write('x')
+            results[path] = 'written'
+        except OSError as error:
+            results[path] = os.strerror(error.errno)
+    return results
 def read():
     data = b''
     while True:
@@ -100,14 +167,36 @@ def read():
 while True:
     call = read()
     method, params, session = call['method'], call.get('params', {}), call.get('sessionId')
-    with log.open('a') as calls:
-        calls.write(json.dumps({'method': method, 'params': params, 'session': session}) + '\n')
+    if not method.startswith('Probe.'):
+        calls.append({'method': method, 'params': params, 'session': session})
     count += 1
     result = {}
     if method == 'Browser.getVersion':
         result = {'product': 'Stand-in/1'}
+    elif method == 'Probe.calls':
+        result = {'calls': calls}
+    elif method == 'Probe.arguments':
+        result = {'arguments': sys.argv[1:]}
+    elif method == 'Probe.contexts':
+        result = {'contexts': contexts}
+    elif method == 'Probe.pause':
+        paused['p%d' % count] = (params['session'], params['url'])
+        event(params['session'], 'Fetch.requestPaused', {'requestId': 'p%d' % count, 'request': {'url': params['url']}, 'resourceType': params['type'], 'frameId': 'f'})
+        result = {'requestId': 'p%d' % count}
+    elif method == 'Probe.through':
+        proxy = contexts[params['context']]['proxyServer'] if params.get('context') else params['proxy']
+        result = through(proxy.split('://', 1)[1], params['host'], params['port'])
+    elif method == 'Probe.connect':
+        result = {'result': attempt(params['host'], params['port'])}
+    elif method == 'Probe.sandbox':
+        result = sandbox(params.get('paths', []))
+    elif method == 'Probe.write':
+        result = write_outside()
     elif method == 'Target.createBrowserContext':
         result = {'browserContextId': 'c%d' % count}
+        contexts[result['browserContextId']] = params
+    elif method == 'Target.disposeBrowserContext':
+        contexts.pop(params['browserContextId'], None)
     elif method == 'Target.createTarget':
         result = {'targetId': 'T%d' % count}
     elif method == 'Target.attachToTarget':
@@ -118,7 +207,9 @@ while True:
     elif method == 'Fetch.enable':
         fetching.add(session)
     elif method == 'Fetch.continueRequest':
-        arrive(*paused.pop(params['requestId']))
+        pending = paused.pop(params['requestId'], None)
+        if pending and not params['requestId'].startswith('p'):
+            arrive(*pending)
     elif method == 'Fetch.failRequest':
         paused.pop(params['requestId'])
     elif method == 'Page.getNavigationHistory':
@@ -187,4 +278,46 @@ impl Fetch for FixtureArchive {
             Ok(())
         })
     }
+}
+
+pub fn relay() -> Relay {
+    match option_env!("CARGO_BIN_EXE_goblinsd") {
+        Some(engine) => Relay::new(engine, vec![INTERNAL_COMMAND.into()]),
+        None => Relay::new(
+            std::env::current_exe().unwrap(),
+            [
+                "--exact",
+                "chromium::browser_relay",
+                "--ignored",
+                "--nocapture",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ),
+    }
+}
+
+pub fn chromium(
+    state_dir: &Path,
+    release: ChromiumRelease,
+    fetch: Arc<dyn Fetch>,
+) -> Arc<Chromium> {
+    Chromium::with_source(state_dir, release, fetch, relay())
+}
+
+#[test]
+#[ignore = "the sandboxed browser starts this test binary as its relay"]
+fn browser_relay() {
+    let code = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(goblins_core::browser::run_relay())
+        .unwrap();
+    std::process::exit(code);
+}
+
+pub async fn probe(chromium: &Arc<Chromium>, method: &str, parameters: Value) -> Value {
+    let (cdp, _lease) = chromium.lease().await.unwrap();
+    cdp.call(method, parameters, None).await.unwrap()
 }

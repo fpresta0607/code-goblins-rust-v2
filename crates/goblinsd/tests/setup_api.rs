@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
 #[path = "../../goblins-core/tests/fixtures/chromium.rs"]
 mod chromium;
 
@@ -10,8 +11,8 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::AgentConfig, browser::Chromium, resources::ResourcePolicy, secrets::StoreChoice,
-    session::SessionService, workflow::WorkflowService,
+    agents::AgentConfig, resources::ResourcePolicy, secrets::StoreChoice, session::SessionService,
+    workflow::WorkflowService,
 };
 use goblinsd::{
     control::{ConnectionInfo, Control, router},
@@ -101,10 +102,10 @@ impl Fixture {
         #[cfg(target_os = "linux")]
         let browser = {
             let archive = chromium::FixtureArchive::stand_in();
-            Chromium::with_source(&service.state_dir, archive.release, archive)
+            chromium::chromium(&service.state_dir, archive.release, archive)
         };
         #[cfg(not(target_os = "linux"))]
-        let browser = Chromium::new(&service.state_dir);
+        let browser = goblins_core::browser::Chromium::new(&service.state_dir);
         let application = goblinsd::application::Application::open_with_browser(
             service.clone(),
             PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),

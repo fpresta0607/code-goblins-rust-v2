@@ -318,7 +318,7 @@ impl Application {
         machine: crate::setup::Machine,
     ) -> Result<Arc<Self>> {
         let chromium = goblins_core::browser::Chromium::new(&sessions.state_dir);
-        Self::open_with_browser(
+        Self::open_with_chromium(
             sessions,
             executable,
             origin,
@@ -330,7 +330,29 @@ impl Application {
         .await
     }
 
+    #[cfg(feature = "test-support")]
     pub async fn open_with_browser(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+        secrets: StoreChoice,
+        machine: crate::setup::Machine,
+        chromium: Arc<goblins_core::browser::Chromium>,
+    ) -> Result<Arc<Self>> {
+        Self::open_with_chromium(
+            sessions,
+            executable,
+            origin,
+            agent_config,
+            secrets,
+            machine,
+            chromium,
+        )
+        .await
+    }
+
+    async fn open_with_chromium(
         sessions: Arc<SessionService>,
         executable: PathBuf,
         origin: String,

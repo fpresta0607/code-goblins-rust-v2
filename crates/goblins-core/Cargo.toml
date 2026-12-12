@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Durable orchestration and resource scheduling over Herdr Core"
 
+[features]
+test-support = []
+
 [dependencies]
 agent-client-protocol = "=5.6.1"
 aws-lc-rs = { version = "1", default-features = false }
@@ -35,6 +38,9 @@ reqwest_mcp = { package = "reqwest", version = "0.13", default-features = false,
 rmcp = { version = "3", default-features = false, features = ["client", "server", "macros", "reqwest", "transport-io", "transport-child-process", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 
 tempfile.workspace = true
+
+[dev-dependencies]
+goblins-core = { path = ".", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }

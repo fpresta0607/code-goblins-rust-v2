@@ -1,5 +1,5 @@
 use crate::{
-    browser::{Cdp, Event, Lease},
+    browser::{Cdp, Event, Lease, Permit},
     sites::{Site, SiteService, StarterKind, loopback_address},
 };
 use anyhow::{Context, Result};
@@ -135,11 +135,20 @@ struct Tab {
     site: Option<Site>,
     own_sockets: BTreeMap<String, String>,
     seen: Option<Seen>,
+    permits: BTreeMap<String, Permit>,
 }
 
 type Seen = ((i64, i64), String);
 
 impl Tab {
+    fn allow(&mut self, lease: &Lease, site: &Site) -> Result<()> {
+        if !self.permits.contains_key(&site.address) {
+            self.permits
+                .insert(site.address.clone(), lease.allow_site(&site.address)?);
+        }
+        Ok(())
+    }
+
     fn view(&self) -> TabView {
         TabView {
             id: self.id.clone(),
@@ -300,6 +309,7 @@ impl ProjectView {
                 site: None,
                 own_sockets: BTreeMap::new(),
                 seen: None,
+                permits: BTreeMap::new(),
             });
             session
         };
@@ -341,7 +351,7 @@ impl ProjectView {
         self.cdp
             .call(
                 "Fetch.enable",
-                json!({"patterns": [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]}),
+                json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
                 page,
             )
             .await?;
@@ -356,10 +366,9 @@ impl ProjectView {
     }
 
     async fn navigate(&self, session: &str, address: &str, site: Site) -> Result<(), String> {
-        self.lease
-            .allow_site(&site.address)
-            .map_err(|error| error.to_string())?;
         if let Some(tab) = self.tabs.lock().await.by_session(session) {
+            tab.allow(&self.lease, &site)
+                .map_err(|error| error.to_string())?;
             tab.site = Some(site);
             tab.seen = None;
         }
@@ -628,8 +637,14 @@ impl ProjectView {
                 }
                 let address = event.params["request"]["url"].as_str().unwrap_or_default();
                 let mut answer = json!({"requestId": event.params["requestId"]});
-                if let Ok(site) = self.local_site(address).await {
-                    self.lease.allow_site(&site.address)?;
+                if is_inert(address) {
+                    self.cdp
+                        .call("Fetch.continueRequest", answer, Some(session))
+                        .await?;
+                } else if let Ok(site) = self.local_site(address).await {
+                    if let Some(tab) = self.tabs.lock().await.by_session(session) {
+                        tab.allow(&self.lease, &site)?;
+                    }
                     self.cdp
                         .call("Fetch.continueRequest", answer, Some(session))
                         .await?;
@@ -720,8 +735,33 @@ impl ProjectView {
         Ok(())
     }
 
+    async fn release_stopped_sites(&self) {
+        let held: Vec<(String, String)> = self
+            .tabs
+            .lock()
+            .await
+            .open
+            .iter()
+            .flat_map(|tab| {
+                tab.permits
+                    .keys()
+                    .map(|address| (tab.session.clone(), address.clone()))
+            })
+            .collect();
+        for (session, address) in held {
+            if !matches!(
+                self.sites.site_at(&self.project_id, &address).await,
+                Ok(Some(_))
+            ) && let Some(tab) = self.tabs.lock().await.by_session(&session)
+            {
+                tab.permits.remove(&address);
+            }
+        }
+    }
+
     pub async fn follow_edits(&self) -> Result<()> {
         let _following = self.following.lock().await;
+        self.release_stopped_sites().await;
         let watched: Vec<(String, Site, Option<Seen>, bool)> = self
             .tabs
             .lock()
@@ -762,6 +802,12 @@ impl ProjectView {
         }
         Ok(())
     }
+}
+
+fn is_inert(address: &str) -> bool {
+    ["data:", "blob:", "about:"].iter().any(|scheme| {
+        address.len() >= scheme.len() && address[..scheme.len()].eq_ignore_ascii_case(scheme)
+    })
 }
 
 fn same_host_and_port(left: &str, right: &str) -> bool {
@@ -883,7 +929,7 @@ impl SiteTabs {
         let context = cdp
             .call(
                 "Target.createBrowserContext",
-                json!({"disposeOnDetach": true}),
+                lease.context_parameters(),
                 None,
             )
             .await?["browserContextId"]

@@ -530,11 +530,11 @@ impl SiteService {
             "only a running site of a project is pictured"
         );
         let (cdp, lease) = self.chromium.lease().await?;
-        lease.allow_site(address)?;
+        let _permit = lease.allow_site(address)?;
         let context = cdp
             .call(
                 "Target.createBrowserContext",
-                json!({"disposeOnDetach": true}),
+                lease.context_parameters(),
                 None,
             )
             .await?["browserContextId"]

@@ -73,7 +73,7 @@ export function createSetup() {
       program("xvfb", "Xvfb", "21.1.11"),
       program("pasta", "pasta", null, { found: false, detail: "pasta was not found" }),
       program("herdr_core", "Herdr Core", "0.1.23", { detail: "requires 0.1.23", is_current: true }),
-      program("browser", "Browser", null, { found: false, detail: "The browser sandbox is unavailable. It needs working Bubblewrap and pasta" }),
+      program("browser", "Browser", null, { found: false, detail: "The browser sandbox is unavailable. It needs working Bubblewrap" }),
       program("keyring", "System keyring", "0.12.0", { detail: "found its client program secret-tool; the keyring itself was not opened" }),
     ],
     preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],

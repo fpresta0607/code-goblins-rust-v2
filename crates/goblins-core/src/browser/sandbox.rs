@@ -1,10 +1,18 @@
 use std::{
-    path::{Path, PathBuf},
+    fs::File,
+    io::{self, Seek, Write},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    path::Path,
+    path::PathBuf,
     process::Stdio,
     time::Duration,
 };
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
+use super::{
+    relay::{Launch, PROXY_DIRECTORY, RELAY_VARIABLE, Relay},
+    seccomp,
+};
 use crate::{
     agents::async_agent_process,
     harness::{bind, namespace_arguments, only_root_can_replace},
@@ -12,18 +20,25 @@ use crate::{
 
 pub(super) const CHROMIUM: &str = "/chromium";
 pub(super) const PROFILE: &str = "/profile";
+const RELAY_PROGRAM: &str = "/goblins-relay";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+const PROFILE_BYTES: u64 = 512 * 1024 * 1024;
+const TMP_BYTES: u64 = 256 * 1024 * 1024;
+const RUN_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_OPEN_FILES: u64 = 8192;
+const MAX_PROCESSES: u64 = 2048;
+const MAX_DATA_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const SECCOMP_DESCRIPTOR: i32 = 5;
+const DESCRIPTOR_SCRATCH: i32 = 10;
 
 pub(super) struct BrowserSandbox {
     pub(super) bwrap: PathBuf,
-    pub(super) pasta: PathBuf,
 }
 
 impl Default for BrowserSandbox {
     fn default() -> Self {
         Self {
             bwrap: "/usr/bin/bwrap".into(),
-            pasta: "/usr/bin/pasta".into(),
         }
     }
 }
@@ -33,97 +48,179 @@ impl BrowserSandbox {
         if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             return None;
         }
-        let trusted = |path: &Path| {
-            path.canonicalize()
-                .ok()
-                .filter(|installed| installed.is_file() && only_root_can_replace(installed))
-        };
-        let sandbox = Self {
-            bwrap: trusted(&self.bwrap)?,
-            pasta: trusted(&self.pasta)?,
-        };
+        let bwrap = self
+            .bwrap
+            .canonicalize()
+            .ok()
+            .filter(|installed| installed.is_file() && only_root_can_replace(installed))?;
+        let sandbox = Self { bwrap };
         let mut arguments = arguments();
-        mount(
+        bind(
             &mut arguments,
             Path::new("/usr/bin/printf"),
-            "/probe",
+            Path::new("/probe"),
             false,
         );
         arguments.extend(["--".into(), "/probe".into(), "ready".into()]);
-        let mut command = sandbox.command(None, arguments);
-        let result = tokio::time::timeout(
-            START_TIMEOUT,
-            command
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output(),
-        )
-        .await
-        .ok()?
-        .ok()?;
+        let probe = sandbox.spawn(arguments, &[], Stdio::piped()).ok()?;
+        let result = tokio::time::timeout(START_TIMEOUT, probe.wait_with_output())
+            .await
+            .ok()?
+            .ok()?;
         (result.status.success() && result.stdout == b"ready").then_some(sandbox)
     }
 
-    fn command(&self, proxy_port: Option<u16>, arguments: Vec<String>) -> Command {
-        let forwarding = proxy_port.map_or_else(|| "none".into(), |port| port.to_string());
-        let mut command = async_agent_process(&self.pasta);
-        command
-            .env_clear()
-            .args([
-                "--foreground",
-                "--quiet",
-                "--ipv4-only",
-                "--tcp-ports",
-                "none",
-                "--tcp-ns",
-                &forwarding,
-                "--no-udp",
-                "--no-icmp",
-                "--no-dhcp",
-                "--no-ndp",
-                "--no-ra",
-                "--no-map-gw",
-                "--",
-            ])
-            .arg(&self.bwrap)
-            .args(arguments)
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        command
-    }
-
-    pub(super) fn browser(
+    pub(super) fn launch(
         &self,
         folder: &Path,
-        profile: &Path,
-        port: u16,
+        proxy_directory: &Path,
+        relay: &Relay,
         program: &Path,
-        browser_arguments: &[&str],
-    ) -> Command {
+        browser_arguments: &[String],
+        pipes: [&OwnedFd; 2],
+    ) -> io::Result<Child> {
+        if relay.program.as_os_str().is_empty() {
+            return Err(io::Error::other("the engine program is not known"));
+        }
+        let launch = serde_json::to_string(&Launch {
+            program: program.to_string_lossy().into_owned(),
+            arguments: browser_arguments.to_vec(),
+        })?;
         let mut arguments = arguments();
-        mount(&mut arguments, folder, CHROMIUM, false);
-        mount(&mut arguments, profile, PROFILE, true);
+        bind(&mut arguments, folder, Path::new(CHROMIUM), false);
+        bind(
+            &mut arguments,
+            proxy_directory,
+            Path::new(PROXY_DIRECTORY),
+            false,
+        );
+        bind(
+            &mut arguments,
+            &relay.program,
+            Path::new(RELAY_PROGRAM),
+            false,
+        );
         arguments.extend([
             "--chdir".into(),
             CHROMIUM.into(),
             "--setenv".into(),
             "HOME".into(),
             PROFILE.into(),
+            "--setenv".into(),
+            RELAY_VARIABLE.into(),
+            launch,
             "--".into(),
-            program.to_string_lossy().into_owned(),
+            RELAY_PROGRAM.into(),
         ]);
-        arguments.extend(browser_arguments.iter().map(|value| (*value).to_owned()));
-        self.command(Some(port), arguments)
+        arguments.extend(relay.arguments.iter().cloned());
+        self.spawn(arguments, &pipes, Stdio::null())
+    }
+
+    fn spawn(
+        &self,
+        arguments: Vec<String>,
+        descriptors: &[&OwnedFd],
+        stdout: Stdio,
+    ) -> io::Result<Child> {
+        let filter = memory_file(&seccomp::program())?;
+        let mut sources: Vec<i32> = descriptors.iter().map(|fd| fd.as_raw_fd()).collect();
+        sources.push(filter.as_raw_fd());
+        let mut command: Command = async_agent_process(&self.bwrap);
+        command
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        unsafe {
+            command.pre_exec(move || {
+                let mut copies = [0; 3];
+                for (copy, source) in copies.iter_mut().zip(&sources) {
+                    *copy = libc::fcntl(*source, libc::F_DUPFD, DESCRIPTOR_SCRATCH);
+                    if *copy < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                let pipes = sources.len() - 1;
+                for (index, copy) in copies.iter().take(pipes).enumerate() {
+                    if libc::dup2(*copy, 3 + index as i32) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                if libc::dup2(copies[pipes], SECCOMP_DESCRIPTOR) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                for copy in copies.iter().take(sources.len()) {
+                    libc::close(*copy);
+                }
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                for (resource, wanted) in [
+                    (libc::RLIMIT_NOFILE, MAX_OPEN_FILES),
+                    (libc::RLIMIT_NPROC, MAX_PROCESSES),
+                    (libc::RLIMIT_DATA, MAX_DATA_BYTES),
+                    (libc::RLIMIT_CORE, 0),
+                ] {
+                    let mut current = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    if libc::getrlimit(resource as _, &mut current) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let capped = libc::rlimit {
+                        rlim_cur: wanted.min(current.rlim_max),
+                        rlim_max: wanted.min(current.rlim_max),
+                    };
+                    if libc::setrlimit(resource as _, &capped) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn();
+        drop(filter);
+        child
     }
 }
 
-fn mount(arguments: &mut Vec<String>, source: &Path, destination: &str, is_writable: bool) {
-    bind(arguments, source, Path::new(destination), is_writable);
+fn memory_file(contents: &[u8]) -> io::Result<OwnedFd> {
+    let descriptor = unsafe { libc::memfd_create(c"seccomp".as_ptr(), libc::MFD_CLOEXEC) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut file = File::from(unsafe { OwnedFd::from_raw_fd(descriptor) });
+    file.write_all(contents)?;
+    file.rewind()?;
+    Ok(OwnedFd::from(file))
 }
 
 fn arguments() -> Vec<String> {
-    let mut arguments = namespace_arguments(true);
-    arguments.extend(["--disable-userns".into(), "--clearenv".into()]);
+    let mut arguments = Vec::new();
+    let mut inherited = namespace_arguments(true).into_iter();
+    while let Some(argument) = inherited.next() {
+        if argument == "--tmpfs" {
+            let path = inherited.next().unwrap_or_default();
+            let cap = if path == "/tmp" { TMP_BYTES } else { RUN_BYTES };
+            arguments.extend(["--size".into(), cap.to_string(), argument, path]);
+        } else {
+            arguments.push(argument);
+        }
+    }
+    arguments.extend([
+        "--disable-userns".into(),
+        "--unshare-net".into(),
+        "--unshare-cgroup-try".into(),
+        "--clearenv".into(),
+        "--seccomp".into(),
+        SECCOMP_DESCRIPTOR.to_string(),
+        "--size".into(),
+        PROFILE_BYTES.to_string(),
+        "--tmpfs".into(),
+        PROFILE.into(),
+    ]);
     for path in [
         "/lib/x86_64-linux-gnu",
         "/usr/lib/x86_64-linux-gnu",
@@ -135,105 +232,8 @@ fn arguments() -> Vec<String> {
         "/usr/share/fonts",
     ] {
         if Path::new(path).exists() {
-            mount(&mut arguments, Path::new(path), path, false);
+            bind(&mut arguments, Path::new(path), Path::new(path), false);
         }
     }
     arguments
-}
-
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod tests {
-    use super::*;
-    use std::fs;
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-    };
-
-    #[tokio::test]
-    async fn the_real_sandbox_mounts_only_the_install_and_profile_and_forwards_one_port() {
-        let owner = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let install = root.path().join("install");
-        let profile = root.path().join("profile");
-        let project = root.path().join("project");
-        let engine = root.path().join("engine");
-        for folder in [&install, &profile, &project, &engine] {
-            fs::create_dir(folder).unwrap();
-        }
-        let files = [
-            owner.path().join("sentinel"),
-            project.join("sentinel"),
-            engine.join("sentinel"),
-        ];
-        for file in &files {
-            fs::write(file, "private").unwrap();
-            assert_eq!(fs::read_to_string(file).unwrap(), "private");
-        }
-        fs::copy("/usr/bin/bash", install.join("stand-in")).unwrap();
-        let sandbox = BrowserSandbox::default()
-            .ready()
-            .await
-            .expect("Bubblewrap and pasta");
-        let allowed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let private = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = allowed.local_addr().unwrap().port();
-        let private_port = private.local_addr().unwrap().port();
-        let exchange = tokio::spawn(async move {
-            let (mut client, _) = allowed.accept().await.unwrap();
-            let mut word = [0; 5];
-            client.read_exact(&mut word).await.unwrap();
-            assert_eq!(&word, b"hello");
-            client.write_all(b"site\n").await.unwrap();
-        });
-        let script = r#"
-set -eu
-for file in "$1" "$2" "$3"; do
-    test ! -e "$file"
-    if (read -r < "$file") 2>/dev/null; then exit 1; fi
-done
-test -z "${E07_OWNER_VALUE:-}"
-test "$HOME" = /profile
-if (echo modified > /chromium/sentinel) 2>/dev/null; then exit 1; fi
-echo profile > /profile/sentinel
-if (echo denied > "/dev/tcp/127.0.0.1/$5") 2>/dev/null; then exit 1; fi
-exec 9<>"/dev/tcp/127.0.0.1/$4"
-printf hello >&9
-IFS= read -r word <&9
-test "$word" = site
-printf verified
-"#;
-        let mut command = sandbox.browser(
-            &install,
-            &profile,
-            port,
-            Path::new("/chromium/stand-in"),
-            &[
-                "-c",
-                script,
-                "stand-in",
-                files[0].to_str().unwrap(),
-                files[1].to_str().unwrap(),
-                files[2].to_str().unwrap(),
-                &port.to_string(),
-                &private_port.to_string(),
-            ],
-        );
-        let output = tokio::time::timeout(
-            START_TIMEOUT,
-            command.env("E07_OWNER_VALUE", "outside").output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(output.stdout, b"verified", "{output:?}");
-        assert!(output.status.success(), "{output:?}");
-        exchange.await.unwrap();
-        assert!(!install.join("sentinel").exists());
-        assert_eq!(
-            fs::read_to_string(profile.join("sentinel")).unwrap(),
-            "profile\n"
-        );
-    }
 }

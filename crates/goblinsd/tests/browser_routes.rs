@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+#[allow(dead_code)]
 #[path = "../../goblins-core/tests/fixtures/chromium.rs"]
 mod chromium;
 
@@ -77,7 +78,7 @@ impl Fixture {
         .unwrap();
         let chromium = if is_installed {
             let archive = FixtureArchive::stand_in();
-            let chromium = Chromium::with_source(&service.state_dir, archive.release, archive);
+            let chromium = chromium::chromium(&service.state_dir, archive.release, archive);
             assert_eq!(chromium.install().await, InstallStatus::Ready);
             chromium
         } else {

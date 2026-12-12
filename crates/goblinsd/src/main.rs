@@ -54,6 +54,8 @@ enum Command {
     InternalAgentLogin { descriptor: PathBuf },
     #[command(hide = true)]
     InternalOpenLink { link: String },
+    #[command(hide = true, name = "internal-browser-relay")]
+    InternalBrowserRelay,
     /// Serve project-scoped MCP over stdio using a private bridge descriptor.
     Mcp {
         #[arg(long)]
@@ -502,6 +504,9 @@ async fn main() -> Result<()> {
         Command::InternalOpenLink { link } => {
             return Ok(goblins_core::agents::hand_out_link(link)?);
         }
+        Command::InternalBrowserRelay => {
+            std::process::exit(goblins_core::browser::run_relay().await?);
+        }
         Command::Mcp { bridge } => {
             // A provider's terminal interrupt also reaches pipe-based MCP
             // children in its foreground group. The provider controls this
@@ -527,6 +532,7 @@ async fn main() -> Result<()> {
         | Command::InternalHarnessInteractive { .. }
         | Command::InternalAgentLogin { .. }
         | Command::InternalOpenLink { .. }
+        | Command::InternalBrowserRelay
         | Command::AcpRegistry
         | Command::AcpProbe { .. }
         | Command::AcpQualify { .. }
