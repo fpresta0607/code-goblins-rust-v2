@@ -10,6 +10,7 @@ const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
 const MAX_PICTURE_SIDE = 8192;
 const MAX_PICTURE_AREA = 32_000_000;
 const PICTURE_TYPES: readonly string[] = ["image/png", "image/jpeg"];
+const PROJECT_PICTURE_TYPES = [...PICTURE_TYPES, "image/gif", "image/webp"];
 
 const fileContentSchema = z.object({ path: z.string().min(1), content: z.string(), sha256 });
 export type FileContent = z.infer<typeof fileContentSchema>;
@@ -64,7 +65,7 @@ export function isPictureSize(width: number, height: number): boolean {
   return Number.isInteger(width) && Number.isInteger(height) && width >= 1 && height >= 1 && width <= MAX_PICTURE_SIDE && height <= MAX_PICTURE_SIDE && width * height <= MAX_PICTURE_AREA;
 }
 
-export async function readPicture(token: string, path: string, signal?: AbortSignal): Promise<Picture> {
+export async function readPicture(token: string, path: string, signal?: AbortSignal, types = PICTURE_TYPES): Promise<Picture> {
   if (!token) throw new Error("Open Home from the running Goblins controller.");
   const response = await fetch(`/v2${path}`, { signal, cache: "no-store", redirect: "error", headers: { "X-Goblins-Token": token } });
   if (!response.ok) {
@@ -74,7 +75,7 @@ export async function readPicture(token: string, path: string, signal?: AbortSig
   const width = Number(response.headers.get("x-goblins-image-width"));
   const height = Number(response.headers.get("x-goblins-image-height"));
   const digest = response.headers.get("x-goblins-sha256") ?? "";
-  if (!PICTURE_TYPES.includes(response.headers.get("content-type") ?? "") || !sha256.safeParse(digest).success || !isPictureSize(width, height)) {
+  if (!types.includes(response.headers.get("content-type") ?? "") || !sha256.safeParse(digest).success || !isPictureSize(width, height)) {
     throw new Error("The controller returned a picture this screen does not understand.");
   }
   const blob = await response.blob();
@@ -90,7 +91,7 @@ export function createProjectClient(token: string) {
 
   return {
     file: (projectId: string, path: string, signal?: AbortSignal) => read(fileContentSchema, `${project(projectId)}/file?path=${segment(path)}`, signal),
-    picture: (projectId: string, path: string, signal?: AbortSignal) => readPicture(token, `${project(projectId)}/image?path=${segment(path)}`, signal),
+    picture: (projectId: string, path: string, signal?: AbortSignal) => readPicture(token, `${project(projectId)}/image?path=${segment(path)}`, signal, PROJECT_PICTURE_TYPES),
     changes: (projectId: string, signal?: AbortSignal) => read(changesSchema, `${project(projectId)}/changes`, signal),
     gates: async (projectId: string, signal?: AbortSignal) => (await read(z.object({ gates: z.array(gateSchema) }), `${project(projectId)}/gates`, signal)).gates,
     commit: async (projectId: string, input: CommitInput) => (await write(z.object({ commit: commitRecordSchema }), `${project(projectId)}/commit`, input)).commit,

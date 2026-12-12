@@ -3,7 +3,7 @@ import { TurnObservationPool, type TurnSnapshot } from "./shared-turn-observatio
 import type { ChatEvent, ChatTurn, WorkspaceClient } from "./workspace-api";
 
 const pools = new WeakMap<WorkspaceClient,TurnObservationPool<ChatEvent>>();
-const empty: TurnSnapshot<ChatEvent> = {events:[],error:""};
+const empty: TurnSnapshot<ChatEvent> = {events:[],error:"",isComplete:false};
 function pool(api: WorkspaceClient) {
   let value = pools.get(api);
   if (!value) { value = new TurnObservationPool(); pools.set(api,value); }
