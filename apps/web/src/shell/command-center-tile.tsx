@@ -8,6 +8,7 @@ import { CommandCenterPanel } from "../ui/cards/command-center-panel";
 import { emptyPanel } from "../ui/empty-panels";
 import { EmptyState } from "../ui/empty-state";
 import { ApprovalDecisionCard } from "./approval-decision-card";
+import { BudgetDecisionCard } from "./budget-decision-card";
 import { CommandCenterTrain } from "./command-center-train";
 import type { DecisionPager } from "./decision-pager";
 import { trainGroups } from "./merge-train-model";
@@ -94,6 +95,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
             {current?.kind === "sign-in" && <SignInDecisionCard key={current.id} decision={current} pager={pager} />}
             {current?.kind === "key" && <KeyDecisionCard key={current.id} decision={current} pager={pager} />}
             {current?.kind === "elicitation" && <ElicitationDecisionCard key={current.id} decision={current} pager={pager} />}
+            {current?.kind === "budget" && <BudgetDecisionCard key={current.id} decision={current} pager={pager} tileId={tileId} />}
             {current?.kind === "unreadable" && <UnreadableDecisionCard key={current.id} decision={current} pager={pager} />}
             {(failure || leftFailure) && <StatusLine tone="danger" text={failure || leftFailure} />}
             {decisions.modelError && !decisions.error && <StatusLine tone="danger" text={decisions.modelError} />}

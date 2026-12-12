@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecisionModelLink, ModelCard } from "./decision-model-api";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
-import type { EventCard, ElicitationAnswer, ElicitationCard, KeyCard, OwnerCard, OwnerCardsClient, SignInCard, UnreadableCard } from "./owner-cards-api";
+import type { BudgetCard, EventCard, ElicitationAnswer, ElicitationCard, KeyCard, OwnerCard, OwnerCardsClient, SignInCard, UnreadableCard } from "./owner-cards-api";
 import type { LandingNeed } from "./shell/merge-train-model";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
@@ -57,6 +57,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   const signIns: readonly SignInCard[] = useMemo(() => allOwnerCards.filter((card): card is SignInCard => card.kind === "sign_in"), [allOwnerCards]);
   const keys: readonly KeyCard[] = useMemo(() => allOwnerCards.filter((card): card is KeyCard => card.kind === "key"), [allOwnerCards]);
   const elicitations: readonly ElicitationCard[] = useMemo(() => allOwnerCards.filter((card): card is ElicitationCard => card.kind === "elicitation"), [allOwnerCards]);
+  const budgets: readonly BudgetCard[] = useMemo(() => allOwnerCards.filter((card): card is BudgetCard => card.kind === "budget_spent"), [allOwnerCards]);
   const unreadables: readonly UnreadableCard[] = useMemo(() => allOwnerCards.filter((card): card is UnreadableCard => card.kind === "unreadable"), [allOwnerCards]);
   const events = useMemo(() => allOwnerCards.filter((card): card is EventCard => ["review", "shipped", "update_ready", "ceo_stopped"].includes(card.kind)), [allOwnerCards]);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -65,7 +66,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
   const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, signIns, keys, elicitations, unreadables, events }, Date.now()) : []), [value, modelValue, landings, signIns, keys, elicitations, unreadables, events]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, signIns, keys, elicitations, budgets, unreadables, events }, Date.now()) : []), [value, modelValue, landings, signIns, keys, elicitations, budgets, unreadables, events]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);

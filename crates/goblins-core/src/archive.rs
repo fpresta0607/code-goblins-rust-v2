@@ -1126,6 +1126,23 @@ pub(crate) fn protected_because(
             return Ok(Some("an open quest follows its quest"));
         }
         if is(
+            "WITH RECURSIVE lineage(id) AS (
+                SELECT id FROM autonomous_tasks_v1 INDEXED BY archive_unsettled_tasks_v1
+                WHERE json_extract(stored,'$.record.cleanup')<>'removed'
+                UNION
+                SELECT json_extract(t.stored,'$.spec.tiering.parent')
+                FROM lineage JOIN autonomous_tasks_v1 t ON t.id=lineage.id
+                WHERE json_extract(t.stored,'$.spec.tiering.parent') IS NOT NULL
+                UNION
+                SELECT predecessor.value
+                FROM lineage JOIN autonomous_tasks_v1 t ON t.id=lineage.id,
+                     json_each(t.stored,'$.predecessors') predecessor
+             ) SELECT EXISTS(SELECT 1 FROM lineage WHERE id=?1)",
+            task,
+        )? {
+            return Ok(Some("a live quest depends on its checking tier"));
+        }
+        if is(
             "SELECT EXISTS(SELECT 1 FROM merge_train_v1 WHERE task_id=?1
                AND state NOT IN ('failed','removed') AND state NOT IN ('landed','cleaned_up'))",
             task,

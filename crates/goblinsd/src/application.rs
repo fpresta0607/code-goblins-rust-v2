@@ -251,6 +251,8 @@ pub struct TaskRequest {
     pub class: Option<TaskClass>,
     #[serde(default)]
     pub tier_floor: Option<CheckingTier>,
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 impl TaskAgent {
     fn automatic(&self) -> bool {
@@ -769,7 +771,17 @@ impl Application {
                         )),
                     },
                     None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
-                        Ok(request) => self.create_task(request).await,
+                        Ok(request) => {
+                            self.create_task_with_predecessors(
+                                request,
+                                dispatch
+                                    .after
+                                    .into_iter()
+                                    .map(|stage| stage.task_id)
+                                    .collect(),
+                            )
+                            .await
+                        }
                         Err(error) => Err(error.into()),
                     },
                 }
@@ -873,6 +885,15 @@ impl Application {
         &self,
         request: TaskRequest,
     ) -> Result<goblins_core::tasks::TaskRecord> {
+        self.create_task_with_predecessors(request, Vec::new())
+            .await
+    }
+
+    async fn create_task_with_predecessors(
+        &self,
+        request: TaskRequest,
+        predecessors: Vec<String>,
+    ) -> Result<goblins_core::tasks::TaskRecord> {
         let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
         let skills = freeze_skills(policy.as_ref(), &request.project_id, &request.skills)?;
         let auto_worker = request.worker.automatic();
@@ -897,6 +918,15 @@ impl Application {
             .unwrap_or_default();
         let creation_classes: Vec<TaskClass> =
             request.class.into_iter().chain(asked.class).collect();
+        let parent_tier = self
+            .tasks
+            .lineage_tier(
+                &request.project_id,
+                request.parent.as_deref(),
+                &predecessors,
+            )
+            .await?
+            .map(|(_, tier)| tier);
         let settled = settle(Settling {
             rules,
             declared: request.class,
@@ -906,7 +936,7 @@ impl Application {
                 rules.class,
                 &creation_classes,
                 &request.touches,
-                request.tier_floor,
+                request.tier_floor.max(parent_tier),
                 &risk_paths,
             )
             .tier,
@@ -1044,26 +1074,30 @@ impl Application {
             touches: request.touches,
             floor: request.tier_floor,
             risk_paths,
+            parent: request.parent,
         };
         self.tasks
-            .create(CreateTask {
-                id: request.id,
-                project_id: request.project_id,
-                title: request.title,
-                instruction: request.instruction,
-                base: request.base,
-                worker,
-                reviewer,
-                implementer,
-                repairer,
-                adversary,
-                adversary_unresolved,
-                skills,
-                routing,
-                gate,
-                repair_budget: request.repair_budget,
-                tiering,
-            })
+            .create_with_predecessors(
+                CreateTask {
+                    id: request.id,
+                    project_id: request.project_id,
+                    title: request.title,
+                    instruction: request.instruction,
+                    base: request.base,
+                    worker,
+                    reviewer,
+                    implementer,
+                    repairer,
+                    adversary,
+                    adversary_unresolved,
+                    skills,
+                    routing,
+                    gate,
+                    repair_budget: request.repair_budget,
+                    tiering,
+                },
+                predecessors,
+            )
             .await
     }
 }
