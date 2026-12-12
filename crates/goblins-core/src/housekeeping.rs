@@ -1115,9 +1115,15 @@ fn record(
         (Action::Purge { unit }, Outcome::Refused(why), Some(kind)) => {
             log(db, unit, kind.name(), "held", why, None, now_ms)
         }
-        (Action::Archive { .. }, Outcome::Held { unit, why, .. }, _) => {
-            log(db, unit, "tasks", "held", why, None, now_ms)
-        }
+        (Action::Archive { .. }, Outcome::Held { unit, why, .. }, _) => log(
+            db,
+            unit,
+            unit.split('/').next().unwrap_or("tasks"),
+            "held",
+            why,
+            None,
+            now_ms,
+        ),
         (
             Action::Remove {
                 unit,

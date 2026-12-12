@@ -7,10 +7,14 @@ use super::{
     AgentFailure, AgentService, AgentState, AgentStatus, Event, FIRST_ACCOUNT, FailureCategory,
     Result, TurnOutcome, life, safe_id,
 };
-use crate::harness::{FinishedTurn, TurnAccount};
-use rusqlite::params;
-use serde::Serialize;
+use crate::{
+    harness::{FinishedTurn, TurnAccount, TurnPosition, TurnRecord},
+    state::StateError,
+};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 /// One entry of an agent's journal.
 #[derive(Debug, Clone, Serialize)]
@@ -20,6 +24,71 @@ pub struct AgentEvent {
     pub kind: String,
     pub data: Value,
     pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct TurnsSeen {
+    pub(super) updated_at_ms: i64,
+    pub(super) chat_id: String,
+    pub(super) turn_id: String,
+}
+
+#[derive(Deserialize)]
+struct EndedTurn {
+    record: TurnRecord,
+    #[serde(default)]
+    account: TurnAccount,
+}
+
+const ENDED: &str = "SELECT t.chat_id,t.ordinal,t.id,t.stored,
+       COALESCE(json_extract(t.stored,'$.program'),json_extract(c.stored,'$.spec.executable')) AS program,
+       json_extract(t.stored,'$.record.updated_at_ms') AS updated_at_ms
+     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
+     WHERE (json_extract(t.stored,'$.record.failure') IS NOT NULL OR json_extract(t.stored,'$.record.state')='completed')";
+
+fn ended_turns_after(
+    db: &Connection,
+    after: &TurnsSeen,
+    limit: i64,
+) -> std::result::Result<Vec<FinishedTurn>, StateError> {
+    let mut statement = db.prepare_cached(&format!(
+        "SELECT chat_id,ordinal,stored,program FROM (
+           SELECT * FROM ({ENDED} AND json_extract(t.stored,'$.record.updated_at_ms')=?1
+             AND (t.chat_id,t.id)>(?2,?3) ORDER BY t.chat_id,t.id LIMIT ?4)
+           UNION ALL
+           SELECT * FROM ({ENDED} AND json_extract(t.stored,'$.record.updated_at_ms')>?1
+             ORDER BY json_extract(t.stored,'$.record.updated_at_ms'),t.chat_id,t.id LIMIT ?4))
+         ORDER BY updated_at_ms,chat_id,id LIMIT ?4"
+    ))?;
+    let rows = statement
+        .query_map(
+            params![after.updated_at_ms, after.chat_id, after.turn_id, limit],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(chat_id, ordinal, stored, program)| {
+            let turn: EndedTurn = serde_json::from_str(&stored)?;
+            Ok(FinishedTurn {
+                position: TurnPosition {
+                    updated_at_ms: turn.record.updated_at_ms,
+                    chat_id,
+                    ordinal,
+                },
+                turn_id: turn.record.id,
+                executable: program.map(PathBuf::from).unwrap_or_default(),
+                account: turn.account,
+                failure: turn.record.failure,
+            })
+        })
+        .collect()
 }
 
 impl AgentService {
@@ -127,8 +196,17 @@ impl AgentService {
     /// and take an agent out of routing when the reason means it cannot work.
     async fn observe_turns(&self) -> Result<()> {
         let mut seen = self.turns_seen_until.lock().await;
-        for turn in self.chats.finished_turns(&seen).await? {
-            seen.clone_from(&turn.position);
+        let after = seen.clone();
+        let finished = self
+            .store
+            .call(move |db, _| ended_turns_after(db, &after, 256))
+            .await?;
+        for turn in finished {
+            *seen = TurnsSeen {
+                updated_at_ms: turn.position.updated_at_ms,
+                chat_id: turn.position.chat_id.clone(),
+                turn_id: turn.turn_id.clone(),
+            };
             let Ok(inside) = turn.executable.strip_prefix(&self.directory) else {
                 continue;
             };
@@ -219,5 +297,123 @@ impl AgentService {
         self.probe_when_due(status).await?;
         self.finish_update(&status.id).await?;
         self.finish_login(&status.id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::StateStore;
+
+    fn ended(db: &Connection, chat: &str, turn: &str, ordinal: i64, at: i64) {
+        db.execute(
+            "INSERT OR IGNORE INTO harness_chats(id,stored) VALUES(?1,'{\"spec\":{\"executable\":\"/agents/fixture/1/run\"}}')",
+            [chat],
+        )
+        .unwrap();
+        let record = json!({"record": {"id": turn, "session_id": "session", "state": "completed", "text": "",
+            "provider_session_id": null, "exit_code": 0, "error": null, "created_at_ms": at, "updated_at_ms": at}});
+        db.execute(
+            "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
+            params![chat, turn, ordinal, record.to_string()],
+        )
+        .unwrap();
+    }
+
+    async fn look(store: &StateStore, after: &TurnsSeen, limit: i64) -> Vec<FinishedTurn> {
+        let after = after.clone();
+        store
+            .call(move |db, _| ended_turns_after(db, &after, limit))
+            .await
+            .unwrap()
+    }
+
+    fn seen(turn: &FinishedTurn) -> TurnsSeen {
+        TurnsSeen {
+            updated_at_ms: turn.position.updated_at_ms,
+            chat_id: turn.position.chat_id.clone(),
+            turn_id: turn.turn_id.clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_tied_in_time_with_the_last_one_seen_is_read_after_its_ordinal_is_lowered() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = StateStore::open(directory.path().join("state.sqlite3")).unwrap();
+        store
+            .call(|db, _| {
+                ended(db, "ceo", "turn-a", 7, 1_000);
+                ended(db, "ceo", "turn-b", 8, 1_000);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let first = look(&store, &TurnsSeen::default(), 1).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].turn_id, "turn-a");
+        assert_eq!(first[0].position.ordinal, 7);
+        assert_eq!(
+            first[0].executable,
+            std::path::Path::new("/agents/fixture/1/run")
+        );
+        store
+            .call(|db, _| {
+                db.execute(
+                    "UPDATE harness_turns SET ordinal=-1-ordinal WHERE chat_id='ceo'",
+                    [],
+                )?;
+                db.execute(
+                    "UPDATE harness_turns SET ordinal=CASE id WHEN 'turn-b' THEN 0 ELSE 1 END WHERE chat_id='ceo'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let second = look(&store, &seen(&first[0]), 256).await;
+
+        assert_eq!(
+            second
+                .iter()
+                .map(|turn| (turn.turn_id.as_str(), turn.position.ordinal))
+                .collect::<Vec<_>>(),
+            [("turn-b", 0)]
+        );
+        assert!(look(&store, &seen(&second[0]), 256).await.is_empty());
+    }
+
+    async fn steps_of_a_look_behind(finished: usize) -> u64 {
+        let directory = tempfile::tempdir().unwrap();
+        let store = StateStore::open(directory.path().join("state.sqlite3")).unwrap();
+        store
+            .call(move |db, _| {
+                for number in 0..finished {
+                    ended(db, &format!("finished-{number}"), "turn", 0, number as i64);
+                }
+                ended(db, "latest", "turn", 0, 1_000_000);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let after = TurnsSeen {
+            updated_at_ms: 1_000_000,
+            chat_id: "latest".into(),
+            turn_id: "turn".into(),
+        };
+        let before = store.steps();
+        assert!(look(&store, &after, 256).await.is_empty());
+        store.steps() - before
+    }
+
+    #[tokio::test]
+    async fn a_look_reads_no_turn_that_finished_before_the_last_one_seen() {
+        let few = steps_of_a_look_behind(100).await;
+        let many = steps_of_a_look_behind(5_000).await;
+
+        assert!(
+            many <= few + 64,
+            "SQLite steps of a look behind 100 and 5000 older turns: {few}, {many}"
+        );
     }
 }
