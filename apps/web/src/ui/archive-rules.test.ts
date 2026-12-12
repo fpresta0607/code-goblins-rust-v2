@@ -14,6 +14,7 @@ import {
   kindsWithMore,
   monthTitle,
   turnLine,
+  turnReply,
   turnText,
   withPage,
 } from "./archive-rules.ts";
@@ -78,6 +79,15 @@ test("each message shows its text and how and when its turn ended", () => {
   assert.equal(turnLine(failed, "UTC"), "failed, Nov 4, 2026, 1:00 PM");
   assert.equal(turnLine({ id: "t", state: "cancelled" }), "stopped");
   assert.equal(turnText({ id: "t", state: "completed", text: "  " }), null);
+});
+
+test("each message shows the agent's reply under it in order, with the engine's word on what was cut", () => {
+  const [done, failed] = ARCHIVED_CHAT.turns;
+  assert.deepEqual(turnReply(ARCHIVED_CHAT, done), { messages: ARCHIVED_CHAT.replies[0].messages, cut: null });
+  assert.deepEqual(turnReply(ARCHIVED_CHAT, failed), { messages: [], cut: ARCHIVED_CHAT.replies[1].cut });
+  assert.deepEqual(turnReply({ ...ARCHIVED_CHAT, replies: [{ turn_id: done.id, messages: ["  Done.\n", " "] }] }, done), { messages: ["Done."], cut: null });
+  assert.equal(turnReply({ ...ARCHIVED_CHAT, replies: [{ turn_id: done.id, messages: [" "] }] }, done), null);
+  assert.equal(turnReply({ ...ARCHIVED_CHAT, replies: [] }, done), null);
 });
 
 test("only months before the current one can be deleted, as the engine allows", () => {

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Icon } from "../../Icon";
-import type { Archived, ArchivedUnit } from "../../settings-api";
+import type { Archived, ArchivedTurn, ArchivedUnit } from "../../settings-api";
 import {
   archivedTitle,
   archiveDetail,
@@ -10,6 +10,7 @@ import {
   deleteConfirmText,
   isOpenUnit,
   turnLine,
+  turnReply,
   turnText,
   type ArchiveListing,
   type ArchiveRef,
@@ -131,11 +132,28 @@ function ArchivedMessages({ archived, timeZone }: { archived: Archived; timeZone
               <p className={turnText(turn) === null ? "text-muted" : "whitespace-pre-wrap wrap-anywhere"}>{turnText(turn) ?? "Empty message"}</p>
               <span className="text-xs text-muted">{turnLine(turn, timeZone)}</span>
               {turn.error && <span className="text-xs text-danger wrap-anywhere">{turn.error}</span>}
+              <ArchivedReply archived={archived} turn={turn} />
             </li>
           ))}
         </ol>
       )}
     </>
+  );
+}
+
+function ArchivedReply({ archived, turn }: { archived: Archived; turn: ArchivedTurn }) {
+  const reply = turnReply(archived, turn);
+  if (reply === null) return null;
+  return (
+    <div role="group" aria-label="Reply" className="grid gap-1 pt-1">
+      <span className="text-xs text-muted">Reply</span>
+      {reply.messages.map((message, index) => (
+        <p key={index} className="whitespace-pre-wrap wrap-anywhere">
+          {message}
+        </p>
+      ))}
+      {reply.cut && <span className="text-xs text-muted wrap-anywhere">{reply.cut}</span>}
+    </div>
   );
 }
 

@@ -60,7 +60,8 @@ These pictures show sample data from the test fixture controller, captured from 
 
 ### Agents and keys
 
-- **Agents from the registry**: Settings, Agents, More agents installs an agent from the ACP agent registry into a folder of its own, and the engine probes each new agent and gives it no quest until the probe passes.
+- **Agents from the registry**: Settings, Agents, More agents installs an agent in its own folder and probes it to see what it can do.
+  A passing probe lets the engine assign work, but it does not show that the agent can finish a quest.
 - **Agent sign-in**: Sign in uses the methods the agent itself reports, either finishing in a terminal tile that runs the agent's own login or offering the https sign-in address the agent gives to open in your browser.
 - **Provider keys**: a key entered once under Settings, Keys is stored encrypted, is never shown again, and signs in each installed agent that reads that provider's key once a probe with the key passes.
 - **Plan limits**: the Usage tile shows when a plan is at its limit and when it resets, only as its provider reports it.
@@ -121,10 +122,10 @@ Your machine will be its first live run.
 
 Install **Codex**, the registry's `codex-acp` entry ("ACP adapter for OpenAI's coding assistant"), the same way.
 It installs from npm (`@agentclientprotocol/codex-acp`) inside Ubuntu with package scripts turned off, and it is probed before any work.
-Sign in works as for Claude Agent, with the methods Codex reports, and nothing in this build is specific to a ChatGPT sign-in or a device code.
+Sign in offers the methods Codex reports, with no special handling for a ChatGPT sign-in or a device code.
 The only key it reads is `OPENAI_API_KEY`, so a saved OpenAI key signs it in per use while it still needs a sign-in.
-The release contract qualifies Claude Code, Codex and Pi live for 2.0.
-This build has no qualified state yet, so Codex, like every agent, is given work once its probe passes.
+The 2.0 release requires a live run for Claude Code, Codex and Pi, and none has a recorded pass yet.
+In this build Codex can be given work once its probe passes.
 Your machine will be its first live run.
 
 ### Pi with an OpenRouter key
@@ -134,7 +135,7 @@ Save your OpenRouter key in Settings, Keys: press Add key on the OpenRouter row,
 On Windows the engine keeps keys in its own owner-only encrypted file inside Ubuntu and never in the Linux keyring, and the app never shows a saved key again.
 Saving the key probes each installed agent that reads `OPENROUTER_API_KEY` and still needs a sign-in, Pi among them, with the key.
 When that probe passes, the engine records that the key signs in Pi, the OpenRouter row says so, and Pi's sessions start with the key in their environment.
-Installing Pi after saving the key works too, because when an agent's first probe asks for a sign-in, the engine tries the saved keys.
+If you install Pi after saving the key, the engine tries the saved keys when the first probe asks for a sign-in.
 If Pi's probe passes without asking for a sign-in, the key is not linked to it, so check that the OpenRouter row lists Pi.
 Where `goblinsd` is on your path, as in a source build, `goblinsd --state-dir <state folder> key save openrouter` does the same from a terminal: it asks for the key at a prompt that hides what you type, saves it through the running engine and prints which agents it signs in.
 On Windows the desktop app does not put `goblinsd` on the path inside Ubuntu, so use Settings there.

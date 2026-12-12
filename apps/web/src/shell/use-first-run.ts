@@ -9,6 +9,9 @@ import type { CeoBinding, Project, WorkspaceClient } from "../workspace-api";
 import { ceoRunners, machineLoadable, setupAgents, type FirstRunStep, type SetupAgents } from "./first-run-cards";
 import { useProjectFolders } from "./use-project-folders";
 
+const INSTALL_PROGRESS = "Installing";
+const PARTS_PROGRESS = "Downloading, checking its SHA-256 and installing";
+
 type FirstRunSources = {
   token: string;
   api: WorkspaceClient;
@@ -25,6 +28,7 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
   const setupClient = useMemo(() => createSetupClient(token), [token]);
   const [step, setStep] = useState<FirstRunStep>("machine");
   const [hasPressedInstall, setPressedInstall] = useState(false);
+  const [partsAttempt, setPartsAttempt] = useState(0);
   const [chosenProjectId, setChosenProjectId] = useState<string | null>(null);
   const [runnerId, setRunnerId] = useState<string | null>(null);
   const [isMoreOpen, setMoreOpen] = useState(false);
@@ -106,6 +110,23 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
     });
   };
 
+  const installParts = () => {
+    setPressedInstall(true);
+    void operation.press({ key: `machine-parts:${partsAttempt}`, scope: "machine" }, async (operationId) => {
+      let answer: Awaited<ReturnType<typeof setupClient.installParts>>;
+      try {
+        answer = await setupClient.installParts(operationId);
+      } catch (error) {
+        setup.reload();
+        throw new Error(`Download failed: ${failureMessage(error)}`);
+      }
+      setup.replace(answer.report);
+      if (answer.prepared.outcome === "installed") return;
+      setPartsAttempt((attempt) => attempt + 1);
+      throw new Error(`Not installed: ${answer.prepared.reason}`);
+    });
+  };
+
   const failureOn = (shown: FirstRunStep) => (operation.failure?.scope === shown ? operation.failure.message : undefined);
   const projectsView = useProjectFolders({
     token,
@@ -145,8 +166,10 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
     step: shownStep,
     go: setStep,
     machine,
-    isInstalling: operation.busy?.key === "machine-install",
+    isInstalling: operation.busy?.key === "machine-install" || (operation.busy?.key.startsWith("machine-parts:") ?? false),
+    progress: operation.busy?.key.startsWith("machine-parts:") ? PARTS_PROGRESS : INSTALL_PROGRESS,
     install,
+    installParts,
     reloadMachine: setup.reload,
     agents,
     signInSteps: signIn.steps,

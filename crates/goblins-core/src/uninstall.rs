@@ -88,14 +88,55 @@ struct Stopped {
     projects: Arc<ProjectService>,
 }
 
+struct Engine<'a> {
+    state_dir: &'a Path,
+    store: &'a StateStore,
+    projects: &'a ProjectService,
+}
+
+impl Stopped {
+    fn engine(&self) -> Engine<'_> {
+        Engine {
+            state_dir: &self.controller.state_dir,
+            store: &self.store,
+            projects: &self.projects,
+        }
+    }
+}
+
+impl Plan {
+    pub fn install_dir(&self) -> Option<&Path> {
+        self.install_dir.as_deref()
+    }
+}
+
 pub async fn plan(request: &Request) -> Result<Plan> {
     let stopped = stopped(&request.state_dir).await?;
-    survey(&stopped, request).await
+    survey(&stopped.engine(), request).await
+}
+
+pub async fn plan_while_running(
+    request: &Request,
+    store: &StateStore,
+    projects: &ProjectService,
+) -> Result<Plan> {
+    let state_dir = request.state_dir.canonicalize().with_context(|| {
+        format!(
+            "there is no Goblins state at {}",
+            request.state_dir.display()
+        )
+    })?;
+    let engine = Engine {
+        state_dir: &state_dir,
+        store,
+        projects,
+    };
+    survey(&engine, request).await
 }
 
 pub async fn run(request: &Request, backup: &Path) -> Result<Done> {
     let stopped = stopped(&request.state_dir).await?;
-    let plan = survey(&stopped, request).await?;
+    let plan = survey(&stopped.engine(), request).await?;
     let state_dir = stopped.controller.state_dir.clone();
     outside_what_is_removed(backup, &state_dir, plan.install_dir.as_deref())?;
     let written = backup::write(&state_dir, backup)?;
@@ -184,9 +225,9 @@ async fn stopped(state_dir: &Path) -> Result<Stopped> {
     })
 }
 
-async fn survey(stopped: &Stopped, request: &Request) -> Result<Plan> {
-    let state_dir = &stopped.controller.state_dir;
-    let registered: Vec<PathBuf> = stopped
+async fn survey(engine: &Engine<'_>, request: &Request) -> Result<Plan> {
+    let state_dir = engine.state_dir;
+    let registered: Vec<PathBuf> = engine
         .projects
         .list()
         .await?
@@ -194,6 +235,7 @@ async fn survey(stopped: &Stopped, request: &Request) -> Result<Plan> {
         .map(|project| project.cwd)
         .filter(|cwd| !cwd.starts_with(state_dir))
         .collect();
+    let state_dir = &state_dir.to_path_buf();
     let mut plan = Plan {
         removes: Vec::new(),
         keeps: Vec::new(),
@@ -229,7 +271,7 @@ async fn survey(stopped: &Stopped, request: &Request) -> Result<Plan> {
         ),
     }
     if request.remove_data {
-        data(stopped, &mut plan).await?;
+        data(engine, &mut plan).await?;
     } else {
         plan.keeps.push(Keep {
             path: state_dir.clone(),
@@ -243,8 +285,8 @@ async fn survey(stopped: &Stopped, request: &Request) -> Result<Plan> {
     Ok(plan)
 }
 
-async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
-    let state_dir = &stopped.controller.state_dir;
+async fn data(engine: &Engine<'_>, plan: &mut Plan) -> Result<()> {
+    let state_dir = engine.state_dir;
     for (name, what) in STATE_FILES {
         let path = state_dir.join(name);
         if std::fs::symlink_metadata(&path).is_ok() {
@@ -278,9 +320,9 @@ async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
         }
     }
     let managed = state_dir.join(WORKTREES);
-    let terminals = live_terminals(&stopped.store).await?;
+    let terminals = live_terminals(engine.store).await?;
     let mut recorded = Vec::new();
-    for worktree in stopped.projects.managed_worktrees().await? {
+    for worktree in engine.projects.managed_worktrees().await? {
         let is_there = std::fs::symlink_metadata(&worktree.path).is_ok();
         if worktree.state == "removed" || !is_there || !worktree.path.starts_with(&managed) {
             continue;
@@ -293,7 +335,7 @@ async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
             });
             continue;
         }
-        let hold = stopped
+        let hold = engine
             .projects
             .worktree_hold(&worktree.project_id, &worktree.id, &[])
             .await;

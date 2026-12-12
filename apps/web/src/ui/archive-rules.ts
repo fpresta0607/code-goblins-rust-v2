@@ -86,6 +86,16 @@ export function turnText(turn: ArchivedTurn): string | null {
   return text === "" ? null : text;
 }
 
+export type TurnReply = { messages: string[]; cut: string | null };
+
+export function turnReply(archived: Archived, turn: ArchivedTurn): TurnReply | null {
+  const reply = archived.replies.find((candidate) => candidate.turn_id === turn.id);
+  if (reply === undefined) return null;
+  const messages = reply.messages.map((message) => message.trim()).filter((message) => message !== "");
+  const cut = reply.cut ?? null;
+  return messages.length === 0 && cut === null ? null : { messages, cut };
+}
+
 export function turnLine(turn: ArchivedTurn, timeZone?: string): string {
   const state = TURN_STATE_WORDS[turn.state] ?? turn.state;
   const at = turn.created_at_ms ?? turn.updated_at_ms;

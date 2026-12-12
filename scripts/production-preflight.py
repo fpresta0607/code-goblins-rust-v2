@@ -15,6 +15,17 @@ CHECKBOX = re.compile(r"^- \[([ xX])\] ([A-H][0-9]{2})(?:\s|$)", re.MULTILINE)
 EVIDENCE = re.compile(r"^- Evidence ([A-H][0-9]{2}) \| (.+)$", re.MULTILINE)
 
 
+def passing_evidence(plan):
+    for identifier, row in EVIDENCE.findall(plan):
+        fields = [field.strip() for field in row.split("|")]
+        if len(fields) != 7:
+            continue
+        result, commit, *details, link = fields
+        if (result == "PASS" and all(details) and re.fullmatch(r"[0-9a-f]{40}", commit)
+                and re.fullmatch(r"<https://[a-zA-Z0-9.-]+/[^\s<>]+>", link)):
+            yield identifier, details
+
+
 def inspect(plan):
     entries = CHECKBOX.findall(plan)
     actual = {identifier for _, identifier in entries}
@@ -25,15 +36,7 @@ def inspect(plan):
     open_gates = sorted(identifier for state, identifier in entries if state == " ")
     checked_gates = {identifier for state, identifier in entries
                      if state.lower() == "x" and identifier in EXPECTED}
-    evidenced_gates = set()
-    for identifier, row in EVIDENCE.findall(plan):
-        fields = [field.strip() for field in row.split("|")]
-        if len(fields) != 7:
-            continue
-        result, commit, *details, link = fields
-        if (result == "PASS" and all(details) and re.fullmatch(r"[0-9a-f]{40}", commit)
-                and re.fullmatch(r"<https://[a-zA-Z0-9.-]+/[^\s<>]+>", link)):
-            evidenced_gates.add(identifier)
+    evidenced_gates = {identifier for identifier, _ in passing_evidence(plan)}
     missing_evidence = sorted(checked_gates - evidenced_gates)
     return {
         "expected": len(EXPECTED),

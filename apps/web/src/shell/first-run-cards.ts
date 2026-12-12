@@ -1,7 +1,7 @@
 import { agentKey } from "../design-system/provider-identity.ts";
 import type { FolderEntry } from "../folders-api.ts";
 import type { AgentOverview, AvailableAgent, InstalledAgent } from "../settings-api.ts";
-import { INSTALL_STEP, type SetupDependency, type SetupReport, type SetupStep } from "../setup-api.ts";
+import { INSTALL_STEP, PARTS_STEP, type SetupDependency, type SetupReport, type SetupStep } from "../setup-api.ts";
 import type { AgentStatus } from "../ui/agent-status.ts";
 import { ready, type Loadable } from "../ui/loadable.ts";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
@@ -69,12 +69,13 @@ export function isCeoRunning(ceo: CeoBinding | null, chat: { id: string; turns: 
 }
 
 export type MachineState = "ready" | "missing" | "outdated" | "silent" | "optional";
-export type MachineRow = { id: string; name: string; state: MachineState; version: string | null };
+export type MachineRow = { id: string; name: string; state: MachineState; version: string | null; detail: string | null };
 export type MachineView = {
   rows: MachineRow[];
   lit: boolean[];
   readyCount: number;
   install: SetupStep | null;
+  parts: SetupStep | null;
   byHand: SetupStep[];
   isWaiting: boolean;
 };
@@ -90,7 +91,10 @@ function machineState(dependency: SetupDependency, prepared: ReadonlySet<string>
 
 export function setupMachine(report: SetupReport): MachineView {
   const prepared = new Set(report.preparation.flatMap((step) => step.prepares));
-  const all = report.dependencies.map((dependency) => ({ id: dependency.id, name: dependency.name, state: machineState(dependency, prepared), version: dependency.version }));
+  const all = report.dependencies.map((dependency) => {
+    const state = machineState(dependency, prepared);
+    return { id: dependency.id, name: dependency.name, state, version: dependency.version, detail: state === "optional" ? dependency.detail : null };
+  });
   const counted = all.filter((row) => row.state !== "optional");
   const lit = counted.map((row) => row.state === "ready");
   return {
@@ -98,7 +102,8 @@ export function setupMachine(report: SetupReport): MachineView {
     lit,
     readyCount: lit.filter(Boolean).length,
     install: report.preparation.find((step) => step.id === INSTALL_STEP) ?? null,
-    byHand: report.preparation.filter((step) => step.id !== INSTALL_STEP && step.by_hand !== null),
+    parts: report.preparation.find((step) => step.id === PARTS_STEP) ?? null,
+    byHand: report.preparation.filter((step) => step.id !== INSTALL_STEP && step.id !== PARTS_STEP && step.by_hand !== null),
     isWaiting: report.preparation.length > 0,
   };
 }
@@ -106,4 +111,8 @@ export function setupMachine(report: SetupReport): MachineView {
 export function machineLoadable(state: Loadable<SetupReport | null>): Loadable<MachineView> {
   if (state.status !== "ready") return state;
   return state.data === null ? { status: "unavailable" } : ready(setupMachine(state.data));
+}
+
+export function partsPress(step: SetupStep): string {
+  return step.title.startsWith("Update") ? "Update" : "Download";
 }

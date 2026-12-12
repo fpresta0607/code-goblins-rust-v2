@@ -85,7 +85,12 @@ export const SETTINGS_GROUPS = [
         label: "Storage",
         icon: "drive",
         words: "disk space cache clear cleanup",
-        settings: [{ target: "storage-limit", name: "Storage limit", line: "Rebuildable data is cleared past this", words: "disk cache" }],
+        settings: [
+          { target: "storage-limit", name: "Storage limit", line: "Rebuildable data is cleared past this", words: "disk cache" },
+          { target: "back-up", name: "Back up", line: "Copies engine data to a new folder", words: "backup copy snapshot save" },
+          { target: "restore", name: "Restore", line: "Quit Goblins, then run this in a terminal", words: "backup recover" },
+          { target: "uninstall", name: "Uninstall", line: "Quit Goblins, run this, then remove the package", words: "remove backup package" },
+        ],
       },
       { id: "diagnostics", label: "Diagnostics", icon: "gauge", words: "doctor health engine runtime routing", settings: [] },
       {

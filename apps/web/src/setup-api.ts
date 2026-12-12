@@ -10,6 +10,7 @@ const dependencySchema = z.object({
   version: z.string().min(1).nullable(),
   detail: z.string().nullable(),
   is_current: z.boolean().nullable().default(null),
+  installed: z.string().min(1).nullable().default(null),
 });
 export type SetupDependency = z.infer<typeof dependencySchema>;
 
@@ -36,6 +37,10 @@ const preparedSchema = z.discriminatedUnion("outcome", [
 export type SetupPrepared = z.infer<typeof preparedSchema>;
 
 export const INSTALL_STEP = "install";
+export const PARTS_STEP = "parts";
+
+const partsAnswerSchema = setupReportSchema.extend({ prepared: preparedSchema });
+export type SetupPartsAnswer = { prepared: SetupPrepared; report: SetupReport };
 
 function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
   const result = schema.safeParse(value);
@@ -59,6 +64,10 @@ export function createSetupClient(token: string) {
       }
     },
     install: async () => checked(z.object({ prepared: preparedSchema }), await request("/setup/prepare", { step: INSTALL_STEP })).prepared,
+    installParts: async (operationId: string): Promise<SetupPartsAnswer> => {
+      const { prepared, dependencies, preparation } = checked(partsAnswerSchema, await request("/setup/parts", { operation_id: operationId }));
+      return { prepared, report: { dependencies, preparation } };
+    },
   };
 }
 export type SetupClient = ReturnType<typeof createSetupClient>;

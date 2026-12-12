@@ -605,6 +605,9 @@ impl ProjectService {
 mod tests {
     use super::*;
 
+    mod provenance;
+    mod qualification;
+
     #[test]
     fn embedding_takes_files_in_turns_and_bounds_each_text() {
         let chunks = (0..3)
@@ -657,10 +660,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_hnsw_scope_and_binary_search() {
-        if std::env::var("GOBLINS_TEST_REDIS8").as_deref() != Ok("1") {
-            return;
-        }
+    #[ignore = "requires GOBLINS_TEST_REDIS8=1 and Redis 8"]
+    async fn live_redis_hnsw_scope_and_binary_search() {
+        assert_eq!(std::env::var("GOBLINS_TEST_REDIS8").as_deref(), Ok("1"));
         let redis = Redis::configured().expect("Redis 8 qualification requires a client");
         let root = tempfile::tempdir().unwrap();
         let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
@@ -703,14 +705,17 @@ mod tests {
             (latencies.len() * 2) as f64 / elapsed.as_secs_f64(),
             latencies[18].as_secs_f64() * 1000.0,
         );
+        drop_index(&redis, &index).await;
+    }
+
+    async fn drop_index(redis: &Redis, index: &Index) {
         redis
             .raw::<()>(redis::cmd("FT.DROPINDEX").arg(&index.name).arg("DD"))
             .await
             .unwrap();
     }
 
-    async fn live_repository(root: &std::path::Path, files: &[(&str, &str)]) {
-        std::fs::create_dir_all(root).unwrap();
+    async fn commit_files(root: &std::path::Path, files: &[(&str, &str)]) {
         let repo = crate::workspace::Repo::checkout(root);
         let identity = [
             "-c",
@@ -720,11 +725,6 @@ mod tests {
             "-c",
             "user.email=test@example.invalid",
         ];
-        crate::projects::git_read(&repo, &["init", "-q", "-b", "main"], 4096)
-            .await
-            .unwrap()
-            .checked()
-            .unwrap();
         for (path, text) in files {
             std::fs::write(root.join(path), text).unwrap();
         }
@@ -742,7 +742,7 @@ mod tests {
             .unwrap();
     }
 
-    async fn live_projects(
+    async fn indexed_projects(
         root: &std::path::Path,
         projects: &[(&str, &[(&str, &str)])],
     ) -> std::sync::Arc<ProjectService> {
@@ -752,7 +752,14 @@ mod tests {
             .unwrap();
         for (id, files) in projects {
             let path = root.join(id);
-            live_repository(&path, files).await;
+            std::fs::create_dir(&path).unwrap();
+            let repo = crate::workspace::Repo::checkout(&path);
+            crate::projects::git_read(&repo, &["init", "-q", "-b", "main"], 4096)
+                .await
+                .unwrap()
+                .checked()
+                .unwrap();
+            commit_files(&path, files).await;
             service
                 .register(crate::projects::RegisterProject {
                     id: (*id).into(),
@@ -762,6 +769,17 @@ mod tests {
                 .await
                 .unwrap();
             service.refresh_repository_index(id).await.unwrap();
+        }
+        service
+    }
+
+    async fn live_projects(
+        root: &std::path::Path,
+        projects: &[(&str, &[(&str, &str)])],
+    ) -> std::sync::Arc<ProjectService> {
+        assert_eq!(std::env::var("GOBLINS_TEST_EMBEDDING").as_deref(), Ok("1"));
+        let service = indexed_projects(root, projects).await;
+        for (id, _) in projects {
             service.refresh_semantic_index(id).await.unwrap();
         }
         service
@@ -791,10 +809,54 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires GOBLINS_TEST_EMBEDDING=1 and Ollama and Redis 8"]
+    async fn live_a_moved_revision_never_reads_the_old_semantic_index() {
+        let root = tempfile::tempdir().unwrap();
+        let projects = live_projects(
+            root.path(),
+            &[("alpha", &[("travel.txt", "The train arrives at noon.\n")])],
+        )
+        .await;
+        let redis = projects.redis.as_ref().unwrap();
+        let original = live_head(&projects, "alpha").await;
+        let query = "train schedule";
+        let before = hits(&projects.store, redis, "alpha", &original, query)
+            .await
+            .unwrap()
+            .unwrap();
+
+        commit_files(
+            &root.path().join("alpha"),
+            &[("travel.txt", "The train arrives at midnight.\n")],
+        )
+        .await;
+        let moved = live_head(&projects, "alpha").await;
+        let stale = hits(&projects.store, redis, "alpha", &moved, query)
+            .await
+            .unwrap();
+        projects.refresh_repository_index("alpha").await.unwrap();
+        let refreshed = projects.refresh_semantic_index("alpha").await.unwrap();
+        let after = hits(&projects.store, redis, "alpha", &moved, query)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_ne!(original, moved);
+        assert_eq!(stale.err(), Some(Fallback::IndexStale));
+        assert_eq!(refreshed.head, moved);
+        assert_eq!(before.code.len(), 1);
+        assert_eq!(after.code.len(), 1);
+        assert_ne!(before.code, after.code);
+        assert!(
+            live_chunk_ids(&projects, "alpha")
+                .await
+                .contains(&after.code[0])
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires GOBLINS_TEST_EMBEDDING=1 and Ollama and Redis 8"]
     async fn live_expired_vectors_fall_back_with_the_reason() {
-        if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
-            return;
-        }
         let root = tempfile::tempdir().unwrap();
         let projects = live_projects(
             root.path(),
@@ -860,10 +922,8 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires GOBLINS_TEST_EMBEDDING=1 and Ollama and Redis 8"]
     async fn live_changed_model_or_dimension_never_reads_the_old_index() {
-        if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
-            return;
-        }
         let root = tempfile::tempdir().unwrap();
         let projects = live_projects(
             root.path(),
@@ -905,10 +965,8 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires GOBLINS_TEST_EMBEDDING=1 and Ollama and Redis 8"]
     async fn live_two_projects_never_share_semantic_hits() {
-        if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
-            return;
-        }
         let root = tempfile::tempdir().unwrap();
         let projects = live_projects(
             root.path(),

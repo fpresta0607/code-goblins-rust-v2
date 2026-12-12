@@ -110,6 +110,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::usage_api::routes())
         .merge(crate::storage_api::routes())
         .merge(crate::updates_api::routes())
+        .merge(crate::engine_stop_api::routes())
 }
 
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
@@ -560,6 +561,7 @@ pub async fn tick(control: &Control) {
         eprintln!("agents: {error:#}");
     }
     crate::updates_api::tick(control);
+    crate::engine_stop_api::tick(control);
 }
 
 pub async fn serve(
@@ -642,17 +644,25 @@ pub async fn serve(
             }
         })
     };
+    let quiet = control.app.stop_when_quiet.clone();
     let shutdown = async move {
         #[cfg(unix)]
         {
             let mut term =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("register SIGTERM");
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = term.recv() => {},
+                _ = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
+            }
         }
         #[cfg(not(unix))]
         {
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
+            }
         }
         stopping.store(true, Ordering::Relaxed);
     };
