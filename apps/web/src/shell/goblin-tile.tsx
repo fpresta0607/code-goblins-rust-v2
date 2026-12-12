@@ -55,7 +55,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
 
   const placeholder = `Message ${nameOrRole(member)}`;
   const onStop = session.canStop ? session.stop : undefined;
-  const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: nameOrRole(member), persona: member.persona }, chat.usage);
+  const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: nameOrRole(member), persona: member.persona }, chat.usage, chat.compaction);
   const failure = session.error || slash.error;
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
 

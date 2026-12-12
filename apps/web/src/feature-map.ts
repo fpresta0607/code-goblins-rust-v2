@@ -53,6 +53,7 @@ export type FixtureState =
   | "decision-model-unpriced"
   | "waiting-sign-in"
   | "waiting-key"
+  | "waiting-spend"
   | "waiting-unreadable-card"
   | "waiting-elicitation"
   | "waiting-budget"
@@ -556,6 +557,7 @@ export const FEATURES = {
   "decision-model-card": { name: "Decision model card", mark: "decision-model-card", state: "decision-model", reach: WAITING_CARD },
   "sign-in-card": { name: "Sign-in card", mark: "sign-in-card", state: "waiting-sign-in", reach: WAITING_CARD },
   "key-card": { name: "Key card", mark: "key-card", state: "waiting-key", reach: WAITING_CARD },
+  "spend-card": { name: "Spend card", mark: "spend-card", state: "waiting-spend", reach: WAITING_CARD },
   "budget-card": { name: "Repairs used up card", mark: "budget-card", state: "waiting-budget", reach: WAITING_CARD },
   "elicitation-card": { name: "Question from an agent", mark: "elicitation-card", state: "waiting-elicitation", reach: WAITING_CARD },
   "unreadable-card": { name: "Card that cannot be shown", mark: "unreadable-card", state: "waiting-unreadable-card", reach: WAITING_CARD },

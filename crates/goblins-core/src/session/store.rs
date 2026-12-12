@@ -172,6 +172,15 @@ pub(super) async fn claim_launch(store: &StateStore, value: &StoredSession) -> R
             {
                 return Ok(false);
             }
+            if let Some(reason) = crate::harness::spend_gate::held_in(&tx, &value.record.id, now)? {
+                if queued.record.last_error.as_ref() != Some(&reason) {
+                    queued.record.last_error = Some(reason);
+                    queued.record.updated_at_ms = now;
+                    persist(&tx, &queued, "session.waiting_spend", now)?;
+                }
+                tx.commit()?;
+                return Ok(false);
+            }
             if let Some(project) = conflicting_worker_project(&tx, &value.request.cwd)? {
                 let reasons = vec![WaitReason {
                     code: WaitCode::ProjectWriter,

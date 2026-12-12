@@ -1,11 +1,11 @@
 use crate::control::{ApiError, ApiResult, Control};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
-    routing::get,
+    routing::{get, post},
 };
 use goblins_core::{
-    agents::{Billing, utc_time},
+    agents::{AgentDefaults, Billing, utc_time},
     state::now_ms,
 };
 use serde::Deserialize;
@@ -19,12 +19,20 @@ pub fn routes() -> Router<Control> {
             get(account_models),
         )
         .route("/v2/usage", get(usage))
+        .route("/v2/agents/{id}/defaults", post(set_defaults))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UsageQuery {
     month: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultsRequest {
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 pub fn utc_month(at_ms: i64) -> String {
@@ -62,6 +70,7 @@ async fn account_models(
 async fn usage(
     State(c): State<Control>,
     Query(query): Query<UsageQuery>,
+    phone: Option<Extension<crate::phone::PhoneCaller>>,
 ) -> ApiResult<Json<Value>> {
     if !is_month(&query.month) {
         return Err(ApiError(anyhow::anyhow!("the month is written as YYYY-MM")));
@@ -98,7 +107,31 @@ async fn usage(
         .filter(|key| key.is_set)
         .map(|key| json!({"provider": key.provider.id}))
         .collect();
+    let mut report = json!({"month": query.month, "plans": plans, "keys": keys});
+    let actions = c
+        .app
+        .agents
+        .actions_usage(&query.month, is_this_month && phone.is_none())
+        .await?;
+    if let Some(usage) = actions.usage {
+        report["actions"] = serde_json::to_value(usage)?;
+    }
+    if let Some(failure) = actions.failure {
+        report["actions_failure"] = json!(failure);
+    }
+    Ok(Json(report))
+}
+
+async fn set_defaults(
+    State(c): State<Control>,
+    Path(agent): Path<String>,
+    Json(request): Json<DefaultsRequest>,
+) -> ApiResult<Json<Value>> {
+    let chosen = AgentDefaults {
+        model: request.model,
+        effort: request.effort,
+    };
     Ok(Json(
-        json!({"month": query.month, "plans": plans, "keys": keys}),
+        json!({"defaults": c.app.agents.set_defaults(&agent, chosen).await?}),
     ))
 }

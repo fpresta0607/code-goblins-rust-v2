@@ -495,6 +495,7 @@ impl Application {
         let decision_model =
             Arc::new(DecisionService::open(sessions.store.clone(), secret_store).await?);
         bridge.attach_decision_model(decision_model.clone())?;
+        bridge.attach_agents(agents.clone())?;
         let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),

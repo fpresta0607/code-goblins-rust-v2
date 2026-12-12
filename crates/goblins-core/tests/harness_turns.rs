@@ -851,6 +851,13 @@ async fn second_turn_ends(
     (sessions, chats)
 }
 
+fn terminal_descriptor(root: &Path, address: &str) -> Value {
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    let path = terminals[address]["argv"][2].as_str().unwrap();
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 fn newest_descriptor_path(root: &Path) -> String {
     let terminals: Value =
         serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
@@ -1452,18 +1459,14 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         chats.tick().await.unwrap();
         sessions.tick().await.unwrap();
 
+        assert_eq!(launched_terminals(root.path()), 1, "{id}");
         let session = sessions.status(&turn.session_id).await.unwrap();
         assert_eq!(
             session.launch_state, "running",
             "{id}: {:?}",
             session.queue_reasons
         );
-        let terminals: Value =
-            serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
-        let path = terminals[session.address.unwrap()]["argv"][2]
-            .as_str()
-            .unwrap();
-        let launched: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let launched = terminal_descriptor(root.path(), session.address.as_deref().unwrap());
         assert_eq!(launched["options"]["sandbox"]["mode"], mode, "{id}");
         assert_eq!(
             launched["containment"].get("bubblewrap").is_some(),
@@ -2896,4 +2899,44 @@ async fn a_native_agent_is_told_where_its_files_are() {
             file["source"].as_str().unwrap()
         )
     );
+}
+
+#[tokio::test]
+async fn quest_spend_takeover_removes_inherited_keys_and_refuses_untracked_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = completed_chat(root.path()).await;
+    let db = rusqlite::Connection::open(sessions.state_dir.join("state.sqlite3")).unwrap();
+    db.execute("INSERT INTO autonomous_tasks_v1(id,stored) VALUES('quest',?1)", [
+        json!({"record":{"project_id":"project","state":"implementing","updated_at_ms":1,"title":"Fix login","steps":[{"chat_id":"chat-one"}]}}).to_string()
+    ]).unwrap();
+    let set_environment = |plan: Value| {
+        db.execute("UPDATE harness_chats SET stored=json_set(stored,'$.spec.environment',json(?1)) WHERE id='chat-one'", [plan.to_string()]).unwrap();
+    };
+    set_environment(json!({"secret_environment":{"PROFILE_VALUE":"codex_api_key"}}));
+    let request = TakeoverRequest {
+        operation_id: "manual".into(),
+    };
+
+    let refused = chats.takeover("chat-one", request.clone()).await;
+
+    assert!(matches!(
+        refused,
+        Err(goblins_core::harness::HarnessError::AccountsHeld(_))
+    ));
+    assert!(chats.takeovers("chat-one").await.unwrap().is_empty());
+    set_environment(json!({}));
+    let takeover = chats.takeover("chat-one", request).await.unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let session = sessions.status(&takeover.session_id).await.unwrap();
+    let launch = terminal_descriptor(root.path(), session.address.as_deref().unwrap());
+    assert_eq!(launch["interactive"], true);
+    let unset = launch["environment"]["unset"].as_array().unwrap();
+    for name in [
+        "OPENROUTER_API_KEY",
+        "CODEX_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+    ] {
+        assert!(unset.contains(&json!(name)));
+    }
 }

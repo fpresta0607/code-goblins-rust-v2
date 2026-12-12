@@ -22,6 +22,7 @@ pub use validate::{
 mod providers;
 pub use providers::{ExecutionProvider, HarnessProvider, LocalHerdrProvider};
 mod dispatch;
+pub(crate) use dispatch::PROVIDER_API_KEYS;
 mod route;
 pub use route::diagnose_acp_profiles;
 

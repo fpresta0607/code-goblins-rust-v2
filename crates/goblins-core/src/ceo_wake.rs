@@ -187,6 +187,7 @@ struct Changes {
     proposals: Vec<ProposalAnswer>,
     stalls: Vec<Stall>,
     worker_questions: Vec<WorkerQuestion>,
+    spend_requests: Vec<String>,
     away_switches: Vec<SwitchLogEntry>,
     away_changes: Vec<AwayChange>,
     landings: Vec<LandingEnd>,
@@ -591,6 +592,7 @@ impl Changes {
             && self.proposals.is_empty()
             && self.stalls.is_empty()
             && self.worker_questions.is_empty()
+            && self.spend_requests.is_empty()
             && self.away_switches.is_empty()
             && self.away_changes.is_empty()
             && self.landings.is_empty()
@@ -745,6 +747,12 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         })?
         .collect::<rusqlite::Result<_>>()?;
     let switch = crate::away::read_switch(db)?;
+    let spend_requests = match &switch {
+        Switch::On { stretch } => db.prepare(
+            "UPDATE spend_requests_v1 SET wake_stretch=NULL WHERE wake_stretch=?1 AND state='pending' RETURNING id"
+        )?.query_map([&stretch.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?,
+        _ => Vec::new(),
+    };
     let routing = |silence: Option<String>| match (&switch, silence) {
         (Switch::On { stretch }, Some(silence)) if stretch.id == silence => {
             QuestionRouting::RaisedToCeo
@@ -824,6 +832,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         proposals,
         stalls,
         worker_questions,
+        spend_requests,
         away_switches,
         away_changes,
         landings,
@@ -1025,6 +1034,19 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
                 })
                 .collect(),
         );
+    }
+    if !changes.spend_requests.is_empty() {
+        list(
+            &mut lines,
+            changes
+                .spend_requests
+                .iter()
+                .map(|id| {
+                    format!("A quest is waiting for your spend decision while Away is on: {id}.")
+                })
+                .collect(),
+        );
+        tools.push("goblins_spend for the key, model and price, then goblins_away_decide with subject spend and the request ID to allow or decline.".to_owned());
     }
     if !changes.worker_questions.is_empty() {
         list(

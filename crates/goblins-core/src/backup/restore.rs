@@ -223,6 +223,9 @@ fn withdraw_access(database: &Path) -> Result<()> {
             SET status='revoked',pair_hash=NULL,pair_selector=NULL,token_hash=NULL,key_hash=NULL,
                 push_subscription=NULL
           WHERE status<>'revoked';
+         DELETE FROM spend_requests_v1 WHERE state='pending';
+         UPDATE spend_requests_v1 SET state='consumed',consumed_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE state='approved';
+         UPDATE credential_generations_v1 SET generation=generation+1;
          UPDATE trusted_workers_v1 SET enabled=0;
          UPDATE worker_enrollments_v1 SET code_hash=NULL;
          UPDATE worker_leases_v1 SET state='uncertain' WHERE state IN ('reserved','dispatched');

@@ -1936,3 +1936,35 @@ async fn each_run_of_decision_model_failures_wakes_the_ceo_once() {
         "{topic}"
     );
 }
+
+#[tokio::test]
+async fn every_pending_spend_wakes_the_ceo_once_when_away_turns_on() {
+    let fixture = Fixture::started().await;
+    fixture.tick().await;
+    let db = fixture.sql();
+    let raise = |id: &str, state: &str| {
+        db.execute("INSERT INTO spend_requests_v1(id,chat_id,turn_id,task_id,agent_id,provider,credential_revision,model,detail,state,created_at_ms) VALUES(?1,'chat','turn','quest','agent','provider','generation','model','{}',?2,10)",rusqlite::params![id,state]).unwrap();
+    };
+    raise("outside", "pending");
+    fixture.tick().await;
+    assert!(fixture.wakes().await.is_empty());
+    let away = goblins_core::away::Away::open(fixture.sessions.store.clone())
+        .await
+        .unwrap();
+    away.turn_on(goblins_core::away::Requester::OwnerApi)
+        .await
+        .unwrap();
+
+    raise("already-decided", "approved");
+    raise("new-request", "pending");
+    fixture.tick().await;
+    let wakes = fixture.wakes().await;
+
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].contains("new-request") && wakes[0].contains("goblins_away_decide"));
+    assert!(!wakes[0].contains("already-decided") && wakes[0].contains("outside"));
+    let turn = fixture.dispatch_wake().await;
+    fixture.complete_turn(&turn).await;
+    fixture.tick().await;
+    assert_eq!(fixture.wakes().await.len(), 1);
+}

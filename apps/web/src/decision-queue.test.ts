@@ -53,7 +53,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], budgets: [], unreadables: [], events: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], spends: [], budgets: [], unreadables: [], events: [], ...parts });
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
@@ -260,6 +260,28 @@ test("a permission request maps its one-time options by what they do", () => {
 test("an agent that needs a sign-in waits as one card by the age of its sign-out", () => {
   const signIn = { kind: "sign_in" as const, id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", cause: "not_signed_in" as const, created_at_ms: NOW - 6000 };
   assert.deepEqual(ids({ signIns: [signIn], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["sign-in:sign-in-codex-default", "question:atlas:q"]);
+});
+
+test("a spend request waits by its age beside the other cards", () => {
+  const spend = { kind: "spend" as const, id: "spend-1", task_id: "quest", quest: "Fix login", chat_id: "pip", agent_id: "pi-acp", agent_name: "Pi", provider: "openrouter", provider_name: "OpenRouter", created_at_ms: NOW - 8000 };
+  assert.deepEqual(ids({ spends: [spend], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["spend:spend-1", "question:atlas:q"]);
+});
+
+test("a spend request and all owner decisions precede an older shipped notice", () => {
+  const waiting = sources({
+    budgets: [{ kind: "budget_spent", id: "spent", task_id: "fix", project_id: "atlas", title: "Fix the parser", repairs: 2, why: "No repairs left.", created_at_ms: NOW - 1 }],
+    spends: [{ kind: "spend", id: "request", task_id: "quest", quest: "Fix login", chat_id: "pip", agent_id: "pi-acp", agent_name: "Pi", provider: "openrouter", provider_name: "OpenRouter", created_at_ms: NOW }],
+    events: [
+      { kind: "shipped", id: "notice-landed", task_id: "done", title: "Done", created_at_ms: 1 },
+      { kind: "review", id: "review-login", entry_id: "login", project_id: "atlas", task_id: "login", title: "Login", head: "a".repeat(40), gate_id: "checks", sha256: "b".repeat(64), created_at_ms: 2 },
+      { kind: "update_ready", id: "notice-update", name: "Agent", version: "2", created_at_ms: 3 },
+      { kind: "ceo_stopped", id: "notice-stopped", state: "failed", created_at_ms: 4 },
+    ],
+  });
+
+  const queue = ids(waiting);
+
+  assert.deepEqual(queue, ["budget:spent", "spend:request", "landing:login", "notice-update", "notice-stopped", "notice-landed"]);
 });
 
 test("a quest whose repairs are used up waits by its age beside the other cards", () => {

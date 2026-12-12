@@ -86,7 +86,7 @@ fn web_build(root: &Path) -> PathBuf {
     ui.canonicalize().unwrap()
 }
 
-fn owner_routes() -> [(&'static str, String); 5] {
+fn owner_routes() -> [(&'static str, String); 8] {
     [
         ("/v2/launch-code", String::new()),
         ("/v2/away/on", String::new()),
@@ -102,6 +102,12 @@ fn owner_routes() -> [(&'static str, String); 5] {
             "/v2/projects/project/questions/question/answer",
             json!({"kind": "choice", "index": 0}).to_string(),
         ),
+        (
+            "/v2/agents/agent/defaults",
+            json!({"model": "model", "effort": null}).to_string(),
+        ),
+        ("/v2/cards/spend-request/allow", json!({}).to_string()),
+        ("/v2/cards/spend-request/withdraw", json!({}).to_string()),
     ]
 }
 
@@ -1007,6 +1013,50 @@ async fn an_agent_the_engine_sandboxes_finds_no_owner_credential_and_every_attem
         assert!(
             !holds(&seen, secret),
             "no answer, process or mounted file showed the token or a launch code"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_goblin_cannot_read_or_decide_spend_even_while_away() {
+    let fixture = Fixture::new().await;
+    let bridge = &fixture.application.bridge;
+    let scope = bridge
+        .authenticate(&fixture.bridge_capability().await)
+        .await
+        .unwrap();
+    fixture
+        .application
+        .away
+        .turn_on(goblins_core::away::Requester::OwnerApi)
+        .await
+        .unwrap();
+
+    for (name, arguments) in [
+        ("goblins_spend", json!({})),
+        (
+            "goblins_away_decide",
+            json!({
+                "id":"decide-spend","question":"Spend on this quest?","options":["allow","decline"],
+                "decided":"allow","evidence":"The quest needs it.","deletes_data":false,
+                "subject":{"kind":"spend","request_id":"spend-1"}
+            }),
+        ),
+    ] {
+        let refusal = bridge
+            .call(
+                &scope,
+                goblins_core::bridge::AgentToolCall {
+                    name: name.into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            refusal.to_string().contains("only the assigned CEO"),
+            "{refusal}"
         );
     }
 }

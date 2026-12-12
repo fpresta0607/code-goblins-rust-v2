@@ -124,14 +124,22 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
         agents.reload();
       }),
     onToggleMoreAgents: () => setView((current) => ({ ...current, isMoreAgentsOpen: !current.isMoreAgentsOpen })),
+    onSetAgentDefaults: (agentId, defaults) =>
+      press("agents", `defaults:${agentId}:${defaults.model ?? ""}:${defaults.effort ?? ""}`, async () => {
+        await client.setAgentDefaults(agentId, defaults);
+        models.reload();
+      }),
     onChooseCeo: (choiceId) =>
       press("ceo", `runner:${choiceId}`, async (operationId) => {
         ceoChoices.replace(await client.setCeoRunner(choiceId, operationId));
         ceo.reload();
       }),
     onSaveKey: async (provider, secret) => {
-      await client.saveKey(provider, secret);
-      keys.reload();
+      try {
+        await client.saveKey(provider, secret);
+      } finally {
+        keys.reload();
+      }
     },
     onRemoveKey: (provider) =>
       press("keys", `remove:${provider}`, async () => {

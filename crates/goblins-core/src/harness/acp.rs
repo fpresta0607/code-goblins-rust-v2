@@ -69,7 +69,9 @@ pub(super) async fn run(
         descriptor.options.acp_arguments.clone(),
         &[],
     )?;
-    let owner = descriptor.delivered.resolve().await?;
+    let Some(owner) = crate::harness::spend_gate::resolve(descriptor, directory).await? else {
+        return Ok(1);
+    };
     let (mut command, mut secrets) =
         super::launch_command(&launch, &descriptor.environment, Some(&owner), || {
             let mut command = crate::agents::async_agent_process(&launch.executable);

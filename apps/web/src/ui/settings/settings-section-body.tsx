@@ -49,6 +49,7 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
           now={now}
           onOpenAccount={actions.onOpenAccount}
           onSignIn={actions.onSignInAgent}
+          onSetDefaults={actions.onSetAgentDefaults}
           onApplyUpdate={actions.onApplyUpdate}
           onInstall={actions.onInstallAgent}
           onToggleMoreAgents={actions.onToggleMoreAgents}

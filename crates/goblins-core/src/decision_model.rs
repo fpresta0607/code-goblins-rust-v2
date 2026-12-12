@@ -282,7 +282,7 @@ pub struct ModelView {
     pub is_over_ceiling: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PriceList {
     pub source: String,
     pub dated_ms: i64,

@@ -4,7 +4,7 @@ mod switch;
 
 pub use record::{
     DecisionRequest, HoldRequest, MAX_RECORDS_PER_STRETCH, OwnerCard, OwnersReason,
-    PROPOSAL_OPTIONS, Record, StoredRecord, Subject,
+    PROPOSAL_OPTIONS, Record, SPEND_OPTIONS, StoredRecord, Subject,
 };
 pub use report::{
     Act, ActLine, DecisionLine, NeedsOwner, ReturnReport, SPENT_NOT_REPORTED, TaskLine, change_path,
@@ -799,6 +799,24 @@ fn decide_proposal(
     Ok(())
 }
 
+fn decide_spend(
+    db: &Connection,
+    request_id: &str,
+    request: &DecisionRequest,
+    now: i64,
+) -> Result<(), AwayError> {
+    let is_allowed = request.decided == SPEND_OPTIONS[0];
+    match crate::agents::decide_in(db, request_id, is_allowed, "ceo", now)? {
+        crate::agents::Decision::Done => Ok(()),
+        crate::agents::Decision::Missing => {
+            Err(AwayError::NotFound("unknown spend request".into()))
+        }
+        crate::agents::Decision::Settled => Err(AwayError::Invalid(
+            "that spend request is already decided".into(),
+        )),
+    }
+}
+
 fn save_report(
     db: &Connection,
     stretch: &Stretch,
@@ -893,6 +911,10 @@ impl Away {
                 Transition::Unchanged => return Ok(current),
                 Transition::TurnOn { stretch } => {
                     spend_owners_message(&tx, &stretch.turned_on_by, &stretch, now)?;
+                    tx.execute(
+                        "UPDATE spend_requests_v1 SET wake_stretch=?1 WHERE state='pending'",
+                        [&stretch.id],
+                    )?;
                     let next = Switch::On {
                         stretch: stretch.clone(),
                     };
@@ -1010,6 +1032,10 @@ impl Away {
                 } => decide_question(&tx, &stretch, &request, project_id, question_id, now)?,
                 Subject::Proposal { proposal_id } => {
                     decide_proposal(&tx, &stretch, &request, proposal_id, now)?;
+                    None
+                }
+                Subject::Spend { request_id } => {
+                    decide_spend(&tx, request_id, &request, now)?;
                     None
                 }
                 Subject::Landing { .. } => {

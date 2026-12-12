@@ -25,6 +25,7 @@ const READERS: readonly [string, number, (rows: unknown[]) => unknown][] = [
   ["train entries", 120, (entries) => readTrain({ project_id: "p", entries, open_not_listed: 0 }, "p")],
   ["reported edits", 256, (reported) => readEdits({ task_id: "q", observed_at_ms: null, observed_by_chat_id: null, is_incomplete: false, files: [], reported, overlaps: [] }, "q")],
   ["owner cards", 64, (cards) => readCards({ cards })],
+  ["standing spend approvals", 64, (spend_approvals) => readCards({ cards: [], spend_approvals })],
   ["plan questions", 8, (questions) => planQuestions(questions, [])],
   ["shows", 200, (shows) => readShowsPage({ shows, quiet: false }, 0)],
 ];
@@ -106,16 +107,16 @@ test("a key card can include the requesting agent along with 64 stored agents", 
     need: { kind: "project_secret", variable: "SERVICE", agent_ids: Array.from({ length: 65 }, (_, index) => String(index)) },
   };
 
-  assert.deepEqual(readCards({ cards: [card] }), [card]);
+  assert.deepEqual(readCards({ cards: [card] }).cards, [card]);
   card.need.agent_ids.push("another");
-  assert.equal(readCards({ cards: [card] })[0].kind, "unreadable");
+  assert.equal(readCards({ cards: [card] }).cards[0].kind, "unreadable");
 });
 
 test("an unreadable card does not copy unrelated fields", () => {
   const card = { id: "ask", kind: "key" };
   Object.defineProperty(card, "extra", { enumerable: true, get: () => assert.fail("read an unrelated field") });
 
-  assert.equal(readCards({ cards: [card] })[0].kind, "unreadable");
+  assert.equal(readCards({ cards: [card] }).cards[0].kind, "unreadable");
 });
 
 test("a card with too many fields is refused before strict validation", () => {
@@ -138,7 +139,7 @@ test("an answer sends eight attachments and refuses a ninth before sending", asy
 test("new event cards use the same bounded owner inbox", () => {
   const cards = Array.from({ length: 64 }, (_, index) => ({ id: String(index), kind: "shipped", title: "Done", task_id: "t", created_at_ms: index }));
 
-  assert.deepEqual(readCards({ cards }), cards);
+  assert.deepEqual(readCards({ cards }).cards, cards);
   assert.throws(() => readCards({ cards: [...cards, { ...cards[0], id: "extra" }] }), /does not understand/);
 });
 

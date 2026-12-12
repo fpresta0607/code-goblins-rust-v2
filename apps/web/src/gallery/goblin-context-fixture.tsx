@@ -8,10 +8,10 @@ import { ContextMeter } from "../ui/usage/context-meter";
 import { noop } from "./fixtures";
 
 /** A goblin's tile with the context gauge in its title line, which opens to what fills the context. */
-export function GoblinContextFixture({ context }: { context: GoblinContext }) {
+export function GoblinContextFixture({ context, name = "context gauge" }: { context: GoblinContext; name?: string }) {
   const [isOpen, setIsOpen] = useState(true);
   return (
-    <div role="group" aria-label="Goblin tile: context gauge" className="grid content-start overflow-hidden rounded-surface ring-1 ring-divider">
+    <div role="group" aria-label={`Goblin tile: ${name}`} className="grid content-start overflow-hidden rounded-surface ring-1 ring-divider">
       <Tile
         lead={<Goblin persona={context.persona} state="working" size="sm" />}
         name={context.quest}

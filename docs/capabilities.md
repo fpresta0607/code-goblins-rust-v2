@@ -74,6 +74,24 @@ Another account is signed in only by its own sign-in, and its sign-in check and 
 A turn run with full access uses the owner's own home and sign-in and takes no account, so a limit or a sign-out it meets changes no account's state.
 An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always names the first account, and the Windows device names `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9` are refused, so no two accounts share a home on a disk that ignores case.
 `/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
+It also lists GitHub Actions minutes and net cost by repository for the month, read from GitHub's billing usage report through the owner's own `gh` sign-in at most every ten minutes; a read that fails is one plain line beside the last good figures.
+A stage of a quest that would start on a key charged per use waits as an owner card with Allow and Decline: it names the goblin, the key, the model that will run and its price per million tokens at that key's provider's rate with the date of the list, or says the price is unknown.
+Allow covers every stage of that quest on the same agent, provider, saved key generation and confirmed model until the quest ends.
+When the agent has not confirmed a model, the card says so and Allow covers only that stage.
+Restoring a backup retires all pending requests and approvals, and withdrawing a key or removing an agent from a secret variable's audience retires that agent's access and approvals for it.
+Another quest or a change to any of those choices needs its own approval, including a key replaced while a turn is queued.
+The approval covers the quest's work, including messages sent or edited from the owner's paired phone.
+Chat messages cannot approve spending.
+Like a permission card, the spend card warns you and records approval for agents that cooperate.
+An agent can keep a key in its writable account home after receiving it during a quest, a chat with you or a probe, and can use it later.
+Goblins does not broker each provider call, so it cannot take back a key the agent kept.
+To cap what you pay, set a spending limit on the key at its provider, as shown beside the key in Settings.
+The owner's own chats and the CEO's own turns are outside the quest warning because the owner chooses the CEO's account at setup.
+While Away is on, a new pending request wakes the CEO once and only the CEO can decide it through the Away decision record, which the return report lists.
+Outside Away the CEO can only read it.
+The rule for a quoted owner message that names Away or AFK is unchanged.
+The read of GitHub runs `gh` with the host pinned to github.com and no token from the environment, keeps only repository names written owner/name, and stores one of a few fixed lines when it fails, never what `gh` wrote.
+A goblin's context meter shows the use and window the agent reports with its usage updates and when the host last saw it compact; what fills the context and the share at which it compacts are shown only when the agent reports them, and the meter says so when it does not.
 Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.
 When every account of an agent is held, a new chat on it is refused, and routing and a task waiting for it give one reason that names each held account and until when.
 Each account keeps its own sign-in link, which only that account's sign-in can write, and `GET /v2/agents/{id}/sign-in-link` names the account the link belongs to.

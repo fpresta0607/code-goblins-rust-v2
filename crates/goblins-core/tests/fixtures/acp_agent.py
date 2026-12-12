@@ -180,7 +180,11 @@ if mode.startswith('agent-'):
             elif (state / ('refuse-session-' + sys.argv[0].split('/')[-4])).exists():
                 fail(request, -32603, 'Internal error', 'the session service is unavailable')
             else:
-                reply(request, sessionId='probe-session', configOptions=options())
+                if mode == 'agent-unconfirmed':
+                    note('defaults.jsonl', (state / 'default-model').read_text() if (state / 'default-model').exists() else 'preset')
+                    reply(request, sessionId='probe-session')
+                else:
+                    reply(request, sessionId='probe-session', configOptions=options())
         elif method == 'session/prompt':
             commands = json.loads(os.environ.get('FAKE_ATTACK', '{}')).get('run', [])
             if commands:

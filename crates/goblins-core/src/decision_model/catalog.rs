@@ -180,10 +180,6 @@ impl ModelCatalog {
                 );
             }
             ensure!(
-                provider.models.is_empty() || provider.api.is_some(),
-                "the provider {id} lists models without an address"
-            );
-            ensure!(
                 provider.models.len() <= MAX_MODELS,
                 "the provider {id} lists too many models"
             );
@@ -355,6 +351,47 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_without_an_address_lists_prices_but_is_never_called() {
+        let catalog = ModelCatalog::parse(
+            r#"{"p":{"id":"p","name":"P","currency":"USD","price_source":"models.dev","models":[
+                {"id":"m","name":"M","protocol":"chat_schema","input_price":1,"output_price":5,"context_tokens":200000,"tool_call":true,"structured_output":true,"open_weights":true,"dated_ms":1}
+            ]}}"#,
+        )
+        .unwrap();
+
+        let listed = catalog.provider("p").unwrap().model("m").unwrap();
+
+        assert_eq!(listed.prices(), Some((1.0, 5.0)));
+        assert_eq!(catalog.callable().count(), 0);
+        assert!(catalog.provider_or_first(None).is_none());
+    }
+
+    #[test]
+    fn the_embedded_catalog_prices_each_listed_model_with_its_source_and_date() {
+        let catalog = ModelCatalog::embedded();
+
+        let price_only: Vec<_> = catalog
+            .providers()
+            .iter()
+            .filter(|provider| provider.api.is_none() && !provider.models.is_empty())
+            .collect();
+
+        assert!(price_only.len() >= 3);
+        for provider in price_only {
+            assert!(provider.price_source.is_some() && provider.currency.is_some());
+            for model in &provider.models {
+                assert!(
+                    model.prices().is_some()
+                        && model.context_tokens.is_some_and(|tokens| tokens > 0),
+                    "{}",
+                    model.id
+                );
+                assert!(model.dated_ms > 0, "{}", model.id);
+            }
+        }
+    }
+
+    #[test]
     fn an_address_is_https_or_plain_only_on_this_machine() {
         for (address, is_allowed) in [
             ("https://api.example.test/v1", true),
@@ -376,7 +413,6 @@ mod tests {
         for document in [
             r#"{"p":{"id":"q","name":"P"}}"#,
             r#"{"p":{"id":"p","name":"P","api":"http://p.test"}}"#,
-            r#"{"p":{"id":"p","name":"P","models":[{"id":"m","name":"M","protocol":"system_one","tool_call":false,"structured_output":false,"open_weights":false,"dated_ms":1}]}}"#,
             r#"{"p":{"id":"p","name":"P","api":"https://p.test","models":[{"id":"m","name":"M","protocol":"chat_schema","input_price":1,"output_price":1,"tool_call":false,"structured_output":true,"open_weights":false,"dated_ms":1}]}}"#,
             r#"{"p":{"id":"p","name":"P","api":"https://p.test","currency":"USD","models":[{"id":"m","name":"M","protocol":"chat_schema","input_price":1,"tool_call":false,"structured_output":true,"open_weights":false,"dated_ms":1}]}}"#,
             r#"{"p":{"id":"p","name":"P","api":"https://p.test","currency":"USD","models":[{"id":"m","name":"M","protocol":"chat_schema","input_price":1,"output_price":1,"tool_call":false,"structured_output":false,"open_weights":false,"dated_ms":1}]}}"#,

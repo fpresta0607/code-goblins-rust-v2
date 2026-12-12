@@ -59,6 +59,7 @@ pub enum Card {
     SignIn(crate::agents::SignInCard),
     Elicitation(crate::agents::ElicitationCard),
     Key(KeyCard),
+    Spend(crate::agents::SpendCard),
     BudgetSpent(BudgetCard),
     Review {
         id: String,

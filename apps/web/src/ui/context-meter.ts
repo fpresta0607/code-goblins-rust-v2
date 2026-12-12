@@ -1,5 +1,5 @@
 import type { GoblinContext } from "../settings-api";
-import { clampRatio, formatShare, formatTokens } from "./figure-format.ts";
+import { clampRatio, formatFinished, formatShare, formatTokens } from "./figure-format.ts";
 
 export type ContextSegment = { label: string; tokens: number; ratio: number; isFree: boolean };
 
@@ -25,7 +25,15 @@ export function contextSegments(context: GoblinContext): ContextSegment[] {
   const explained = reported.reduce((sum, entry) => sum + entry.tokens, 0);
   const other = context.used_tokens - explained;
   const free = Math.max(context.window_tokens - context.used_tokens, 0);
-  return [...reported, ...(other > 0 ? [segment("Other", other)] : []), segment("Free", free, true)];
+  return [...reported, ...(other > 0 ? [segment(reported.length === 0 ? "Used" : "Other", other)] : []), segment("Free", free, true)];
+}
+
+export function contextNotes(context: GoblinContext): string[] {
+  const notes: string[] = [];
+  if (context.parts.length === 0) notes.push("The agent does not report what fills its context");
+  if (context.compacts_at_ratio === undefined) notes.push("The agent reports no share at which it compacts");
+  if (context.compacted_at_ms !== undefined) notes.push(`Last compacted ${formatFinished(context.compacted_at_ms)}`);
+  return notes;
 }
 
 /** True once the context has reached the share at which the agent compacts. */

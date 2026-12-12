@@ -58,10 +58,10 @@ impl BrowserSandbox {
         bind(
             &mut arguments,
             Path::new("/usr/bin/printf"),
-            Path::new("/probe"),
+            Path::new("/printf"),
             false,
         );
-        arguments.extend(["--".into(), "/probe".into(), "ready".into()]);
+        arguments.extend(["--".into(), "/printf".into(), "ready".into()]);
         let probe = sandbox.spawn(arguments, &[], Stdio::piped()).ok()?;
         let result = tokio::time::timeout(START_TIMEOUT, probe.wait_with_output())
             .await
@@ -252,10 +252,10 @@ mod tests {
         bind(
             &mut args,
             Path::new("/usr/bin/true"),
-            Path::new("/probe"),
+            Path::new("/true"),
             false,
         );
-        args.extend(["--".into(), "/probe".into()]);
+        args.extend(["--".into(), "/true".into()]);
         let mut child = sandbox.spawn(args, &[], Stdio::null()).unwrap();
         let (finished, stopped) = tokio::sync::watch::channel(false);
         let signal = Err(io::Error::from_raw_os_error(libc::ESRCH));

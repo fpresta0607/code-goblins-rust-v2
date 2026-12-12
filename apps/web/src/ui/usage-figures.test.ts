@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { USAGE, USAGE_EMPTY, USAGE_UNSOURCED } from "../gallery/settings-fixtures.ts";
 import { usageReportSchema } from "../settings-api.ts";
-import { actionRows, allowanceText, keyRows, planRows, spendText, totalSpend } from "./usage-figures.ts";
+import { actionRows, allowanceText, isNothingUsed, keyRows, planRows, spendText, totalSpend } from "./usage-figures.ts";
 
 const NOW = Date.UTC(2026, 11, 8, 12);
 const THURSDAY = Date.UTC(2026, 11, 10, 12);
@@ -101,4 +101,9 @@ test("totalSpend is null with nothing reported or with mixed currencies", () => 
   assert.equal(totalSpend(USAGE_UNSOURCED), null);
   const mixed = { ...USAGE_EMPTY, keys: [{ provider: "a", currency: "USD", spent: 1 }, { provider: "b", currency: "EUR", spent: 1 }] };
   assert.equal(totalSpend(mixed), null);
+});
+
+test("a failed read of the host's usage is something to show, not nothing used", () => {
+  assert.equal(isNothingUsed(USAGE_EMPTY), true);
+  assert.equal(isNothingUsed({ ...USAGE_EMPTY, actions_failure: "GitHub Actions usage could not be read: gh is not signed in" }), false);
 });

@@ -12,8 +12,10 @@
 //! `ready` is only ever the finding of a probe that passed.
 
 mod accounts;
+mod actions;
 mod archive;
 mod cards;
+mod defaults;
 mod elicitation;
 mod failure;
 mod install;
@@ -26,11 +28,15 @@ mod probe;
 mod program_versions;
 mod programs;
 mod sign_in;
+mod spend;
 mod update;
 pub(crate) use accounts::{AccountChoice, account_for_new_session};
 pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
+pub use actions::{ActionsReading, ActionsUsage, RepositoryMinutes, actions_by_repository};
 pub(crate) use archive::{Packing, unpack as unpack_archive};
 pub use cards::{ACCOUNT, SignInCard, SignInCause};
+pub use defaults::AgentDefaults;
+pub(crate) use defaults::{defaults_for_new_session, launch_effort_in, offered_model_in};
 pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
@@ -56,6 +62,8 @@ pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
 pub use sign_in::{
     AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
 };
+pub(crate) use spend::{Decision, SpendGate, SpendTurn, decide_in, gate_in, task_of_chat};
+pub use spend::{PerUse, PlanAtLimit, SpendCard, SpendRequest, SpendState, SpendView};
 
 use crate::{
     controller::private_dir,
@@ -95,6 +103,23 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
         "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
         "CREATE TABLE IF NOT EXISTS agent_programs_v1(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));",
+        "CREATE TABLE agent_defaults_v1(agent_id TEXT PRIMARY KEY NOT NULL,model TEXT,effort TEXT,changed_at_ms INTEGER NOT NULL);
+         CREATE TABLE actions_usage_v1(month TEXT PRIMARY KEY NOT NULL,usage TEXT CHECK(usage IS NULL OR json_valid(usage)),read_at_ms INTEGER,failure TEXT,asked_at_ms INTEGER NOT NULL);",
+        spend::SPEND_REQUESTS,
+        "CREATE TABLE IF NOT EXISTS agent_programs_v1(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));
+         DELETE FROM spend_requests_v1 WHERE state='pending';
+         CREATE TABLE spend_launches_v1(session_id TEXT PRIMARY KEY NOT NULL,binding TEXT NOT NULL CHECK(json_valid(binding)));
+         CREATE INDEX spend_scope_v1 ON spend_requests_v1(task_id,agent_id,provider,credential_revision,model);
+         CREATE INDEX spend_pending_v1 ON spend_requests_v1(chat_id) WHERE state='pending';
+         ALTER TABLE spend_requests_v1 ADD COLUMN wake_stretch TEXT;
+         CREATE INDEX spend_wakes_v1 ON spend_requests_v1(wake_stretch) WHERE wake_stretch IS NOT NULL AND state='pending';
+         CREATE TRIGGER spend_while_away_v1 AFTER INSERT ON spend_requests_v1 WHEN NEW.state='pending'
+         BEGIN
+            UPDATE spend_requests_v1 SET wake_stretch=(
+                SELECT json_extract(stored,'$.stretch.id') FROM away_switch_v1
+                WHERE CASE WHEN json_valid(stored) THEN json_extract(stored,'$.state')='on' END
+            ) WHERE id=NEW.id;
+         END;",
     ],
 };
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
@@ -179,6 +204,7 @@ pub struct AgentConfig {
     pub agent_variables: String,
     pub agent_programs: String,
     pub package_registry_url: String,
+    pub gh: Arc<dyn crate::decision_model::GhReader>,
 }
 
 impl Default for AgentConfig {
@@ -194,6 +220,7 @@ impl Default for AgentConfig {
             agent_variables: AGENT_VARIABLES.into(),
             agent_programs: program_versions::AGENT_PROGRAMS.into(),
             package_registry_url: PACKAGE_REGISTRY_URL.into(),
+            gh: actions::default_gh(),
         }
     }
 }
@@ -300,6 +327,7 @@ pub struct AgentService {
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<observe::TurnsSeen>,
     program_reads: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    reading_actions: Mutex<()>,
 }
 
 fn safe_id(value: &str) -> Result<()> {
@@ -460,6 +488,7 @@ impl AgentService {
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(observe::TurnsSeen::default()),
             program_reads: Mutex::new(BTreeMap::new()),
+            reading_actions: Mutex::new(()),
         };
         service.turns_seen_until.lock().await.updated_at_ms =
             service.journaled_turns_until().await?;

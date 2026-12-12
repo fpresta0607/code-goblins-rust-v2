@@ -23,7 +23,7 @@ export function MonthFigures({ report, now }: { report: UsageReport; now: number
       {total && <StatGroup stats={[{ value: formatMoney(total.amount, total.currency), label: "spent this month" }]} />}
       <MeteredGroup label="Plans" rows={plans.rows} unsourced={plans.unsourced} />
       <MeteredGroup label="Per use" rows={keys.rows} unsourced={keys.unsourced} />
-      <MeteredGroup label="GitHub Actions" rows={actionRows(report)} unsourced={report.actions ? [] : [{ id: "actions", provider: "github", label: "Minutes and cost" }]} />
+      <MeteredGroup label="GitHub Actions" rows={actionRows(report)} unsourced={[]} failure={report.actions_failure} />
     </>
   );
 }

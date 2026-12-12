@@ -33,7 +33,7 @@ pub(super) fn parse_providers(document: &str) -> Result<Vec<Provider>> {
     Ok(providers)
 }
 
-pub(super) fn seeded_providers() -> Result<Vec<Provider>> {
+pub(crate) fn seeded_providers() -> Result<Vec<Provider>> {
     parse_providers(PROVIDER_CATALOG)
 }
 
