@@ -494,7 +494,11 @@ impl Application {
             sessions.store.clone(),
             sessions.clone(),
             projects.clone(),
-            goblins_core::browser::Chromium::from_environment(),
+            goblins_core::browser::Chromium::new(
+                std::env::var_os(goblins_core::browser::CHROMIUM_VARIABLE)
+                    .map(PathBuf::from)
+                    .or_else(|| machine.parts.installed_browser()),
+            ),
         );
         Ok(Arc::new(Self {
             github: GitHubReads::new(sessions.store.clone(), projects.clone()),

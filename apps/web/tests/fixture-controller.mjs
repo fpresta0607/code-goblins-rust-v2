@@ -73,11 +73,12 @@ export function createSetup() {
       program("xvfb", "Xvfb", "21.1.11"),
       program("pasta", "pasta", null, { found: false, detail: "pasta was not found" }),
       program("herdr_core", "Herdr Core", "0.1.23", { detail: "requires 0.1.23", is_current: true }),
-      program("browser", "Browser", null, { found: false, detail: "GOBLINS_CHROMIUM is not set" }),
+      program("browser", "Browser", null, { found: false, detail: "GOBLINS_CHROMIUM is not set; this build carries no pinned browser with a published checksum, so Goblins cannot install one" }),
       program("keyring", "System keyring", "0.12.0", { detail: "found its client program secret-tool; the keyring itself was not opened" }),
     ],
     preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
     outcomes: [],
+    partsOutcomes: [],
     gate: null,
     readGate: null,
     reads: 0,
@@ -90,6 +91,7 @@ function answerSetup(fixture, url, method, body) {
   if (url.pathname === "/v2/setup" && method === "GET") {
     return { dependencies: setup.dependencies, preparation: setup.preparation, ceo: { assigned: false, project_id: null, chat_id: null }, projects: { registered: fixture.projects.length } };
   }
+  if (url.pathname === "/v2/setup/parts") return answerSetupParts(fixture, method, body);
   assert.equal(url.pathname, "/v2/setup/prepare");
   assert.equal(method, "POST");
   assert.deepEqual(body, { step: "install" }, "a press names the install step and nothing else");
@@ -102,6 +104,22 @@ function answerSetup(fixture, url, method, body) {
   }
   return { prepared };
 }
+function answerSetupParts(fixture, method, body) {
+  const setup = fixture.setup;
+  assert.equal(method, "POST");
+  assert.deepEqual(Object.keys(body), ["operation_id"], "a press for Herdr Core and the browser carries its operation alone");
+  assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
+  const step = setup.preparation.find((offered) => offered.id === "parts");
+  assert.ok(step, "only a download the engine offers is pressed");
+  const prepared = setup.partsOutcomes.shift() ?? { outcome: "installed" };
+  if (prepared.outcome === "installed") {
+    for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) dependency.installed = "0.1.23";
+    const by_hand = "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it";
+    setup.preparation = setup.preparation.map((offered) => (offered === step ? { id: "open_again", title: "Open Code Goblins again", prepares: step.prepares, needs_administrator: false, by_hand } : offered));
+  }
+  return { prepared, dependencies: setup.dependencies, preparation: setup.preparation };
+}
+
 const UNSERVED_ROUTES = [
   /^\/v2\/setup(\/|$)/,
   /^\/v2\/updates(\/|$)/,

@@ -43,9 +43,10 @@ fn executable(path: &Path) -> connection::Result<PathBuf> {
     Ok(path)
 }
 
-fn herdr_candidates(resources: &Path, home: &Path) -> [PathBuf; 6] {
+fn herdr_candidates(resources: &Path, home: &Path) -> [PathBuf; 7] {
     [
         resources.join("runtime/herdr-core"),
+        home.join(".local/share/code-goblins-v2/herdr-core/0.1.23/herdr-core"),
         home.join(".local/bin/hc"),
         home.join(".cargo/bin/hc"),
         PathBuf::from("/opt/homebrew/bin/hc"),
@@ -188,6 +189,13 @@ mod tests {
         assert_eq!(
             candidates[0],
             std::path::Path::new("/usr/lib/Code Goblins/runtime/herdr-core")
+        );
+        assert_eq!(
+            candidates[1],
+            std::path::Path::new(
+                "/home/owner/.local/share/code-goblins-v2/herdr-core/0.1.23/herdr-core"
+            ),
+            "the Herdr Core the setup press installed comes next"
         );
     }
 }
