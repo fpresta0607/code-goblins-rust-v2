@@ -41,3 +41,7 @@ secret-service = { version = "6", default-features = false, features = ["rt-toki
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+
+[dev-dependencies]
+proc-macro2 = "1"
+syn = { version = "2", features = ["full"] }

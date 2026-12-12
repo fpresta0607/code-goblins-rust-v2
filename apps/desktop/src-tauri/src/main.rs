@@ -1,6 +1,7 @@
 //! Thin Tauri client. All scheduling, provider access, state and HTTP remain
 //! in goblinsd. A window close is not an engine shutdown.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod app_update;
 mod connection;
 mod dialog;
 mod edit_menu;
@@ -20,8 +21,6 @@ mod record;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod setup;
 mod status;
-#[cfg(test)]
-mod update;
 // The Windows host logic is built on other platforms only so its tests run
 // there too.
 #[cfg(any(windows, test))]
@@ -309,12 +308,26 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
         },
         is_pressed,
     );
+    #[cfg(windows)]
+    if result.is_ok() {
+        app_update::engine_answered(app);
+    }
+    let returned = app
+        .try_state::<app_update::AppUpdate>()
+        .and_then(|update| update.recorded.returned());
     let main = app.clone();
     let completed = busy.clone();
     if app
         .run_on_main_thread(move || {
             let (url, page, title) = match result {
-                Ok(url) => (Some(url.clone()), url, connected.to_string()),
+                Ok(url) => (
+                    Some(url.clone()),
+                    url,
+                    returned.map_or_else(
+                        || connected.to_string(),
+                        |line| format!("Code Goblins | {line}"),
+                    ),
+                ),
                 Err(problem) => {
                     // The title carries our own reason and, for a failed
                     // install step, the installer's one-line refusal. It never
@@ -422,18 +435,27 @@ fn start_page() -> WebviewUrl {
 fn main() {
     #[cfg(windows)]
     run_elevated_step_if_asked();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(windows)]
     let builder = builder.register_uri_scheme_protocol(connection::SCHEME, |context, request| {
         serve_page(context.app_handle(), request.uri().path())
     });
     builder
         .setup(|app| {
-            let engine = engine::Engine::locate(
-                app.path().resource_dir()?,
-                app.path().app_local_data_dir()?,
+            let resources = app.path().resource_dir()?;
+            let local_data = app.path().app_local_data_dir()?;
+            let updates = app_update::AppUpdate::open(
+                local_data.clone(),
+                resources.clone(),
+                &app.package_info().version.to_string(),
             )
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
+            .map_err(std::io::Error::other)?;
+            #[cfg(unix)]
+            let engine = engine::Engine::locate(resources, local_data, updates.recorded.clone());
+            #[cfg(windows)]
+            let engine = engine::Engine::locate(resources, local_data);
+            let engine = engine.map_err(|error| std::io::Error::other(error.to_string()))?;
+            app.manage(updates);
             let engine = Arc::new(engine);
             let origin = Arc::new(Mutex::new(None));
             let opening = Arc::new(Mutex::new(None));
@@ -456,6 +478,7 @@ fn main() {
                 .text("reload", "Restart UI")
                 .text("restart-controller", "Restart controller")
                 .text("stop-engine", "Stop engine")
+                .text(app_update::MENU_ID, app_update::MENU_LABEL)
                 .separator()
                 .text("quit", engine::QUIT_LABEL)
                 .build()?;
@@ -466,6 +489,7 @@ fn main() {
             app.set_menu(menu_bar.build()?)?;
             let tray_menu = MenuBuilder::new(app)
                 .text("reconnect", "Show / reconnect")
+                .text(app_update::MENU_ID, app_update::MENU_LABEL)
                 .text("quit", "Quit desktop")
                 .build()?;
             // Not every Linux desktop provides a status-notifier host.
@@ -584,6 +608,7 @@ fn main() {
             "reload" => drive(app, Lifecycle::Reload),
             "restart-controller" => drive(app, Lifecycle::RestartController),
             "stop-engine" => drive(app, Lifecycle::StopEngine),
+            app_update::MENU_ID => app_update::press(app),
             "quit" => drive(app, Lifecycle::Quit),
             _ => {}
         })

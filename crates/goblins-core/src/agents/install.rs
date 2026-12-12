@@ -545,6 +545,16 @@ fn tree_entries(
     Ok(())
 }
 
+pub fn unpack_tar_gz(archive: &Path, into: &Path, deadline: std::time::Instant) -> Result<()> {
+    archive::unpack(
+        Packing::TarGzip,
+        std::fs::File::open(archive)?,
+        into,
+        deadline,
+        Default::default(),
+    )
+}
+
 pub(super) fn tree_digest(
     root: &Path,
     shutdown: &tokio_util::sync::CancellationToken,

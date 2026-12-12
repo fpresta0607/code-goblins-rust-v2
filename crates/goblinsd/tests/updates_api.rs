@@ -405,6 +405,8 @@ async fn parts_this_engine_does_not_update_are_refused_with_the_reason() {
         ],
         "{answers:?}"
     );
+    let app = answers[0].1["error"].as_str().unwrap();
+    assert!(app.contains("Update Code Goblins"), "{app}");
     let herdr = answers[1].1["error"].as_str().unwrap();
     assert!(
         herdr.contains(goblins_core::herdr::PINNED_VERSION),
@@ -454,6 +456,33 @@ async fn an_installed_agent_lists_its_adapter_update_and_never_reads_as_current_
     assert_eq!(
         parts(&offered, "agent", "fixture-agent"),
         ["program", "packages"]
+    );
+}
+
+#[tokio::test]
+async fn an_update_the_automatic_pass_refused_shows_on_its_row_with_the_reason() {
+    let fixture = Fixture::recorded(packaged()).await;
+    fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+    fixture
+        .control
+        .app
+        .automatic_refusals
+        .record(&AutomaticPass {
+            refused: vec![goblins_core::updates::Refused {
+                update: ready_adapter("fixture-agent"),
+                error: AgentError::Failed("the new version did not pass its check".into()),
+            }],
+            ..AutomaticPass::default()
+        });
+
+    let (status, report) = fixture.get("/v2/updates").await;
+
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["updates"][0]["id"], "fixture-agent", "{report}");
+    assert_eq!(report["updates"][0]["state"], "failed", "{report}");
+    assert_eq!(
+        report["updates"][0]["reason"],
+        "Not updated by itself: the new version did not pass its check"
     );
 }
 

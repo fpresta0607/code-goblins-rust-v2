@@ -32,7 +32,7 @@ test("the setup is read with the owner's token and keeps only the machine", asyn
     assert.equal(calls[0].path, "/v2/setup");
     assert.equal(calls[0].options.method, "GET");
     assert.equal(new Headers(calls[0].options.headers).get("X-Goblins-Token"), "token");
-    assert.deepEqual(report, { dependencies: [GIT, PASTA, HERDR], preparation: [INSTALL] });
+    assert.deepEqual(report, { dependencies: [GIT, PASTA, HERDR].map((dependency) => ({ ...dependency, installed: null })), preparation: [INSTALL] });
   });
 });
 
@@ -41,6 +41,42 @@ test("an engine that does not say whether a program is current is read as not ju
   await withResponses([{ body: { dependencies: [older], preparation: [] } }], async () => {
     const report = await createSetupClient("token").status();
     assert.equal(report.dependencies[0].is_current, null);
+  });
+});
+
+test("a part waiting in Goblins's own folder for the next start is read with its version", async () => {
+  const waiting = { ...HERDR, version: "0.1.20", is_current: false, installed: "0.1.23" };
+  await withResponses([{ body: { dependencies: [waiting], preparation: [] } }], async () => {
+    const report = await createSetupClient("token").status();
+    assert.equal(report.dependencies[0].installed, "0.1.23");
+  });
+});
+
+test("one press for Herdr Core and the browser carries its operation and comes back with the setup looked at again", async () => {
+  const OPEN_AGAIN = { id: "open_again", title: "Open Code Goblins again", prepares: ["herdr_core"], needs_administrator: false, by_hand: "close Code Goblins and open it again" };
+  const looked = { ...HERDR, version: "0.1.20", is_current: false, installed: "0.1.23" };
+  await withResponses([{ body: { prepared: { outcome: "installed" }, dependencies: [looked], preparation: [OPEN_AGAIN] } }], async (calls) => {
+    const answer = await createSetupClient("token").installParts("press-1");
+    assert.equal(calls[0].path, "/v2/setup/parts");
+    assert.equal(calls[0].options.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "press-1" });
+    assert.deepEqual(answer, { prepared: { outcome: "installed" }, report: { dependencies: [looked], preparation: [OPEN_AGAIN] } });
+  });
+});
+
+test("a press for Herdr Core and the browser that failed keeps its plain reason and the setup it left", async () => {
+  const reason = "Herdr Core was not installed: the download does not match its pinned SHA-256";
+  const offered = { id: "parts", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: null };
+  await withResponses([{ body: { prepared: { outcome: "failed", reason }, dependencies: [HERDR], preparation: [offered] } }], async () => {
+    const answer = await createSetupClient("token").installParts("press-2");
+    assert.deepEqual(answer.prepared, { outcome: "failed", reason });
+    assert.deepEqual(answer.report.preparation, [offered]);
+  });
+});
+
+test("a press answer without the setup looked at again is refused", async () => {
+  await withResponses([{ body: { prepared: { outcome: "installed" } } }], async () => {
+    await assert.rejects(createSetupClient("token").installParts("press-3"), /does not understand/);
   });
 });
 
