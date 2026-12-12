@@ -409,7 +409,7 @@ pub struct ProjectImage {
 
 // Parse only enough of the bounded raster container to enforce dimensions.
 // This is not a full image decoder; the browser still validates image bytes.
-fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
+fn image_dimensions(bytes: &[u8], is_project_preview: bool) -> Result<(&'static str, u32, u32)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         ensure!(
             bytes.len() >= 33 && bytes[8..12] == [0, 0, 0, 13] && &bytes[12..16] == b"IHDR",
@@ -452,11 +452,58 @@ fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
             offset += length;
         }
     }
-    bail!("only bounded PNG and JPEG raster previews are supported")
+    if !is_project_preview {
+        bail!("only bounded PNG and JPEG raster previews are supported")
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        ensure!(bytes.len() >= 13, "truncated GIF header");
+        let width = u16::from_le_bytes(bytes[6..8].try_into()?);
+        let height = u16::from_le_bytes(bytes[8..10].try_into()?);
+        return Ok(("image/gif", width.into(), height.into()));
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        ensure!(bytes.len() >= 20, "truncated WebP header");
+        let size = u32::from_le_bytes(bytes[4..8].try_into()?);
+        let chunk_size = u32::from_le_bytes(bytes[16..20].try_into()?);
+        ensure!(size as usize == bytes.len() - 8, "invalid WebP size");
+        let data = bytes[20..]
+            .get(..chunk_size as usize)
+            .context("truncated WebP chunk")?;
+        let (width, height) = match &bytes[12..16] {
+            b"VP8 " => {
+                ensure!(
+                    data.len() >= 10 && data[0] & 1 == 0 && data[3..6] == [0x9d, 1, 0x2a],
+                    "invalid WebP key frame"
+                );
+                let width = u16::from_le_bytes(data[6..8].try_into()?) & 0x3fff;
+                let height = u16::from_le_bytes(data[8..10].try_into()?) & 0x3fff;
+                (u32::from(width), u32::from(height))
+            }
+            b"VP8L" => {
+                ensure!(data.len() >= 5 && data[0] == 0x2f, "invalid lossless WebP");
+                let bits = u32::from_le_bytes(data[1..5].try_into()?);
+                ensure!(bits >> 29 == 0, "invalid WebP version");
+                ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+            }
+            b"VP8X" => {
+                ensure!(data.len() == 10, "invalid extended WebP header");
+                let width = u32::from_le_bytes([data[4], data[5], data[6], 0]);
+                let height = u32::from_le_bytes([data[7], data[8], data[9], 0]);
+                (width + 1, height + 1)
+            }
+            _ => bail!("unsupported WebP header"),
+        };
+        return Ok(("image/webp", width, height));
+    }
+    bail!("only bounded GIF, WebP, PNG and JPEG raster previews are supported")
 }
 
 pub(crate) fn raster(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
-    let (media_type, width, height) = image_dimensions(bytes)?;
+    bounded_raster(bytes, false)
+}
+
+fn bounded_raster(bytes: &[u8], is_project_preview: bool) -> Result<(&'static str, u32, u32)> {
+    let (media_type, width, height) = image_dimensions(bytes, is_project_preview)?;
     ensure!(
         width > 0
             && height > 0
@@ -1376,7 +1423,7 @@ impl ProjectService {
         let content = self
             .read_project_bytes(id, relative, 8 * 1024 * 1024)
             .await?;
-        let (media_type, width, height) = raster(&content)?;
+        let (media_type, width, height) = bounded_raster(&content, true)?;
         let sha256 = hex::encode(Sha256::digest(&content));
         Ok(ProjectImage {
             content,
@@ -2564,6 +2611,51 @@ pub(crate) async fn run_with_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_project_previews_accept_gif_and_webp_dimensions() {
+        for (bytes, expected) in [
+            (
+                b"GIF87a\x20\x01\x80\0\0\0\0".as_slice(),
+                ("image/gif", 288, 128),
+            ),
+            (b"GIF89a\x01\0\x02\0\0\0\0", ("image/gif", 1, 2)),
+            (
+                b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x20\x41\x80\x80",
+                ("image/webp", 288, 128),
+            ),
+            (
+                b"RIFF\x12\0\0\0WEBPVP8L\x05\0\0\0/\x1f\xc1\x1f\x10\0",
+                ("image/webp", 288, 128),
+            ),
+            (
+                b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x1f\x01\0\x7f\0\0",
+                ("image/webp", 288, 128),
+            ),
+        ] {
+            assert_eq!(bounded_raster(bytes, true).unwrap(), expected);
+            assert!(raster(bytes).is_err());
+            for end in 0..bytes.len() {
+                assert!(bounded_raster(&bytes[..end], true).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn project_previews_reject_invalid_headers_and_oversized_canvases() {
+        for bytes in [
+            b"GIF90a\x01\0\x02\0\0\0\0".as_slice(),
+            b"GIF89a\0\0\x01\0\0\0\0",
+            b"GIF87a\x40\x1f\x40\x1f\0\0\0",
+            b"RIFF\x0c\0\0\0WAVEVP8X\0\0\0\0",
+            b"RIFF\x0c\0\0\0WEBPVP8X\xff\xff\xff\xff",
+            b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0",
+            b"RIFF\x12\0\0\0WEBPVP8L\x05\0\0\0/\0\0\0\x20\0",
+            b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\x01\0\0\0",
+        ] {
+            assert!(bounded_raster(bytes, true).is_err(), "{bytes:?}");
+        }
+    }
 
     async fn git_in(directory: &Path, args: &[&str]) -> String {
         let identity = [
