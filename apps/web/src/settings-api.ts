@@ -331,10 +331,21 @@ const archivedRecordSchema = z
   })
   .catch({});
 
+const archivedReplySchema = z.object({
+  turn_id: id,
+  messages: z.array(z.string()),
+  cut: z.string().min(1).optional(),
+});
+export type ArchivedReply = z.infer<typeof archivedReplySchema>;
+
 export const archivedSchema = z.object({
   archived: archivedUnitSchema,
   record: archivedRecordSchema,
   turns: z.array(archivedTurnSchema.nullable().catch(null)).transform((turns) => turns.filter((turn): turn is ArchivedTurn => turn !== null)),
+  replies: z
+    .array(archivedReplySchema.nullable().catch(null))
+    .default([])
+    .transform((replies) => replies.filter((reply): reply is ArchivedReply => reply !== null)),
 });
 export type Archived = z.infer<typeof archivedSchema>;
 
