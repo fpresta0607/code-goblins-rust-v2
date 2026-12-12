@@ -31,27 +31,45 @@ This describes the implemented standalone workspace, not every possible feature 
 - One CEO wake lists the tasks that finished or stopped grouped by project, each project's name once, in a stable order. A goblin's open question to the owner holds its task in the plan: the slot goes to the next eligible task and the held one shows that reason until the question is answered, the stage that asked is over or the task is cancelled. The engine does not pause or resume the goblin's session for this, and whether a live CEO reports to the owner in one message grouped by project is its own conduct under its guidance, not something the engine enforces.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
+  The paired phone can check engine health, resources and diagnostics, see the ACP registry, agents, models, playbooks, integration catalog and dispatch quotas, and ask how a request would be routed.
+  It can see update status and preferences, environment variable and keyring status, browser sites and their pictures, and approved SSH hosts and workers.
+  It can list projects and worktrees, create worktrees, browse project files, images and changes, and read task skills and rule counts.
+  It can inspect and refresh the repository index, including semantic indexing when configured.
+  It can submit audio for dictation and delete a dictation by ID, but only the desktop can read project dictation history.
+  The phone can create sandboxed chats, see the CEO assignment and start the assigned CEO in a sandboxed chat.
   For a chat outside the sandbox, including the CEO's, the phone sees only its ID, name, state and sandbox setting.
-  Only in a sandboxed chat can the phone send, queue or steer a turn, read turn output, run a command, start a takeover, change the approval mode or see and answer permission requests.
+  Only in a sandboxed chat can the phone send or steer a turn, manage its queue, read turn output and events, run a command, inspect or start a takeover, change the approval mode or see and answer permission requests.
   Only the desktop can grant Full access or let a chat work outside the sandbox.
   Both phone gateways show and accept answers to questions only when the engine can identify a sandboxed chat that asked them.
   This includes a held Away step, which belongs to the CEO chat that raised it.
   The owner's paired phone can correct an answer in a sandboxed asking chat.
   The project-scoped gateway accepts only plain answers, and only the desktop can attach files to an answer.
-  The owner's paired phone can read a pull request file at the reviewed head but cannot read files from local commit history.
+  The owner's paired phone can list issues and pull requests, read pull request details and read files at the reviewed head, but cannot read files from local commit history.
+  It can request a commit, ship or merge and check the result under the project's usual delivery rules.
   The phone can switch Away on and off and see decision numbers and reconsideration links in its report.
   The phone can ask the CEO to reconsider an Away decision or decline a proposal with a note, even for an outside-sandbox CEO.
   Both messages reach the CEO as labelled notes that grant no permission and give no instructions.
   The wake and the bridge identify a decline note from a phone.
   The phone can approve a proposal only from a sandboxed chat, with sandboxed workers, reviewers and follow-up tasks.
+  Approval applies to the requested revision or, if omitted, the revision the engine checked.
   The phone can list and search project context notes written by the owner or by an identified sandboxed chat.
   Only the desktop can write, pin or delete owner notes.
   For managed MCP operations and approvals the phone sees only the server, tool name, state and creation time.
   The phone can disconnect an MCP server but cannot discover its tools, call them, decide approvals or send browser actions.
-  The phone can see shows, key requests and proposals from sandboxed chats and inspect, resume or land sandboxed tasks.
+  A sandboxed agent can still call a managed MCP server on the phone user's behalf if the server allows that tool and has `approval_required=false`.
+  The server runs outside the agent's sandbox.
+  The phone can see shows, key requests and proposals from sandboxed chats, open show pictures and change the quiet setting.
+  It can read sign-in, update and CEO stop notices and see agent questions with links reduced to host names, but cannot answer or dismiss those cards.
+  It can inspect sandboxed tasks, checks and edits, resume or land those tasks and view or remove their merge train entries.
+  The phone sees Review and Shipped cards only for sandboxed tasks.
+  It can approve a Critical merge only with the hash on a current Review card for that project and task.
+  Only the desktop can approve a rule change.
   The phone can see and decide an overlap only if both tasks run inside the sandbox.
+  It sees the CEO's choice without the CEO's explanation.
+  Its choice is final, can overrule the CEO and records "Chosen from the phone" in place of any supplied reason.
   Session, workflow, plan and gate lists give the phone status information without commands or output.
-  Orchestration observations include identifiers, names, states, reservation status and times.
+  The phone can inspect current and past orchestration observations, stream changes and read diagnostics.
+  Observations include identifiers, names, states, reservation status and times.
   Only in a sandboxed session can the phone read terminal output, attach, type, interrupt, kill or acknowledge an operation.
   The phone can cancel a turn, takeover, task, workflow or gate and stop a plan even outside the sandbox.
   Cancelling returns status without the work's contents.

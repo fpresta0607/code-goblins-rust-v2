@@ -790,6 +790,21 @@ struct ApproveProposal {
     #[serde(default)]
     revision: Option<u32>,
 }
+impl ApproveProposal {
+    fn reviewed_revision(&self, checked: u32) -> Option<u32> {
+        self.revision.or(Some(checked))
+    }
+}
+
+#[test]
+fn approval_uses_the_revision_the_client_saw_or_the_handler_checked() {
+    let implicit = ApproveProposal::default();
+    let explicit = ApproveProposal { revision: Some(2) };
+
+    assert_eq!(implicit.reviewed_revision(3), Some(3));
+    assert_eq!(explicit.reviewed_revision(3), Some(2));
+}
+
 async fn approve_portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
@@ -809,7 +824,12 @@ async fn approve_portfolio_proposal(
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Approve, request.revision, client)
+            .resolve(
+                id,
+                ProposalDecision::Approve,
+                request.reviewed_revision(proposal.revision),
+                client,
+            )
             .await?,
     )?))
 }
@@ -965,7 +985,10 @@ async fn decide_overlap(
     let request = goblins_core::overlap::OverlapDecisionRequest {
         overlap_id: id,
         continues: choice.continues,
-        reason: choice.reason,
+        reason: match client {
+            Client::Phone { .. } => "Chosen from the phone".into(),
+            Client::Desktop => choice.reason,
+        },
     };
     Ok(Json(json!({"overlap": goblins_core::overlap::decide(
         &c.sessions.store,
@@ -2384,7 +2407,7 @@ async fn tasks(
 }
 
 impl Control {
-    async fn phone_task_ids(&self) -> ApiResult<std::collections::BTreeSet<String>> {
+    pub(crate) async fn phone_task_ids(&self) -> ApiResult<std::collections::BTreeSet<String>> {
         Ok(self
             .app
             .tasks
@@ -2415,6 +2438,13 @@ impl Control {
                     .iter()
                     .all(|quest| visible.contains(&quest.task_id))
             });
+            for overlap in &mut edits.overlaps {
+                if let Some(decision) = &mut overlap.decision
+                    && decision.decided_by == "ceo"
+                {
+                    decision.reason = "Chosen by the CEO".into();
+                }
+            }
         }
         Ok(edits)
     }
@@ -2474,9 +2504,24 @@ struct RuleDecisionRequest {
 async fn record_rule_decision(
     State(c): State<Control>,
     Path(id): Path<String>,
+    Extension(client): Extension<Client>,
     Json(request): Json<RuleDecisionRequest>,
 ) -> ApiResult<Json<Value>> {
     c.app.projects.get(&id).await?;
+    if matches!(client, Client::Phone { .. })
+        && !crate::cards_api::cards_for(&c, true)
+            .await?
+            .iter()
+            .any(|card| {
+                matches!(card, goblins_core::owner_cards::Card::Review { project_id, sha256, .. }
+                if project_id == &id && sha256 == &request.sha256)
+            })
+    {
+        return Err(HarnessError::Forbidden(
+            "a phone can only approve a current review for a sandboxed task in this project".into(),
+        )
+        .into());
+    }
     Ok(Json(json!({
         "decision": c.app.tasks.rule_decisions().record(&id, &request.sha256).await?
     })))

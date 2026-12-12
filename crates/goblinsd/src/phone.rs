@@ -72,7 +72,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("POST", "/v2/sessions/{id}/terminal/ticket", Reach::Phone),
     ("GET", "/v2/sessions/{id}/terminal/ws", Reach::Ticket),
     ("GET", "/v2/doctor", Reach::Phone),
-    ("GET", "/v2/projects/{id}/speech", Reach::Phone),
+    ("GET", "/v2/projects/{id}/speech", Reach::Denied),
     ("POST", "/v2/projects/{id}/speech", Reach::Phone),
     (
         "POST",

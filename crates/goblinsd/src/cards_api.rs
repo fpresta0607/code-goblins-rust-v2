@@ -65,7 +65,11 @@ async fn cards(
     State(c): State<Control>,
     phone: Option<Extension<PhoneCaller>>,
 ) -> ApiResult<Json<Value>> {
-    let is_phone = phone.is_some();
+    let cards = cards_for(&c, phone.is_some()).await?;
+    Ok(Json(json!({ "cards": cards })))
+}
+
+pub(crate) async fn cards_for(c: &Control, is_phone: bool) -> ApiResult<Vec<Card>> {
     let mut cards: Vec<Card> = c
         .app
         .agents
@@ -88,9 +92,19 @@ async fn cards(
             .into_iter()
             .map(Card::SignIn),
     );
-    cards.extend(owner_cards::decisions(&c.sessions.store).await?);
+    let mut decisions = owner_cards::decisions(&c.sessions.store).await?;
+    if is_phone {
+        let visible = c.phone_task_ids().await?;
+        decisions.retain(|card| match card {
+            Card::Review { task_id, .. } | Card::Shipped { task_id, .. } => {
+                visible.contains(task_id)
+            }
+            _ => true,
+        });
+    }
+    cards.extend(decisions);
     cards.truncate(MAX_CARDS);
-    Ok(Json(json!({ "cards": cards })))
+    Ok(cards)
 }
 
 async fn decline(

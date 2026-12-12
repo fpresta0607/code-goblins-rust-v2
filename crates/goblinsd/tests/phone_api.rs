@@ -2435,16 +2435,22 @@ for line in sys.stdin:
     inside["title"] = json!("public task");
     inside["instruction"] = json!("Read the public notes");
     inside["worker"]["sandbox"]["mode"] = json!("project_write");
-    for request in [task, inside] {
+    let mut shipped = task.clone();
+    shipped["id"] = json!("shipped");
+    let mut peer = inside.clone();
+    peer["id"] = json!("peer");
+    for request in [task, inside, shipped, peer] {
         let (status, created) = f.owner("POST", "/v2/tasks", Some(request)).await;
         assert_eq!(status, StatusCode::OK, "{created}");
     }
     rusqlite::Connection::open(f.service.state_dir.join("state.sqlite3"))
         .unwrap()
-        .execute(
+        .execute_batch(
             "INSERT INTO edit_overlaps_v1(seq,project_id,first_task_id,second_task_id,path,detected_at_ms)
-             VALUES(1,'project','inside','quest','private-outside-overlap',1)",
-            [],
+             VALUES(1,'project','inside','quest','private-outside-overlap',1),
+                   (2,'project','inside','peer','public',1);
+             INSERT INTO edit_overlap_decisions_v2(overlap_seq,continues_task_id,decided_by,reason,decided_at_ms)
+             VALUES(2,'peer','ceo','private-outside-reason',2);",
         )
         .unwrap();
     assert_eq!(f.start_raw("shell", None).await, StatusCode::ACCEPTED);
@@ -2475,7 +2481,7 @@ for line in sys.stdin:
     {
         let db = rusqlite::Connection::open(f.service.state_dir.join("state.sqlite3")).unwrap();
         db.execute(
-            "INSERT INTO speech_history_v1 VALUES('project',?1,'dictation',1)",
+            "INSERT INTO speech_history_v1 VALUES('project',?1,'private-outside-dictation',1)",
             [&recording],
         )
         .unwrap();
@@ -2483,14 +2489,27 @@ for line in sys.stdin:
         db.execute("INSERT INTO harness_takeovers SELECT chat_id,'taken',1,
             json_set(stored,'$.interactive',json('true'),'$.record.id','taken','$.record.provider_session_id','private-outside-takeover','$.record.state','completed')
             FROM harness_turns WHERE chat_id='outside' AND id='first'",[]).unwrap();
-        let landing = json!({"id":"landing","project_id":"project","position":1,"task_id":"quest","state":"queued","lander":"owner",
-            "worktree_project_id":"worktree-quest","branch":"goblins/quest","fingerprint":"test","gate":{"id":"verify","argv":["true"]},
-            "title":"private-outside-landing","body":"private-outside-delivery"});
-        db.execute(
-            "INSERT INTO merge_train_v1 VALUES('landing','project',1,'quest','queued',?1)",
-            [landing.to_string()],
-        )
-        .unwrap();
+        for (position, id, task, state, title) in [
+            (
+                1,
+                "landing",
+                "quest",
+                "awaiting_owner",
+                "private-outside-landing",
+            ),
+            (2, "done", "shipped", "landed", "private-outside-shipped"),
+            (3, "review", "inside", "awaiting_owner", "Ready to review"),
+            (4, "public", "peer", "landed", "Shipped a change"),
+        ] {
+            let landing = json!({"id":id,"project_id":"project","position":position,"task_id":task,"state":state,"lander":"owner",
+                "worktree_project_id":format!("worktree-{task}"),"branch":format!("goblins/{task}"),"fingerprint":"test",
+                "gate":{"id":"verify","argv":["true"]},"gate_id":"verify","head":"abc","title":title,"body":title});
+            db.execute(
+                "INSERT INTO merge_train_v1 VALUES(?1,'project',?2,?3,?4,?5)",
+                rusqlite::params![id, position, task, state, landing.to_string()],
+            )
+            .unwrap();
+        }
         let record = json!({"operation_id":"recorded","project_id":"project","branch":"goblins/work","head":"abc","gate_id":"verify",
             "fingerprint":"test","state":"failed","url":"https://example.invalid","auto":false,"fence":1,"created_at_ms":1});
         for kind in ["commit", "merge"] {
@@ -2546,6 +2565,7 @@ for line in sys.stdin:
         "/v2/workflows/flow",
         "/v2/portfolio/plans",
         "/v2/merge-train/landing",
+        "/v2/projects/project/speech",
         "/v2/mcp/operations?project_id=project",
         "/v2/mcp/servers/fixture/operations/completed?project_id=project",
         "/v2/approvals",
@@ -2584,24 +2604,64 @@ for line in sys.stdin:
     let (status, _, edits) = f
         .phone("GET", "/v2/tasks/inside/edits", &phone.credential(), None)
         .await;
-    if status != StatusCode::OK || json_of(&edits)["overlaps"] != json!([]) {
-        failures.push("mixed task overlap visible".to_owned());
-    }
     use StatusCode as S;
+    let overlaps = json_of(&edits)["overlaps"].as_array().unwrap().clone();
+    if status != S::OK
+        || overlaps.len() != 1
+        || overlaps[0]["id"] != 2
+        || overlaps[0].to_string().contains("private-outside-")
+    {
+        failures.push("mixed overlap or outside CEO reason visible".into());
+    }
+    let (status, _, choice) = f
+        .phone(
+            "POST",
+            "/v2/portfolio/overlaps/2/decide",
+            &phone.credential(),
+            Some(json!({"continues":"inside","reason":"phone supplied text"})),
+        )
+        .await;
+    let (_, saved) = f.owner("GET", "/v2/tasks/peer/edits", None).await;
+    if status != S::OK
+        || json_of(&choice)["overlap"]["decision"]["reason"] != "Chosen from the phone"
+        || saved["overlaps"][0]["decision"]["reason"] != "Chosen from the phone"
+    {
+        failures.push("phone text stored as an owner reason".into());
+    }
+    let (_, desktop) = f.owner("GET", "/v2/cards", None).await;
+    let reviews = desktop["cards"].as_array().unwrap();
+    let review_hash = |task: &str| {
+        reviews
+            .iter()
+            .find(|card| card["kind"] == "review" && card["task_id"] == task)
+            .unwrap()["sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let outside_hash = review_hash("quest");
+    let inside_hash = review_hash("inside");
+    assert!(
+        reviews
+            .iter()
+            .any(|card| card["kind"] == "shipped" && card["task_id"] == "shipped")
+    );
     let mut routes = OWNER_ROUTES
         .iter()
         .filter(|(method, path, reach)| {
             *reach != Reach::Denied
                 || matches!(
                     (*method, *path),
-                    ("GET", "/v2/mcp/servers/{id}/tools")
-                        | (
-                            "POST",
-                            "/v2/mcp/servers/{id}/tools/{tool}"
-                                | "/v2/browser/{id}/action"
-                                | "/v2/approvals/{id}/decide"
-                                | "/v2/projects/{id}/context"
-                        )
+                    (
+                        "GET",
+                        "/v2/mcp/servers/{id}/tools" | "/v2/projects/{id}/speech"
+                    ) | (
+                        "POST",
+                        "/v2/mcp/servers/{id}/tools/{tool}"
+                            | "/v2/browser/{id}/action"
+                            | "/v2/approvals/{id}/decide"
+                            | "/v2/projects/{id}/context"
+                    )
                 )
         })
         .map(|(method, path, _)| (method.to_string(), path.to_string()))
@@ -2715,10 +2775,13 @@ for line in sys.stdin:
                     _ => unreachable!(),
                 });
             }
+            ("GET", "/v2/projects/{id}/speech") => {
+                path = pattern.replace("{id}", "project");
+                expected = S::FORBIDDEN;
+            }
             (
                 "GET",
-                "/v2/projects/{id}/speech"
-                | "/v2/projects/{id}/task-skills"
+                "/v2/projects/{id}/task-skills"
                 | "/v2/projects/{id}/rules"
                 | "/v2/projects/{id}/quick-connect/ssh"
                 | "/v2/projects/{id}/quick-connect/workers"
@@ -2816,7 +2879,25 @@ for line in sys.stdin:
             }
             ("POST", "/v2/projects/{id}/rules/decisions") => {
                 path = "/v2/projects/project/rules/decisions".into();
-                body = Some(json!({"sha256":"1".repeat(64)}));
+                for (hash, result) in [
+                    ("1".repeat(64), S::FORBIDDEN),
+                    (inside_hash.clone(), S::OK),
+                    (inside_hash.clone(), S::FORBIDDEN),
+                ] {
+                    let (actual, _, _) = through(
+                        &router,
+                        method,
+                        &path,
+                        &credentials,
+                        Some(json!({"sha256":hash})),
+                    )
+                    .await;
+                    if actual != result {
+                        failures.push(format!("rule decision expected {result} got {actual}"));
+                    }
+                }
+                body = Some(json!({"sha256":outside_hash}));
+                expected = S::FORBIDDEN;
             }
             ("POST", "/v2/projects/{id}/repository-index") => {
                 path = pattern.replace("{id}", "project")
@@ -3028,6 +3109,20 @@ for line in sys.stdin:
         if method == "GET" {
             let data = json_of(&reply);
             match pattern {
+                "/v2/cards" => {
+                    let cards = data["cards"].as_array().unwrap();
+                    if !cards
+                        .iter()
+                        .any(|card| card["kind"] == "review" && card["sha256"] == inside_hash)
+                        || !cards
+                            .iter()
+                            .any(|card| card["kind"] == "shipped" && card["task_id"] == "peer")
+                        || text.contains(&outside_hash)
+                    {
+                        failures
+                            .push("phone did not get exactly the contained landing cards".into());
+                    }
+                }
                 "/v2/approvals"
                 | "/v2/mcp/operations"
                 | "/v2/mcp/servers/{id}/operations/{operation}" => {
