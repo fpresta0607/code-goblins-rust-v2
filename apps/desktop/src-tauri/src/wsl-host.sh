@@ -107,6 +107,8 @@ print(hmac.new(token, signed.encode(), hashlib.sha256).hexdigest())' "$record" "
 install_engine() {
   source=$(wslpath -u "$RESOURCES" 2>/dev/null) || fail "the installer files cannot be reached from Ubuntu"
   mkdir -p "$root/installer" || fail "the install folder cannot be created"
+  rm -f "$root/installer/install-development.py" "$root/installer/release-manifest.py" ||
+    fail "the previous install scripts cannot be replaced"
   cp "$source/install-development.py" "$source/release-manifest.py" "$root/installer/" ||
     fail "the installer is missing its install scripts"
   if [ ! -d "$root/versions/$COMMIT" ]; then
