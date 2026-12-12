@@ -122,7 +122,11 @@ async fn save_key(
         .await?;
     let agents = c.app.agents.clone();
     let signing = provider.clone();
-    tokio::spawn(async move { agents.sign_in_with_key(&signing).await }).await??;
+    c.app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.sign_in_with_key(&signing).await })
+        .await??;
     let key = c.app.environment.key(&provider).await?;
     Ok(Json(json!({"key": key_row(&c, key).await?})))
 }
@@ -136,7 +140,11 @@ async fn remove_key(
     c.app.away.owners_step("Removing a provider key").await?;
     let signed_out = c.app.environment.remove_key(&provider).await?;
     let agents = c.app.agents.clone();
-    tokio::spawn(async move { agents.probe_agents(&signed_out).await }).await??;
+    c.app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.probe_agents(&signed_out).await })
+        .await??;
     let key = c.app.environment.key(&provider).await?;
     Ok(Json(json!({"key": key_row(&c, key).await?})))
 }
@@ -234,7 +242,11 @@ async fn take_key_away(
         .await?;
     let agents = c.app.agents.clone();
     let taken = provider.clone();
-    tokio::spawn(async move { agents.take_key_away(&taken, &agent).await }).await??;
+    c.app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.take_key_away(&taken, &agent).await })
+        .await??;
     let key = c.app.environment.key(&provider).await?;
     Ok(Json(json!({"key": key_row(&c, key).await?})))
 }

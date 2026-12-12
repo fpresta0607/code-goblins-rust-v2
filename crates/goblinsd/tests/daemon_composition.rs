@@ -630,3 +630,67 @@ async fn the_compiled_daemon_stops_when_quiet_and_its_next_start_keeps_home_stat
         json!({"entries": {"goblins-drafts": "[[\"ceo\",\"kept\"]]"}})
     );
 }
+
+#[tokio::test]
+async fn desktop_shutdown_finishes_an_in_flight_write_and_bounds_a_stalled_one() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::timeout;
+
+    let mut daemon = Daemon::start().await;
+    let address = daemon.info().address;
+    let body = json!({"key":"draft.ceo","value":"last"}).to_string();
+    let request = format!(
+        "PUT /v2/ui-state HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Goblins-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        daemon.info().instance,
+        body.len()
+    );
+    let mut writing = TcpStream::connect(address).await.unwrap();
+    let mut stalled = TcpStream::connect(address).await.unwrap();
+    for stream in [&mut writing, &mut stalled] {
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = [0; 25];
+        timeout(Duration::from_secs(5), stream.read_exact(&mut head))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&head, b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+
+    let stopped = daemon
+        .request(Method::POST, "/v2/engine/stop-when-quiet", None)
+        .await;
+    writing.write_all(body.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    timeout(Duration::from_secs(5), writing.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut unfinished = Vec::new();
+    timeout(
+        Duration::from_secs(13),
+        stalled.read_to_end(&mut unfinished),
+    )
+    .await
+    .expect("the engine must drop stalled requests at the shutdown deadline")
+    .unwrap();
+
+    assert_eq!(stopped, json!({"stopped":true}));
+    assert!(reply.starts_with("HTTP/1.1 204"));
+    assert!(unfinished.is_empty());
+    assert!(TcpStream::connect(address).await.is_err());
+    let mut child = daemon.child.take().unwrap();
+    let exited = timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || child.wait()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(exited.success());
+    daemon.connection = None;
+    daemon.spawn().await;
+    let kept = daemon.request(Method::GET, "/v2/ui-state", None).await;
+    assert_eq!(kept["entries"]["draft.ceo"], "last");
+}

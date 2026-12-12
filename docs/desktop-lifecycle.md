@@ -4,7 +4,10 @@ Status: required for the native shell release. The browser build includes Help &
 On Windows and macOS closing the last window hides it and the app stays in the tray, where a click brings it back; on Linux, where not every desktop shows a tray, closing the last window quits the shell and leaves the engine running.
 Restart controller and Stop engine first read what the engine is running, then ask in a native dialog that shows the running and queued counts.
 While a turn, a waiting message or a job is running or queued the dialog only names it and the engine is left running; draining and cancelling that work from the dialog are not built.
-With nothing running the owner confirms, and the engine's own stop then fences new work from the desktop, the phone and the scheduler, waits for requests it already admitted, and stops only if it is still quiet.
+After confirmation the engine checks the counts again and refuses to stop if any work is running or queued.
+A quiet stop ends scheduling and closes the desktop, phone (including legacy mobile) and optional worker listeners to new connections.
+Requests in flight and background tasks share ten seconds to finish before the engine exits.
+Messages queued during shutdown stay in the database for the next start.
 Drafts and the tile layout are kept by the engine, so they survive an engine restart on a new port.
 At launch it reaches the running engine or starts it without a menu choice, on every platform.
 The window shows one line per step, then Home, or the reason and the one action to take.
@@ -62,7 +65,8 @@ The shell then asks the program on the forwarded port to sign the same nonce and
 Home opens with the launch code in the address fragment, and the page redeems it for the token, which stays in that page's session storage.
 On Linux and macOS the shell reads the record itself, checks the token against the engine and mints the code the same way.
 When the page has no session, Try again asks the shell for a new code.
-Closing the window or quitting leaves the engine running while it has a running or queued job.
+Closing the last window hides it in the tray and leaves the engine running.
+Quitting leaves the engine running while it has a running or queued job.
 With no job, the shell stops an engine that was started from its own install folder, so that WSL can release its memory.
 It stops that engine with SIGTERM, never signals a Herdr-owned terminal, and never stops an engine started any other way.
 The preparation is exercised only through its ports with recorded and published `wsl.exe` output; no machine without WSL or without Ubuntu has run it.

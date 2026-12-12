@@ -1468,40 +1468,59 @@ async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
 }
 
 #[tokio::test]
-async fn a_phone_decision_is_refused_once_the_engine_has_declared_itself_quiet() {
+async fn phone_and_legacy_mobile_requests_in_flight_finish_during_shutdown() {
     let f = Fixture::new().await;
-    f.set_up_phone().await;
-    let phone = f.pair_phone("Pixel").await;
+    let port = f.set_up_phone().await;
     f.register_project().await;
-    let (_, asked) = f
-        .owner(
-            "POST",
-            "/v2/questions",
-            Some(json!({"project_id":"project","id":"ship","prompt":"Ship it?","choices":["Yes","No"],"recommended":0})),
-        )
-        .await;
-    assert!(asked.get("error").is_none(), "{asked}");
+    let mut requests = Vec::new();
+    for (owner, gateway, field) in [
+        ("/v2/phone/pairing", "/v2/device/pair", "pairing"),
+        ("/v2/mobile/pairing", "/api/pair", "ticket"),
+    ] {
+        let mut input = json!({"label":"Phone"});
+        if field == "ticket" {
+            input["project_ids"] = json!(["project"]);
+        }
+        let (status, ticket) = f.owner("POST", owner, Some(input)).await;
+        assert_eq!(status, StatusCode::OK);
+        let body = json!({"code":ticket[field]["code"]}).to_string();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST {gateway} HTTP/1.1\r\nHost: {PHONE_HOST}\r\nOrigin: {PHONE_ORIGIN}\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let head = tokio::time::timeout(std::time::Duration::from_secs(5), read_head(&mut stream))
+            .await
+            .unwrap();
+        assert!(head.starts_with("HTTP/1.1 100"));
+        requests.push((stream, body, gateway));
+    }
 
     let (stopped, answer) = f.owner("POST", "/v2/engine/stop-when-quiet", None).await;
-    let (on_phone, _, refusal) = f
-        .phone(
-            "POST",
-            "/v2/projects/project/questions/ship/answer",
-            &phone.credential(),
-            Some(json!({"kind":"choice","index":0})),
-        )
-        .await;
-    let (_, cards) = f.owner("GET", "/v2/questions", None).await;
+    f.application.phone.stop().await;
 
     assert_eq!(stopped, StatusCode::OK, "{answer}");
-    assert_eq!(
-        on_phone,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "{}",
-        String::from_utf8_lossy(&refusal)
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
     );
-    assert!(cards["questions"][0]["answer"].is_null(), "{cards}");
-    f.application.phone.stop().await;
+    for (mut stream, body, gateway) in requests {
+        stream.write_all(body.as_bytes()).await.unwrap();
+        let head = tokio::time::timeout(std::time::Duration::from_secs(5), read_head(&mut stream))
+            .await
+            .unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{gateway} did not finish");
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.application.engine_stop.drain(),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -535,10 +535,7 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         .extensions_mut()
         .insert(ArrivedOnPhone(gate.stop.clone()));
     let Some(device) = caller else {
-        return match crate::engine_api::admitted(&app.engine_stop, request, false).await {
-            Ok((request, _admitted)) => next.run(request).await,
-            Err(response) => response,
-        };
+        return next.run(request).await;
     };
     app.phone_sessions.seen(&device);
     let held = device.clone();
@@ -546,11 +543,6 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         device_id: device.id.clone(),
     });
     request.extensions_mut().insert(PhoneCaller(device));
-    let (request, _admitted) =
-        match crate::engine_api::admitted(&app.engine_stop, request, true).await {
-            Ok(admitted) => admitted,
-            Err(response) => return response,
-        };
     let response = next.run(request).await;
     let is_stream = response
         .headers()
@@ -564,7 +556,11 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
     let (parts, body) = response.into_parts();
     Response::from_parts(
         parts,
-        Body::from_stream(body.into_data_stream().take_until(ended.cancelled_owned())),
+        Body::from_stream(
+            body.into_data_stream()
+                .take_until(ended.cancelled_owned())
+                .take_until(gate.stop.clone().cancelled_owned()),
+        ),
     )
 }
 

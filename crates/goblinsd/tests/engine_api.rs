@@ -226,31 +226,59 @@ async fn home_state_is_the_owners_alone_and_a_bad_entry_is_refused() {
 }
 
 #[tokio::test]
-async fn an_idle_engine_stops_and_takes_no_new_work_while_it_stops() {
+async fn a_message_in_flight_at_stop_is_dispatched_on_the_next_start() {
     let root = root();
     let engine = Engine::start(root.path()).await;
-
-    let (status, answer) = engine
-        .call("POST", "/v2/engine/stop-when-quiet", None)
-        .await;
-    let (late, refusal) = engine
-        .call(
-            "PUT",
-            "/v2/ui-state",
-            Some(json!({"key": "goblins-drafts", "value": "[]"})),
+    let chats = &engine.application.chats;
+    chats
+        .grant_full_access("chat-one", root.path())
+        .await
+        .unwrap();
+    chats
+        .create(
+            serde_json::from_value(json!({
+                "id": "chat-one", "kind": "codex", "executable": "/bin/sh",
+                "cwd": root.path(), "options": {"sandbox": {"mode": "full_access"}}
+            }))
+            .unwrap(),
         )
-        .await;
-    let (read, _) = engine.call("GET", "/v2/ui-state", None).await;
+        .await
+        .unwrap();
+    let (send, receive) = tokio::sync::oneshot::channel::<String>();
+    let body = Body::from_stream(futures_util::stream::once(receive));
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v2/chats/chat-one/queue")
+        .header("Host", engine.address.to_string())
+        .header("Origin", format!("http://{}", engine.address))
+        .header("Content-Type", "application/json")
+        .header("X-Goblins-Token", OWNER_TOKEN)
+        .body(body)
+        .unwrap();
+    let mut queued = Box::pin(engine.app.clone().oneshot(request));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+
+    let (status, answer) = engine.call("POST", STOP, None).await;
+    send.send(json!({"id":"later","text":"Next"}).to_string())
+        .unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(5), queued)
+        .await
+        .unwrap()
+        .unwrap();
 
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer, json!({"stopped": true}));
-    assert!(engine.is_asked_to_stop().await);
-    assert_eq!(late, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
-    assert_eq!(
-        read,
-        StatusCode::OK,
-        "reading stays open until the engine is gone"
-    );
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    drop(response);
+    engine.stop().await;
+    let restarted = Engine::start(root.path()).await;
+    let chats = &restarted.application.chats;
+    assert_eq!(chats.pending_messages().await.unwrap().len(), 1);
+    chats.tick().await.unwrap();
+    assert!(chats.pending_messages().await.unwrap().is_empty());
+    assert!(chats.has_turns("chat-one").await.unwrap());
+    let (refused, counts) = restarted.call("POST", STOP, None).await;
+    assert_eq!(refused, StatusCode::CONFLICT, "{counts}");
+    assert_eq!(counts["turns"], 1);
 }
 
 #[tokio::test]
@@ -289,7 +317,7 @@ async fn an_engine_with_queued_work_keeps_running_and_says_what_it_waits_for() {
     assert_eq!(
         after,
         StatusCode::NO_CONTENT,
-        "a refused stop lifts its fence"
+        "a refused stop leaves the engine available"
     );
 }
 
@@ -312,60 +340,18 @@ fn keep_draft() -> Option<Value> {
     Some(json!({"key": "goblins-drafts", "value": "[]"}))
 }
 
-async fn is_still_waiting<T>(future: &mut (impl std::future::Future<Output = T> + Unpin)) -> bool {
-    tokio::time::timeout(Duration::ZERO, future).await.is_err()
-}
-
 #[tokio::test]
-async fn a_request_admitted_before_the_stop_finishes_before_the_engine_is_called_quiet() {
+async fn one_stop_owns_the_decision_and_a_dropped_attempt_releases_it() {
     let root = root();
     let engine = Engine::start(root.path()).await;
-    let admitted = engine.application.engine_stop.admit().unwrap();
-    let mut stop = Box::pin(engine.call("POST", STOP, None));
-
-    let is_waiting = is_still_waiting(&mut stop).await;
-    let (late, refusal) = engine.call("PUT", "/v2/ui-state", keep_draft()).await;
-    let asked_while_waiting = engine.is_asked_to_stop().await;
-    drop(admitted);
-    let (status, answer) = stop.await;
-
-    assert!(is_waiting, "the stop waits for the work it admitted");
-    assert_eq!(late, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
-    assert!(!asked_while_waiting);
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert!(engine.is_asked_to_stop().await);
-}
-
-#[tokio::test]
-async fn a_stop_dropped_while_it_waits_lifts_its_fence() {
-    let root = root();
-    let engine = Engine::start(root.path()).await;
-    let admitted = engine.application.engine_stop.admit().unwrap();
-    let mut stop = Box::pin(engine.call("POST", STOP, None));
-    assert!(is_still_waiting(&mut stop).await);
-
-    drop(stop);
-    let (after, body) = engine.call("PUT", "/v2/ui-state", keep_draft()).await;
-
-    assert_eq!(after, StatusCode::NO_CONTENT, "{body}");
-    drop(admitted);
-}
-
-#[tokio::test]
-async fn a_second_stop_is_refused_without_lifting_the_first_ones_fence() {
-    let root = root();
-    let engine = Engine::start(root.path()).await;
-    let admitted = engine.application.engine_stop.admit().unwrap();
     let mut first = Box::pin(engine.call("POST", STOP, None));
-    assert!(is_still_waiting(&mut first).await);
+    assert!(futures_util::poll!(&mut first).is_pending());
 
     let (second, refusal) = engine.call("POST", STOP, None).await;
-    let (late, _) = engine.call("PUT", "/v2/ui-state", keep_draft()).await;
-    drop(admitted);
-    let (finished, answer) = first.await;
+    drop(first);
+    let (finished, answer) = engine.call("POST", STOP, None).await;
 
     assert_eq!(second, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
-    assert_eq!(late, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(finished, StatusCode::OK, "{answer}");
     assert!(engine.is_asked_to_stop().await);
 }
@@ -507,17 +493,15 @@ async fn a_request_with_a_bad_credential_and_no_body_does_not_delay_a_quiet_stop
 }
 
 #[tokio::test]
-async fn a_request_with_the_wrong_owner_token_is_refused_without_taking_a_permit() {
+async fn a_request_with_the_wrong_owner_token_is_refused() {
     let root = root();
     let engine = Engine::start(root.path()).await;
 
     let (status, _) = engine
         .send("PUT", "/v2/ui-state", keep_draft(), Some("stale-token"))
         .await;
-    let admitted = engine.application.engine_stop.admit();
 
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(admitted.is_some());
 }
 
 #[tokio::test]

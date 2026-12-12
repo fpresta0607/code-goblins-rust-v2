@@ -111,19 +111,14 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::updates_api::routes())
 }
 
-async fn guard(State(control): State<Control>, request: Request, next: Next) -> Response {
+async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
     let mut response = if let Some(response) = authorize(&control, &request) {
         response
     } else {
-        match crate::engine_api::admitted(&control.app.engine_stop, request, true).await {
-            Ok((mut request, _admitted)) => {
-                request
-                    .extensions_mut()
-                    .insert(goblins_core::decided_by::Client::Desktop);
-                next.run(request).await
-            }
-            Err(response) => response,
-        }
+        request
+            .extensions_mut()
+            .insert(goblins_core::decided_by::Client::Desktop);
+        next.run(request).await
     };
     response
         .headers_mut()
@@ -522,9 +517,6 @@ async fn static_file(
 /// the later steps still run. Workflow graphs are not advanced here: tasks and
 /// portfolio plans are the single orchestration path.
 pub async fn tick(control: &Control) {
-    let Some(_admitted) = control.app.engine_stop.admit() else {
-        return;
-    };
     if let Err(error) = control.sessions.tick().await {
         eprintln!("admission: {error:#}");
     }
@@ -585,14 +577,6 @@ pub async fn serve(
     )
     .await?;
     write_json(&sessions.state_dir.join("connection.json"), &connection)?;
-    let worker_server = worker_listener.map(|listener| {
-        let router = crate::worker::router(sessions.workers.clone());
-        tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, router).await {
-                eprintln!("worker gateway: {error}");
-            }
-        })
-    });
     println!(
         "{}",
         json!({"address":connection.address,"home":format!("http://{}/",connection.address),"state_dir":sessions.state_dir,"runtime":"herdr"})
@@ -606,45 +590,78 @@ pub async fn serve(
         ui_dist,
     };
     control.app.phone.start(&control, phone).await?;
-    let scheduler = {
-        let control = control.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(1));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                tick(&control).await;
+    let stop = &control.app.engine_stop;
+    let desktop = axum::serve(listener, router(control.clone()))
+        .with_graceful_shutdown(stop.requested())
+        .into_future();
+    let worker = async {
+        if let Some(listener) = worker_listener {
+            let router = crate::worker::router(sessions.workers.clone());
+            if let Err(error) = axum::serve(listener, router)
+                .with_graceful_shutdown(stop.requested())
+                .await
+            {
+                eprintln!("worker gateway: {error}");
             }
-        })
+        }
     };
-    let asked_to_stop = control.app.engine_stop.requested();
-    let shutdown = async move {
+    let servers = async { tokio::join!(desktop, worker).0 };
+    tokio::pin!(servers);
+    let scheduler = async {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            tick(&control).await;
+        }
+    };
+    let shutdown = async {
         #[cfg(unix)]
         {
             let mut term =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("register SIGTERM");
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {}, () = asked_to_stop => {} }
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = term.recv() => {},
+                () = stop.requested() => {},
+            }
         }
         #[cfg(not(unix))]
-        {
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, () = asked_to_stop => {} }
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            () = stop.requested() => {},
         }
-        stopping.store(true, Ordering::Relaxed);
     };
-    let result = axum::serve(listener, router(control.clone()))
-        .with_graceful_shutdown(shutdown)
-        .await;
-    scheduler.abort();
-    let _ = scheduler.await;
-    control.app.phone.stop().await;
-    if let Some(server) = worker_server {
-        server.abort();
-        let _ = server.await;
-    }
+    let served = tokio::select! {
+        biased;
+        () = shutdown => None,
+        result = &mut servers => Some(result),
+        () = scheduler => unreachable!(),
+    };
+    stopping.store(true, Ordering::Relaxed);
+    stop.token.cancel();
+    let drained = tokio::time::timeout(Duration::from_secs(10), async {
+        let finish = async {
+            match served {
+                Some(result) => result,
+                None => servers.await,
+            }
+        };
+        let (result, ()) = tokio::join!(finish, control.app.phone.stop());
+        stop.drain().await;
+        result
+    })
+    .await;
     // Viewer/controller shutdown leaves Herdr-owned terminals intact.
     let _ = std::fs::remove_file(sessions.state_dir.join("connection.json"));
-    result.context("serve Goblins")
+    match drained {
+        Ok(result) => result.context("serve Goblins"),
+        Err(_) => {
+            eprintln!("shutdown deadline reached, dropping unfinished requests and tasks");
+            Ok(())
+        }
+    }
 }
 
 pub struct ApiError(pub(crate) anyhow::Error);

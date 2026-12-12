@@ -1,28 +1,17 @@
 use crate::control::Control;
 use axum::{
     Json, Router,
-    body::Body,
-    extract::{Request, State},
-    http::{Method, StatusCode},
+    extract::State,
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use goblins_core::ui_state::{UiState, UiStateError};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
-use tokio::sync::{
-    Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock,
-};
-use tokio_util::sync::CancellationToken;
-
-pub const STOP_PATH: &str = "/v2/engine/stop-when-quiet";
-const DRAIN_LIMIT: Duration = Duration::from_secs(10);
-const BODY_DEADLINE: Duration = Duration::from_secs(15);
+use std::path::Path;
+use tokio::sync::Mutex;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub fn routes() -> Router<Control> {
     Router::new()
@@ -31,95 +20,22 @@ pub fn routes() -> Router<Control> {
         .route("/v2/engine/stop-when-quiet", post(stop_when_quiet))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct EngineStop {
-    gate: Arc<RwLock<()>>,
-    attempt: Arc<AsyncMutex<()>>,
-    sealed: Mutex<Option<OwnedRwLockWriteGuard<()>>>,
-    token: CancellationToken,
+    attempt: std::sync::Arc<Mutex<()>>,
+    pub(crate) token: CancellationToken,
+    pub(crate) tasks: TaskTracker,
 }
 
 impl EngineStop {
-    pub fn admit(&self) -> Option<OwnedRwLockReadGuard<()>> {
-        self.gate.clone().try_read_owned().ok()
-    }
-
     pub fn requested(&self) -> impl Future<Output = ()> + Send + 'static {
         self.token.clone().cancelled_owned()
     }
 
-    fn is_sealed(&self) -> bool {
-        self.sealed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+    pub async fn drain(&self) {
+        self.tasks.close();
+        self.tasks.wait().await;
     }
-
-    fn seal(&self, drained: OwnedRwLockWriteGuard<()>) {
-        *self.sealed.lock().unwrap_or_else(PoisonError::into_inner) = Some(drained);
-        self.token.cancel();
-    }
-}
-
-pub fn is_mutation(request: &Request) -> bool {
-    request.method() != Method::GET && request.method() != Method::HEAD
-}
-
-fn body_cap(path: &str) -> usize {
-    if path.ends_with("/speech") {
-        goblins_core::speech::MAX_WAV_BYTES + 4096
-    } else if path.contains("/attachments/") {
-        goblins_core::attachments::MAX_FILE_BYTES + 4096
-    } else {
-        crate::control::MAX_BODY_BYTES
-    }
-}
-
-pub async fn admitted(
-    stop: &EngineStop,
-    request: Request,
-    is_credentialed: bool,
-) -> Result<(Request, Option<OwnedRwLockReadGuard<()>>), Response> {
-    if !is_mutation(&request) || request.uri().path() == STOP_PATH {
-        return Ok((request, None));
-    }
-    if !is_credentialed {
-        return match stop.admit() {
-            Some(_) => Ok((request, None)),
-            None => Err(stopping()),
-        };
-    }
-    let (parts, body) = request.into_parts();
-    let cap = body_cap(parts.uri.path());
-    let bytes = match tokio::time::timeout(BODY_DEADLINE, axum::body::to_bytes(body, cap)).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) => {
-            return Err(refusal(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "the request body could not be read within its limit",
-            ));
-        }
-        Err(_) => {
-            return Err(refusal(
-                StatusCode::REQUEST_TIMEOUT,
-                "the request body did not arrive in time",
-            ));
-        }
-    };
-    let Some(admitted) = stop.admit() else {
-        return Err(stopping());
-    };
-    Ok((
-        Request::from_parts(parts, Body::from(bytes)),
-        Some(admitted),
-    ))
-}
-
-pub fn stopping() -> Response {
-    refusal(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is stopping and takes no new work",
-    )
 }
 
 fn refusal(status: StatusCode, message: &str) -> Response {
@@ -161,25 +77,18 @@ async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<KeepEnt
 
 async fn stop_when_quiet(State(control): State<Control>) -> Response {
     let stop = &control.app.engine_stop;
-    if stop.is_sealed() {
+    if stop.token.is_cancelled() {
         return Json(json!({ "stopped": true })).into_response();
     }
-    let Ok(_attempt): Result<OwnedMutexGuard<()>, _> = stop.attempt.clone().try_lock_owned() else {
+    let Ok(_attempt) = stop.attempt.try_lock() else {
         return refusal(
             StatusCode::SERVICE_UNAVAILABLE,
             "another stop is being decided",
         );
     };
-    let Ok(drained) = tokio::time::timeout(DRAIN_LIMIT, stop.gate.clone().write_owned()).await
-    else {
-        return refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "requests the engine admitted are still running",
-        );
-    };
     match work(&control).await {
         Ok((true, _)) => {
-            stop.seal(drained);
+            stop.token.cancel();
             Json(json!({ "stopped": true })).into_response()
         }
         Ok((false, mut busy)) => {
@@ -192,14 +101,14 @@ async fn stop_when_quiet(State(control): State<Control>) -> Response {
 
 async fn work(control: &Control) -> anyhow::Result<(bool, Value)> {
     let resources = control.sessions.resources().await?;
-    let turns = control
+    let (turns, messages) = control
         .app
         .chats
         .when_quiet(Path::new("/"), |turns| async move {
-            Ok::<_, goblins_core::harness::HarnessError>(turns)
+            let messages = control.app.chats.pending_messages().await?;
+            Ok::<_, goblins_core::harness::HarnessError>((turns, messages))
         })
         .await?;
-    let messages = control.app.chats.pending_messages().await?;
     let is_quiet = turns.is_empty()
         && messages.is_empty()
         && resources.active_jobs == 0
