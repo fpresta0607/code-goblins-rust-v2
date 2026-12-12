@@ -84,9 +84,10 @@ impl SecretAddress {
         Self::from_pairs([("service", SERVICE), ("scope", scope), ("variable", name)])
     }
 
-    pub(crate) fn connector(project: &str, server: &str) -> Self {
+    pub(crate) fn connector(installation: &str, project: &str, server: &str) -> Self {
         Self::from_pairs([
             ("service", SERVICE),
+            ("installation", installation),
             ("project", project),
             ("connector", server),
         ])

@@ -75,6 +75,20 @@ function outsideViewport() {
     .map(({ element }) => `${element.tagName.toLowerCase()}:${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 30)}`);
 }
 
+const reviewAction = async (name, action) => {
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    for (const [label, viewport] of [["desktop", DESKTOP], ["narrow", { width: 980, height: 800 }]]) {
+      await page.setViewportSize(viewport);
+      await action.focus();
+      await settle();
+      for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], rule);
+      assert.deepEqual(await page.evaluate(outsideViewport), []);
+      if (output) await page.screenshot({ path: path.join(output, `${name}-${theme}-${label}.png`) });
+    }
+  }
+};
+
 const review = async (name) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
@@ -160,7 +174,17 @@ try {
   await row("GitHub").click();
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "false");
   await expect(detail).toHaveCount(0);
+  const disabled = `${origin}/v2/mcp/servers/sentry/oauth`;
+  let hasGrant = true;
+  await page.route(disabled, (route) => route.fulfill({ json: { accounts: hasGrant ? [{ project_id: "atlas", signed_in: true, needs_encrypted_store_approval: false }] : [] } }));
+  await page.route(`${disabled}/sign-out`, (route) => {
+    hasGrant = false;
+    return route.fulfill({ json: { signed_in: false } });
+  });
   await row("Sentry").click();
+  await detail.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(detail.getByRole("group", { name: "Project access" })).toHaveCount(0);
+  assert.equal(hasGrant, false);
   for (const text of ["Runs its tools without asking", "List issues", "No calls yet"]) await expect(detail.getByText(text, { exact: true })).toBeVisible();
   await expect(detail.getByText("Needs you to sign in", { exact: true })).toHaveCount(0);
 
@@ -218,17 +242,7 @@ try {
   for (const [name, value] of [["Endpoint", endpoint], ["Connector", server.label], ["Allowed tools", "forecast, read_alerts"]]) {
     await expect(tile.getByRole("group", { name, exact: true })).toContainText(value);
   }
-  for (const theme of ["night", "light"]) {
-    await setTheme(theme);
-    for (const [label, viewport] of [["desktop", DESKTOP], ["narrow", { width: 980, height: 800 }]]) {
-      await page.setViewportSize(viewport);
-      await confirm.focus();
-      await settle();
-      for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], rule);
-      assert.deepEqual(await page.evaluate(outsideViewport), []);
-      if (output) await page.screenshot({ path: path.join(output, `import-${theme}-${label}.png`) });
-    }
-  }
+  await reviewAction("import", confirm);
   await confirm.click();
   await expect(row("io.example/weather")).toContainText("2 tools");
   assert.deepEqual(imports, [expected, { ...expected, confirm: preview }]);
@@ -236,12 +250,15 @@ try {
 
   const access = `${origin}/v2/mcp/servers/${server.id}/oauth`;
   const login = "https://login.example/authorize";
+  const origins = { resource_origin: "https://weather.example", issuer_origin: "https://login.example" };
+  let sameOrigin = true;
   let isSignedIn = false;
   const actions = [];
   await page.route(access, (route) => route.fulfill({ json: { accounts: [{ project_id: "atlas", signed_in: isSignedIn, needs_encrypted_store_approval: false }] } }));
   await page.route(`${access}/start`, (route) => {
     actions.push(route.request().postDataJSON());
-    return route.fulfill({ json: { link: login } });
+    if (sameOrigin) return route.fulfill({ json: { ...origins, resource_origin: origins.issuer_origin, link: login } });
+    return route.fulfill({ json: { ...origins, link: actions.at(-1).confirm ? login : null } });
   });
   await page.route(`${access}/sign-out`, (route) => {
     actions.push(route.request().postDataJSON());
@@ -260,19 +277,25 @@ try {
   await signIn.focus();
   await page.keyboard.press("Enter");
   const open = account.getByRole("link", { name: "Open login.example" });
+  await expect(open).toBeVisible();
+  const warning = account.getByText("weather.example will receive access granted at login.example", { exact: true });
+  await expect(warning).toHaveCount(0);
+  sameOrigin = false;
+  await signIn.click();
+  await expect(warning).toBeVisible();
+  await expect(open).toHaveCount(0);
+  await account.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(open).toHaveCount(0);
+  await signIn.click();
+  await expect(warning).toBeVisible();
+  const allow = account.getByRole("button", { name: "Confirm", exact: true });
+  await reviewAction("oauth-confirm", allow);
+  await page.keyboard.press("Enter");
+  await expect(warning).toHaveCount(0);
   await expect(open).toHaveAttribute("rel", "noopener noreferrer");
   await expect(open).toHaveAttribute("href", login);
-  for (const theme of ["night", "light"]) {
-    await setTheme(theme);
-    for (const [label, viewport] of [["desktop", DESKTOP], ["narrow", { width: 980, height: 800 }]]) {
-      await page.setViewportSize(viewport);
-      await open.focus();
-      await settle();
-      for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], rule);
-      assert.deepEqual(await page.evaluate(outsideViewport), []);
-      if (output) await page.screenshot({ path: path.join(output, `oauth-${theme}-${label}.png`) });
-    }
-  }
+  await reviewAction("oauth", open);
   await page.setViewportSize(DESKTOP);
   const popup = page.waitForEvent("popup");
   await open.click();
@@ -285,6 +308,9 @@ try {
   await expect(account).toContainText("Signed out");
   assert.deepEqual(actions, [
     { project_id: "atlas", approve_encrypted_store: false },
+    { project_id: "atlas", approve_encrypted_store: false },
+    { project_id: "atlas", approve_encrypted_store: false },
+    { project_id: "atlas", approve_encrypted_store: false, confirm: origins },
     { project_id: "atlas" },
   ]);
   await page.setViewportSize(PHONE);

@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+use goblins_core::mcp::ConnectorOrigins;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,6 +26,7 @@ struct Action {
     project_id: String,
     #[serde(default)]
     approve_encrypted_store: bool,
+    confirm: Option<ConnectorOrigins>,
 }
 
 #[derive(Deserialize)]
@@ -61,7 +63,7 @@ async fn start(
     if !control.connection.address.ip().is_loopback() {
         return Err(anyhow!("Connector sign-in requires a loopback callback").into());
     }
-    let link = control
+    let sign_in = control
         .app
         .mcp
         .start_connector_sign_in(
@@ -69,9 +71,10 @@ async fn start(
             &id,
             redirect(&control),
             action.approve_encrypted_store,
+            action.confirm.as_ref(),
         )
         .await?;
-    Ok(Json(json!({"link": link})))
+    Ok(Json(json!(sign_in)))
 }
 
 async fn sign_out(

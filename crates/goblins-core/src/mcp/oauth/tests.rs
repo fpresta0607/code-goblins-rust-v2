@@ -21,6 +21,13 @@ const CALLBACK: &str = "http://127.0.0.1:32189/v2/mcp/oauth/callback";
 const RESOURCE: &str = "https://weather.example/mcp";
 const ISSUER: &str = "https://login.example/tenant";
 
+fn origins() -> ConnectorOrigins {
+    ConnectorOrigins {
+        resource_origin: "https://weather.example".into(),
+        issuer_origin: "https://login.example".into(),
+    }
+}
+
 #[derive(Default)]
 struct Keys {
     locked: AtomicBool,
@@ -62,11 +69,17 @@ impl Keyring for Keys {
 }
 
 struct Provider {
+    initial_access: String,
     access: String,
     refresh: String,
+    rotated_refresh: String,
     challenge: Mutex<String>,
     exchanges: AtomicUsize,
+    did_refresh: AtomicBool,
     revoked: AtomicBool,
+    is_same_origin: AtomicBool,
+    supports_issuer: AtomicBool,
+    revocations: Mutex<Vec<String>>,
     resource: &'static str,
 }
 
@@ -97,6 +110,11 @@ impl Provider {
         stream.read_exact(&mut data).await.unwrap();
         let mut status = "200 OK";
         let mut headers = "";
+        let issuer = if self.is_same_origin.load(Ordering::Relaxed) {
+            "https://weather.example/tenant"
+        } else {
+            ISSUER
+        };
         let body = match first.split_once(" HTTP").unwrap().0 {
             "GET /mcp" => {
                 status = "401 Unauthorized";
@@ -104,16 +122,17 @@ impl Provider {
                 json!({})
             }
             "GET /metadata" => {
-                json!({"resource":RESOURCE,"authorization_servers":[ISSUER],"scopes_supported":["write"]})
+                json!({"resource":RESOURCE,"authorization_servers":[issuer],"scopes_supported":["write"]})
             }
             "GET /.well-known/oauth-authorization-server/tenant" => {
                 status = "404 Not Found";
                 json!({})
             }
             "GET /.well-known/openid-configuration/tenant" => json!({
-                "issuer":ISSUER, "authorization_endpoint":"https://login.example/authorize",
+                "issuer":issuer, "authorization_endpoint":format!("{}/authorize", issuer.trim_end_matches("/tenant")),
+                "revocation_endpoint":"https://login.example/revoke",
                 "token_endpoint":"https://login.example/token", "registration_endpoint":"https://login.example/register",
-                "code_challenge_methods_supported":["S256"], "authorization_response_iss_parameter_supported":true
+                "code_challenge_methods_supported":["S256"], "authorization_response_iss_parameter_supported":self.supports_issuer.load(Ordering::Relaxed)
             }),
             "POST /register" => {
                 let request: Value = serde_json::from_slice(&data).unwrap();
@@ -121,6 +140,26 @@ impl Provider {
                 assert_eq!(request["token_endpoint_auth_method"], "none");
                 assert_eq!(request["redirect_uris"], json!([CALLBACK]));
                 json!({"client_id":"workshop","redirect_uris":[CALLBACK]})
+            }
+            "POST /revoke" => {
+                let form: BTreeMap<_, _> =
+                    url::form_urlencoded::parse(&data).into_owned().collect();
+                assert_eq!(form["client_id"], "workshop");
+                let hint = &form["token_type_hint"];
+                let refreshed = self.did_refresh.load(Ordering::Relaxed);
+                let expected = match (hint.as_str(), refreshed) {
+                    ("refresh_token", false) => &self.refresh,
+                    ("refresh_token", true) => &self.rotated_refresh,
+                    ("access_token", false) => &self.initial_access,
+                    ("access_token", true) => &self.access,
+                    _ => panic!("unexpected token hint"),
+                };
+                assert!(form["token"] == *expected);
+                self.revocations.lock().await.push(hint.clone());
+                if self.revoked.load(Ordering::Relaxed) {
+                    status = "503 Service Unavailable";
+                }
+                json!({"error_description":self.refresh})
             }
             "POST /token" => {
                 let form: BTreeMap<_, _> =
@@ -137,12 +176,13 @@ impl Provider {
                         URL_SAFE_NO_PAD.encode(Sha256::digest(&form["code_verifier"]))
                             == *self.challenge.lock().await
                     );
-                    json!({"access_token":Uuid::new_v4().simple().to_string(), "refresh_token":self.refresh,
+                    json!({"access_token":self.initial_access, "refresh_token":self.refresh,
                            "token_type":"Bearer","expires_in":30,"resource":self.resource})
                 } else {
                     assert_eq!(form["grant_type"], "refresh_token");
                     assert!(form["refresh_token"] == self.refresh);
-                    json!({"access_token":self.access,"refresh_token":Uuid::new_v4().simple().to_string(),
+                    self.did_refresh.store(true, Ordering::Relaxed);
+                    json!({"access_token":self.access,"refresh_token":self.rotated_refresh,
                            "token_type":"Bearer","expires_in":3600,"resource":self.resource})
                 }
             }
@@ -191,6 +231,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new(resource: &'static str) -> Self {
+        Self::with_keys(resource, Arc::new(Keys::default())).await
+    }
+
+    async fn with_keys(resource: &'static str, keys: Arc<Keys>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
         let projects = ProjectService::open(store.clone(), root.path().join("state"))
@@ -218,18 +262,25 @@ impl Fixture {
             .replace(snapshot.revision, snapshot.document)
             .await
             .unwrap();
-        let keys = Arc::new(Keys::default());
         let secrets = Arc::new(SecretStore::new(StoreChoice::Supplied(keys.clone())));
-        let mut service = McpService::open_with_secrets(store, catalog, projects, Some(secrets))
-            .await
-            .unwrap();
+        let installation = Uuid::new_v4().to_string();
+        let mut service =
+            McpService::open_with_secrets(store, catalog, projects, Some((secrets, &installation)))
+                .await
+                .unwrap();
         let provider = Arc::new(Provider {
+            initial_access: Uuid::new_v4().simple().to_string(),
+            rotated_refresh: Uuid::new_v4().simple().to_string(),
             access: Uuid::new_v4().simple().to_string(),
             refresh: Uuid::new_v4().simple().to_string(),
             resource,
             challenge: Mutex::default(),
             exchanges: AtomicUsize::default(),
+            did_refresh: AtomicBool::default(),
             revoked: AtomicBool::default(),
+            is_same_origin: AtomicBool::default(),
+            supports_issuer: AtomicBool::new(true),
+            revocations: Mutex::default(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         Arc::get_mut(&mut service).unwrap().oauth.network.mock =
@@ -250,11 +301,16 @@ impl Fixture {
     }
 
     async fn start(&self) -> String {
+        self.start_for("atlas").await
+    }
+
+    async fn start_for(&self, project: &str) -> String {
         let link = self
             .service
-            .start_connector_sign_in("atlas", "weather", CALLBACK.into(), false)
+            .start_connector_sign_in(project, "weather", CALLBACK.into(), false, Some(&origins()))
             .await
             .unwrap();
+        let link = link.link.unwrap();
         self.check(&link);
         let url = Url::parse(&link).unwrap();
         let params: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
@@ -279,8 +335,222 @@ impl Fixture {
     }
 
     fn check(&self, text: &str) {
-        assert!(!text.contains(&self.provider.access) && !text.contains(&self.provider.refresh));
+        for value in [
+            &self.provider.access,
+            &self.provider.refresh,
+            &self.provider.initial_access,
+            &self.provider.rotated_refresh,
+        ] {
+            assert!(!text.contains(value));
+        }
     }
+}
+
+#[tokio::test]
+async fn sign_in_only_offers_a_link_for_same_or_confirmed_origins() {
+    let fixture = Fixture::new(RESOURCE).await;
+    for same in [true, false] {
+        fixture
+            .provider
+            .is_same_origin
+            .store(same, Ordering::Relaxed);
+        let start = fixture
+            .service
+            .start_connector_sign_in("atlas", "weather", CALLBACK.into(), false, None)
+            .await
+            .unwrap();
+        let reply = serde_json::to_value(start).unwrap();
+        assert_eq!(reply["resource_origin"], "https://weather.example");
+        assert_eq!(
+            reply["issuer_origin"],
+            if same {
+                "https://weather.example"
+            } else {
+                "https://login.example"
+            }
+        );
+        assert_eq!(reply["link"].is_string(), same);
+        if same {
+            assert!(
+                fixture
+                    .service
+                    .start_connector_sign_in(
+                        "atlas",
+                        "weather",
+                        CALLBACK.into(),
+                        false,
+                        Some(&origins())
+                    )
+                    .await
+                    .is_err()
+            );
+        } else {
+            assert!(fixture.service.oauth.pending.lock().await.is_empty());
+            let state = fixture.start().await;
+            fixture.finish(&state).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn discovery_requires_rfc_9207_before_registration() {
+    let fixture = Fixture::new(RESOURCE).await;
+    fixture
+        .provider
+        .supports_issuer
+        .store(false, Ordering::Relaxed);
+    let result = fixture
+        .service
+        .start_connector_sign_in("atlas", "weather", CALLBACK.into(), false, Some(&origins()))
+        .await;
+    assert!(result.is_err_and(|error| error.to_string().contains("RFC 9207")));
+    assert!(fixture.service.oauth.pending.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn sign_out_revokes_both_tokens_even_when_the_provider_fails() {
+    for fails in [false, true] {
+        let fixture = Fixture::new(RESOURCE).await;
+        fixture.finish(&fixture.start().await).await.unwrap();
+        if !fails {
+            fixture.service.tools("atlas", "weather").await.unwrap();
+        }
+        fixture.provider.revoked.store(fails, Ordering::Relaxed);
+        let result = fixture.service.connector_sign_out("atlas", "weather").await;
+        assert!(fixture.keys.items.lock().await.is_empty());
+        assert_eq!(
+            *fixture.provider.revocations.lock().await,
+            ["refresh_token", "access_token"]
+        );
+        if fails {
+            let error = result.unwrap_err();
+            fixture.check(&format!("{error:?}"));
+            assert!(error.to_string().contains("Signed out locally"));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn disabled_connectors_can_still_be_signed_out() {
+    let fixture = Fixture::new(RESOURCE).await;
+    fixture.finish(&fixture.start().await).await.unwrap();
+    let service = &fixture.service;
+    let mut snapshot = service.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers[0].enabled = false;
+    service
+        .replace_catalog(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    assert!(service.connector_accounts("weather").await.unwrap()[0].signed_in);
+    service
+        .connector_sign_out("atlas", "weather")
+        .await
+        .unwrap();
+    assert!(fixture.keys.items.lock().await.is_empty());
+    assert_eq!(fixture.provider.revocations.lock().await.len(), 2);
+}
+
+#[tokio::test]
+async fn sign_out_can_clean_up_after_a_connector_was_removed() {
+    let fixture = Fixture::new(RESOURCE).await;
+    fixture.finish(&fixture.start().await).await.unwrap();
+    let service = &fixture.service;
+    let mut snapshot = service.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers.clear();
+    service
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    assert!(
+        service
+            .connector_sign_out("other", "weather")
+            .await
+            .is_err()
+    );
+    service
+        .connector_sign_out("atlas", "weather")
+        .await
+        .unwrap();
+    assert!(fixture.keys.items.lock().await.is_empty());
+    assert_eq!(fixture.provider.revocations.lock().await.len(), 2);
+}
+
+#[tokio::test]
+async fn removing_a_connector_forgets_its_grants_and_pending_links() {
+    let fixture = Fixture::new(RESOURCE).await;
+    fixture.finish(&fixture.start().await).await.unwrap();
+    let service = &fixture.service;
+    let mut snapshot = service.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers[0].project_roots.clear();
+    let mut snapshot = service
+        .replace_catalog(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    fixture
+        .finish(&fixture.start_for("other").await)
+        .await
+        .unwrap();
+    assert_eq!(fixture.keys.items.lock().await.len(), 2);
+    let pending = fixture.start().await;
+    snapshot.document.mcp_servers.clear();
+    fixture.keys.locked.store(true, Ordering::Relaxed);
+    assert!(
+        service
+            .replace_catalog(snapshot.revision, snapshot.document.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        service.catalog.catalog().await.unwrap().revision,
+        snapshot.revision
+    );
+    fixture.keys.locked.store(false, Ordering::Relaxed);
+    service
+        .replace_catalog(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    assert!(fixture.keys.items.lock().await.is_empty());
+    assert!(service.binding("atlas", "weather").await.unwrap().is_none());
+    assert!(service.binding("other", "weather").await.unwrap().is_none());
+    assert!(service.oauth.pending.lock().await.is_empty());
+    assert!(fixture.finish(&pending).await.is_err());
+    assert_eq!(fixture.provider.revocations.lock().await.len(), 4);
+}
+
+#[tokio::test]
+async fn pending_sign_ins_are_indexed_by_digest_and_consumed_once() {
+    let fixture = Fixture::new(RESOURCE).await;
+    let state = fixture.start().await;
+    let digest = hex::encode(Sha256::digest(&state));
+    {
+        let mut pending = fixture.service.oauth.pending.lock().await;
+        assert!(pending.contains_key(&digest));
+        let slot = pending.get_mut(&digest).unwrap();
+        slot.state = protocol::random().unwrap();
+    }
+    assert!(fixture.finish(&state).await.is_err());
+    let state = fixture.start().await;
+    assert!(fixture.finish(&Uuid::new_v4().to_string()).await.is_err());
+    fixture.finish(&state).await.unwrap();
+    assert!(fixture.finish(&state).await.is_err());
+}
+
+#[tokio::test]
+async fn two_installations_share_a_keyring_without_sharing_grants() {
+    let first = Fixture::new(RESOURCE).await;
+    let second = Fixture::with_keys(RESOURCE, first.keys.clone()).await;
+    first.finish(&first.start().await).await.unwrap();
+    second.finish(&second.start().await).await.unwrap();
+    assert_eq!(first.keys.items.lock().await.len(), 2);
+    first
+        .service
+        .connector_sign_out("atlas", "weather")
+        .await
+        .unwrap();
+    assert!(second.service.connector_accounts("weather").await.unwrap()[0].signed_in);
 }
 
 #[tokio::test]
@@ -293,14 +563,14 @@ async fn exchange_refresh_redaction_and_live_revocation() {
     assert!(service.tools("other", "weather").await.is_err());
     assert!(
         service
-            .start_connector_sign_in("other", "weather", CALLBACK.into(), false)
+            .start_connector_sign_in("other", "weather", CALLBACK.into(), false, Some(&origins()))
             .await
             .is_err()
     );
     assert!(
         fixture
             .keys
-            .read(&SecretAddress::connector("other", "weather"))
+            .read(&service.oauth.address("other", "weather"))
             .await
             .unwrap()
             .is_none()
@@ -428,17 +698,17 @@ async fn wsl_requires_the_owner_to_approve_its_encrypted_keyring() {
     assert!(
         fixture
             .service
-            .start_connector_sign_in("atlas", "weather", CALLBACK.into(), false)
+            .start_connector_sign_in("atlas", "weather", CALLBACK.into(), false, Some(&origins()))
             .await
             .is_err()
     );
     assert!(!root.join("sealed").exists());
     let link = fixture
         .service
-        .start_connector_sign_in("atlas", "weather", CALLBACK.into(), true)
+        .start_connector_sign_in("atlas", "weather", CALLBACK.into(), true, Some(&origins()))
         .await
         .unwrap();
-    let pairs: BTreeMap<_, _> = Url::parse(&link)
+    let pairs: BTreeMap<_, _> = Url::parse(&link.link.unwrap())
         .unwrap()
         .query_pairs()
         .into_owned()
@@ -447,7 +717,7 @@ async fn wsl_requires_the_owner_to_approve_its_encrypted_keyring() {
     fixture.finish(&pairs["state"]).await.unwrap();
     assert!(
         store
-            .find(&SecretAddress::connector("atlas", "weather"))
+            .find(&fixture.service.oauth.address("atlas", "weather"))
             .await
             .unwrap()
             .is_some()
@@ -497,7 +767,7 @@ async fn wrong_or_expired_callbacks_never_exchange_a_code() {
         .pending
         .lock()
         .await
-        .get_mut(&state)
+        .get_mut(&hex::encode(Sha256::digest(&state)))
         .unwrap()
         .issued -= LIFETIME;
     assert!(fixture.finish(&state).await.is_err());

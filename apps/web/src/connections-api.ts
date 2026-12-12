@@ -80,14 +80,26 @@ const authorizationLink = z.string().url().refine((value) => {
     && !["access_token", "refresh_token", "code_verifier", "client_secret"].some((name) => link.searchParams.has(name));
 });
 
+const httpsOrigin = z.string().refine((value) => URL.canParse(value) && value.startsWith("https://") && new URL(value).origin === value);
+const originsSchema = z.object({ resource_origin: httpsOrigin, issuer_origin: httpsOrigin });
+export type ConnectorOrigins = z.infer<typeof originsSchema>;
+const startSchema = originsSchema.extend({ link: authorizationLink.nullable() }).strict();
+export type ConnectorAuthorization = z.infer<typeof startSchema>;
+
 export function createConnectionsClient(token: string) {
   const request = createRequester(token);
   const oauth = (server: string) => `/mcp/servers/${encodeURIComponent(server)}/oauth`;
   return {
     accounts: async (server: string, signal: AbortSignal) =>
       checked(z.object({ accounts: z.array(accountSchema) }), await request(oauth(server), undefined, signal)).accounts,
-    start: async (server: string, project: string, approveEncryptedStore: boolean) =>
-      checked(z.object({ link: authorizationLink }).strict(), await request(`${oauth(server)}/start`, { project_id: project, approve_encrypted_store: approveEncryptedStore })).link,
+    start: async (server: string, project: string, approveEncryptedStore: boolean, confirm?: ConnectorOrigins) => {
+      const result = checked(startSchema, await request(`${oauth(server)}/start`, { project_id: project, approve_encrypted_store: approveEncryptedStore, confirm }));
+      const { resource_origin, issuer_origin, link } = result;
+      const isConfirmed = confirm && confirm.resource_origin === resource_origin && confirm.issuer_origin === issuer_origin;
+      if (confirm && !isConfirmed) throw new Error("The sign-in addresses changed. Start again.");
+      if ((resource_origin === issuer_origin || !!isConfirmed) !== (link !== null)) throw new Error("Unexpected connector sign-in link.");
+      return result;
+    },
     signOut: async (server: string, project: string) =>
       checked(z.object({ signed_in: z.literal(false) }), await request(`${oauth(server)}/sign-out`, { project_id: project })),
     review: async (body: ImportRequest) =>

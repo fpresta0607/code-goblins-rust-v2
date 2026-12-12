@@ -1297,10 +1297,9 @@ async fn replace_catalog(
 ) -> ApiResult<Json<Value>> {
     let snapshot = c
         .app
-        .catalog
-        .replace(r.expected_revision, r.document)
+        .mcp
+        .replace_catalog(r.expected_revision, r.document)
         .await?;
-    c.app.mcp.disconnect_all().await;
     Ok(Json(serde_json::to_value(snapshot)?))
 }
 #[derive(Deserialize)]

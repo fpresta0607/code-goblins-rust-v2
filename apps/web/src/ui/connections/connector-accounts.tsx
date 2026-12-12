@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import type { ConnectionsClient, ConnectorAccount } from "../../connections-api";
+import type { ConnectionsClient, ConnectorAccount, ConnectorAuthorization, ConnectorOrigins } from "../../connections-api";
 import { errorMessage, usePolled } from "../../use-polled";
 import { AccountLine } from "../cards/account-line";
 import { SignInLinkRow } from "../cards/sign-in-link-row";
@@ -17,42 +17,51 @@ export function ConnectorAccounts({ client, server, projects }: Props) {
   const accounts = usePolled((signal) => client.accounts(server, signal), 2500);
   const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<{ project: string; link: string } | null>(null);
-  const change = async (account: ConnectorAccount) => {
+  const [pending, setPending] = useState<{ project: string; authorization: ConnectorAuthorization } | null>(null);
+  const change = async (account: ConnectorAccount, confirm?: ConnectorOrigins) => {
     const project = account.project_id;
     const needsApproval = !account.signed_in && account.needs_encrypted_store_approval;
-    if (needsApproval && !window.confirm("Save this connector's sign-in in the encrypted Goblins store inside WSL?")) return;
+    if (needsApproval && !confirm && !window.confirm("Save this connector's sign-in in the encrypted Goblins store inside WSL?")) return;
     setBusy(true);
     setError("");
     setPending(null);
     try {
       if (account.signed_in) {
         await client.signOut(server, project);
-        accounts.refresh();
       } else {
-        setPending({ project, link: await client.start(server, project, needsApproval) });
+        setPending({ project, authorization: await client.start(server, project, needsApproval, confirm) });
       }
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
+      if (account.signed_in) accounts.refresh();
       setBusy(false);
     }
   };
   if (accounts.error) return <StateLine kind="error" text={accounts.error} onRetry={accounts.refresh} />;
   if (!accounts.value) return <StateLine kind="loading" />;
-  if (!accounts.value.length) return null;
+  if (!accounts.value.length && !error) return null;
   return (
     <ListGroup label="Project access">
       {accounts.value.map((account) => {
         const project = account.project_id;
+        const authorization = !account.signed_in && pending?.project === project ? pending.authorization : null;
         return (
           <Fragment key={project}>
             <AccountLine lead={null} name={projects.find((item) => item.id === project)?.name ?? project} detail={account.signed_in ? "Signed in" : "Signed out"}>
               <TextButton disabled={isBusy} onClick={() => void change(account)}>{account.signed_in ? "Sign out" : "Sign in"}</TextButton>
             </AccountLine>
-            {!account.signed_in && pending?.project === project && (
-              <ol><SignInLinkRow number={1} url={pending.link} onOpen={accounts.refresh} /></ol>
-            )}
+            {authorization && (authorization.link ? (
+              <ol><SignInLinkRow number={1} url={authorization.link} onOpen={accounts.refresh} /></ol>
+            ) : (
+              <div className="grid min-w-0 gap-2 wrap-anywhere">
+                <p role="alert">{new URL(authorization.resource_origin).host} will receive access granted at {new URL(authorization.issuer_origin).host}</p>
+                <div className="flex flex-wrap gap-2">
+                  <TextButton onClick={() => setPending(null)}>Cancel</TextButton>
+                  <TextButton onClick={() => void change(account, { resource_origin: authorization.resource_origin, issuer_origin: authorization.issuer_origin })}>Confirm</TextButton>
+                </div>
+              </div>
+            ))}
           </Fragment>
         );
       })}

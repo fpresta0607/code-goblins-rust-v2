@@ -419,7 +419,7 @@ impl Application {
             sessions.store.clone(),
             catalog.clone(),
             projects.clone(),
-            Some(secret_store.clone()),
+            Some((secret_store.clone(), sessions.installation_id())),
         )
         .await?;
         let bridge = BridgeService::open(

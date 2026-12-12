@@ -14,6 +14,7 @@ use crate::{
     state::{Schema, StateError, StateStore, now_ms},
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use oauth::{ConnectorOrigins, ConnectorSignIn};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "mcp",
@@ -111,7 +112,7 @@ impl McpService {
         store: StateStore,
         catalog: Arc<IntegrationService>,
         projects: Arc<ProjectService>,
-        secrets: Option<Arc<crate::secrets::SecretStore>>,
+        secrets: Option<(Arc<crate::secrets::SecretStore>, &str)>,
     ) -> Result<Arc<Self>> {
         let state_dir = projects.state_dir().to_owned();
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -400,12 +401,6 @@ impl McpService {
             .stored(project_id, server_id, operation_id)
             .await?
             .map(|s| s.record))
-    }
-    pub async fn disconnect_all(&self) {
-        let mut connections = self.connections.lock().await;
-        for (_, connection) in std::mem::take(&mut *connections) {
-            connection.peer.cancellation_token().cancel();
-        }
     }
     pub async fn disconnect(&self, server_id: &str) -> Result<()> {
         let mut connections = self.connections.lock().await;

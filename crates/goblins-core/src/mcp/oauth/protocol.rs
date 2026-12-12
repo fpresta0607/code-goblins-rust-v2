@@ -1,4 +1,4 @@
-use super::{Authorization, Grant, Scope};
+use super::{Authorization, ConnectorOrigins, ConnectorSignIn, Grant, Scope};
 use crate::{
     public_network::{PublicResolver, public_addresses, public_host},
     secrets::SecretValue,
@@ -37,6 +37,7 @@ struct AuthorizationServer {
     authorization_endpoint: String,
     token_endpoint: String,
     registration_endpoint: Option<String>,
+    revocation_endpoint: Option<String>,
     code_challenge_methods_supported: Vec<String>,
     #[serde(default)]
     authorization_response_iss_parameter_supported: bool,
@@ -164,7 +165,8 @@ impl Network {
         scope: &Scope,
         callback: String,
         state: &str,
-    ) -> Result<(String, Authorization)> {
+        confirm: Option<&ConnectorOrigins>,
+    ) -> Result<(ConnectorSignIn, Option<Authorization>)> {
         let client = client()?;
         let url = endpoint(&scope.resource)?;
         let response = client
@@ -217,6 +219,10 @@ impl Network {
         let metadata: AuthorizationServer = self.metadata(&client, locations).await?;
         ensure!(&metadata.issuer == issuer, "The sign-in issuer changed");
         ensure!(
+            metadata.authorization_response_iss_parameter_supported,
+            "The sign-in server must support issuer identification (RFC 9207)"
+        );
+        ensure!(
             metadata
                 .code_challenge_methods_supported
                 .iter()
@@ -225,12 +231,33 @@ impl Network {
         );
         let mut link = endpoint(&metadata.authorization_endpoint)?;
         endpoint(&metadata.token_endpoint)?;
+        if let Some(revocation) = &metadata.revocation_endpoint {
+            endpoint(revocation)?;
+        }
         let registration = endpoint(
             metadata
                 .registration_endpoint
                 .as_deref()
                 .context("The sign-in server does not offer public client registration")?,
         )?;
+        let origins = ConnectorOrigins {
+            resource_origin: url.origin().ascii_serialization(),
+            issuer_origin: origin,
+        };
+        if let Some(confirmed) = confirm {
+            ensure!(
+                confirmed == &origins,
+                "The sign-in addresses changed. Start again."
+            );
+        } else if origins.resource_origin != origins.issuer_origin {
+            return Ok((
+                ConnectorSignIn {
+                    origins,
+                    link: None,
+                },
+                None,
+            ));
+        }
         if let Some(url::Host::Domain(host)) = link.host() {
             #[cfg(test)]
             let host = if self.mock.is_some() {
@@ -288,16 +315,49 @@ impl Network {
             link.query_pairs_mut().append_pair("scope", &scopes);
         }
         Ok((
-            link.to_string(),
-            Authorization {
+            ConnectorSignIn {
+                origins,
+                link: Some(link.to_string()),
+            },
+            Some(Authorization {
                 callback,
                 verifier,
                 issuer: metadata.issuer,
-                requires_issuer: metadata.authorization_response_iss_parameter_supported,
+                revocation_endpoint: metadata.revocation_endpoint,
                 client_id: registered.client_id,
                 token_endpoint: metadata.token_endpoint,
-            },
+            }),
         ))
+    }
+
+    pub(super) async fn revoke(&self, grant: &Grant) -> Result<()> {
+        let Some(address) = &grant.revocation_endpoint else {
+            return Ok(());
+        };
+        endpoint(address)?;
+        let client = client()?;
+        let mut succeeded = true;
+        for (token, hint) in grant
+            .refresh
+            .iter()
+            .map(|token| (token, "refresh_token"))
+            .chain([(&grant.access, "access_token")])
+        {
+            let body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("client_id", &grant.client_id)
+                .append_pair("token_type_hint", hint)
+                .append_pair("token", token)
+                .finish();
+            let result = client
+                .post(self.destination(address))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(body)
+                .send()
+                .await;
+            succeeded &= result.is_ok_and(|response| response.status() == StatusCode::OK);
+        }
+        ensure!(succeeded, "The provider did not confirm revocation");
+        Ok(())
     }
 
     pub(super) async fn exchange(&self, grant: &mut Grant, flow: &[(&str, &str)]) -> Result<()> {
