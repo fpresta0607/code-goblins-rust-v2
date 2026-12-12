@@ -67,6 +67,8 @@ jobs:
           npm ci --include=dev
           npm test
           npm run build
+          cargo test --locked -p goblins-core --test landing --no-run
+          sh ../../scripts/prepare-preview.sh
           npx --no-install playwright install --with-deps chromium
       - name: Run named Rust, browser and script fixtures
         run: python3 scripts/check-gate-results.py --commit "$TESTED_COMMIT" --collect

@@ -3,6 +3,14 @@
 
 mod support;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[allow(dead_code)]
+#[path = "fixtures/chromium.rs"]
+mod chromium;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "fixtures/landed_preview.rs"]
+mod landed_preview;
+
 use goblins_core::{
     away::{Away, Requester},
     bridge::{AgentToolCall, BridgeScope, BridgeService},
@@ -125,6 +133,8 @@ elif args[:2]==['pr','merge']:
  message=subject+('\n\n'+call['body'] if 'body' in call else '')
  squash=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree',merged.stdout.split()[0],'-p','refs/heads/main','-m',message],text=True,env=identity).strip()
  git(*origin,'update-ref','refs/heads/main',squash)
+ if state.get('preview_checkout'):
+  git('-C',state['preview_checkout'],'pull','--quiet','--ff-only','origin','main')
  pr['state']='MERGED'
  pr['mergeCommit']={'oid':squash}
  save()
@@ -161,7 +171,8 @@ fn isolated_case(name: &str) {
     let home = root.path().join("home");
     fs::create_dir(&home).unwrap();
     let path = std::env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .current_dir(root.path())
         .env_clear()
@@ -174,9 +185,19 @@ fn isolated_case(name: &str) {
         .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "file")
-        .env("LC_ALL", "C")
-        .output()
-        .unwrap();
+        .env("LC_ALL", "C");
+    if name == "test_each_site_lists_its_own_goblins"
+        && std::env::var_os("GOBLINS_LANDED_PREVIEW").is_some()
+    {
+        let status = child
+            .env("GOBLINS_LANDED_PREVIEW", "1")
+            .env("RUST_MIN_STACK", "16777216")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let output = child.output().unwrap();
     assert!(
         output.status.success(),
         "isolated landing case {name} failed:\n{}\n{}",
@@ -785,9 +806,17 @@ impl Fixture {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn test_each_site_lists_its_own_goblins() {
+    isolated_case("test_each_site_lists_its_own_goblins");
+}
+
 async fn run_case(name: &str, root: PathBuf) {
     let fixture = Fixture::new(root).await;
     match name {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        "test_each_site_lists_its_own_goblins" => Box::pin(landed_preview::projects(fixture)).await,
         "test_ceo_lands_a_standard_task_without_owner_action" => {
             Box::pin(ceo_lands_a_standard_task_without_owner_action(fixture)).await
         }

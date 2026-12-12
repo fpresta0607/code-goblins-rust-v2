@@ -46,6 +46,7 @@ jobs:
       - name: Browser fixture qualification
         working-directory: apps/web
         run: |
+          sh ../../scripts/prepare-preview.sh
           npx --no-install playwright install --with-deps chromium webkit firefox
           export GOBLINS_SCREENSHOT_DIR="$RUNNER_TEMP/goblins-ui-evidence"
           npm run test:browser
