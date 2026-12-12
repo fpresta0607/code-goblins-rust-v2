@@ -152,6 +152,11 @@ pub(super) enum Containment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         screen: Option<PathBuf>,
     },
+    Seatbelt {
+        readable: Vec<PathBuf>,
+        home: Option<PathBuf>,
+        tools: ToolMounts,
+    },
     Uncontained,
 }
 
@@ -495,7 +500,7 @@ pub(super) struct LaunchDescriptor {
 
 impl LaunchDescriptor {
     pub(super) fn attached_path(&self, file: &crate::attachments::SentFile) -> PathBuf {
-        file.path_for_agent(!matches!(self.containment, Containment::Uncontained))
+        file.path_for_agent(matches!(self.containment, Containment::Bubblewrap { .. }))
     }
 
     pub(super) fn text_with_attachments(&self) -> String {

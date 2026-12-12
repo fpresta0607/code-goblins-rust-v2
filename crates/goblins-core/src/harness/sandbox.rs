@@ -1,5 +1,7 @@
-//! A required Bubblewrap filesystem profile, using the maintained bwrap binary.
+//! Required operating system containment for harness launches.
 //! No host root/home mount and no unsupported-platform or failed-launch fallback.
+mod seatbelt;
+
 use super::types::*;
 use crate::{controller::executable_path, state::StateError};
 use serde::{Deserialize, Serialize};
@@ -82,23 +84,14 @@ fn look_now() -> Seen {
     }
 }
 
-fn platform_refusal(target: &str) -> Option<SandboxStatus> {
-    match target {
-        "linux" => None,
-        "macos" => Some(unavailable(
-            "The sandbox for macOS is not built yet, so Goblins on macOS launches an agent only under your full-access grant",
-            "Grant the chat full access to run it with your account, or run Goblins on Linux or in WSL",
-        )),
-        _ => Some(unavailable(
-            "This system has no sandbox Goblins supports",
-            "Run Goblins on Linux or in WSL",
-        )),
-    }
-}
-
 impl Sandbox {
     pub async fn start(bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
-        Self::start_on(std::env::consts::OS, bwrap, owner_home).await
+        let program = if cfg!(target_os = "macos") {
+            Path::new(seatbelt::PROGRAM)
+        } else {
+            bwrap
+        };
+        Self::start_on(std::env::consts::OS, program, owner_home).await
     }
 
     pub async fn start_on(target: &str, bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
@@ -115,9 +108,9 @@ impl Sandbox {
     ) -> Arc<Self> {
         let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let display = std::env::var("DISPLAY").ok();
-        let (status, bwrap) = match platform_refusal(target) {
-            Some(refused) => (refused, None),
-            None => {
+        let (status, bwrap) = match target {
+            "macos" => (seatbelt::check(bwrap).await, None),
+            "linux" => {
                 let seen = look();
                 match check(
                     bwrap,
@@ -133,6 +126,13 @@ impl Sandbox {
                     Err(status) => (status, None),
                 }
             }
+            _ => (
+                unavailable(
+                    "This system has no sandbox Goblins supports",
+                    "Run Goblins on Linux, macOS or in WSL",
+                ),
+                None,
+            ),
         };
         let product_refusal = match &bwrap {
             Some(program) => product_check(program).await,
@@ -160,6 +160,13 @@ impl Sandbox {
     }
 
     pub(super) fn program(&self) -> Result<PathBuf> {
+        if self.status == SandboxStatus::Ready && self.bwrap.is_none() {
+            return seatbelt::trusted_program(Path::new(seatbelt::PROGRAM));
+        }
+        self.bubblewrap()
+    }
+
+    fn bubblewrap(&self) -> Result<PathBuf> {
         match (&self.bwrap, &self.status) {
             (Some(program), SandboxStatus::Ready) => {
                 let seen = (self.look)();
@@ -178,7 +185,7 @@ impl Sandbox {
                 Err(HarnessError::Invalid(format!("{reason}. {step}")))
             }
             (None, SandboxStatus::Ready) => Err(HarnessError::Invalid(
-                "the sandbox is ready without a Bubblewrap program".into(),
+                "this operation requires the Linux Bubblewrap sandbox".into(),
             )),
         }
     }
@@ -532,7 +539,7 @@ impl Sandbox {
             cwd,
             product_mounts,
         } = workspace;
-        let program = self.program()?;
+        let program = self.bubblewrap()?;
         let state = state.canonicalize()?;
         let readable = project_records(projects, &state, cwd).await?;
         let home = state.join("gates").join(project_id).join("home");
@@ -577,7 +584,7 @@ impl Sandbox {
         snapshot: &Path,
         command: Vec<String>,
     ) -> Result<SandboxedCommand> {
-        let executable = self.program()?;
+        let executable = self.bubblewrap()?;
         if let Some(reason) = &self.product_refusal {
             return Err(HarnessError::Invalid(reason.clone()));
         }
@@ -635,7 +642,7 @@ impl Sandbox {
         for folder in [&home, &links] {
             crate::controller::private_dir(folder)?;
         }
-        let executable = self.program()?;
+        let executable = self.bubblewrap()?;
         let mut args = base_arguments(SandboxNetwork::Shared, !is_terminal);
         environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
         inner_environment(&mut args, environment)?;
@@ -675,7 +682,7 @@ impl Sandbox {
         width: u16,
         height: u16,
     ) -> Result<Vec<String>> {
-        let program = self.program()?;
+        let program = self.bubblewrap()?;
         let (first, rest) = connector
             .split_first()
             .ok_or_else(|| HarnessError::Invalid("a screen needs its connector".into()))?;
@@ -716,7 +723,7 @@ impl Sandbox {
         arguments: Vec<String>,
         tools: &ToolMounts,
     ) -> Result<SandboxedCommand> {
-        let executable = self.program()?;
+        let executable = self.bubblewrap()?;
         let mut args = base_arguments(SandboxNetwork::Shared, true);
         environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
         bind(&mut args, staging, staging, true);
@@ -893,6 +900,18 @@ pub(super) async fn contain(
     } else {
         None
     };
+    if program == Path::new(seatbelt::PROGRAM) {
+        if screen.is_some() || options.sandbox.product.is_some() {
+            return Err(HarnessError::Invalid(
+                "screen and product mounts require the Linux sandbox".into(),
+            ));
+        }
+        return Ok(Containment::Seatbelt {
+            readable,
+            home,
+            tools,
+        });
+    }
     Ok(Containment::Bubblewrap {
         program,
         readable,
@@ -915,7 +934,36 @@ pub(super) fn prepare(
     provider_args: Vec<String>,
     readonly_generated: &[PathBuf],
 ) -> Result<SandboxedCommand> {
+    let policy = &d.options.sandbox;
+    if !matches!(d.containment, Containment::Uncontained)
+        && policy.network == SandboxNetwork::Disabled
+        && d.options.mcp_bridge.is_some()
+    {
+        return Err(HarnessError::Invalid("the local MCP bridge needs shared networking; a separate network proxy is required for a network-isolated provider".into()));
+    }
+    let writable_sessions = if d.kind == HarnessKind::Pi {
+        Some(d.pi_session_file.parent().ok_or_else(|| {
+            HarnessError::Invalid("Pi session needs a dedicated directory".into())
+        })?)
+    } else {
+        None
+    };
     let (executable, readable, agent_home, tools, screen) = match &d.containment {
+        Containment::Seatbelt {
+            readable,
+            home,
+            tools,
+        } => {
+            return seatbelt::prepare(
+                d,
+                provider_args,
+                readonly_generated,
+                readable,
+                home.as_deref(),
+                tools,
+                writable_sessions,
+            );
+        }
         Containment::Uncontained => {
             return Ok(SandboxedCommand::uncontained(
                 &d.executable,
@@ -931,10 +979,6 @@ pub(super) fn prepare(
             screen,
         } => (program.clone(), readable, home, tools, screen),
     };
-    let policy = &d.options.sandbox;
-    if policy.network == SandboxNetwork::Disabled && d.options.mcp_bridge.is_some() {
-        return Err(HarnessError::Invalid("the local MCP bridge needs shared networking; a separate network proxy is required for a network-isolated provider".into()));
-    }
     let mut args = base_arguments(policy.network, !d.interactive);
     match d.environment.mode {
         EnvironmentMode::InheritCore => {
@@ -993,10 +1037,7 @@ pub(super) fn prepare(
     for path in readable {
         bind(&mut args, path, path, false);
     }
-    if d.kind == HarnessKind::Pi {
-        let sessions = d.pi_session_file.parent().ok_or_else(|| {
-            HarnessError::Invalid("Pi session needs a dedicated directory".into())
-        })?;
+    if let Some(sessions) = writable_sessions {
         bind(&mut args, sessions, sessions, true);
     }
     args.extend(["--chdir".into(), d.cwd.to_string_lossy().into_owned()]);
