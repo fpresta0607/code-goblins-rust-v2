@@ -188,7 +188,6 @@ pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionR
     Ok(requests)
 }
 
-#[cfg(test)]
 pub(super) fn answer(
     directory: &Path,
     turn_id: &str,
