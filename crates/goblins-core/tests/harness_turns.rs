@@ -1349,7 +1349,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         .grant_full_access("chat-full", &project)
         .await
         .unwrap();
-    for (id, sandbox, mode, contained) in [
+    for (index, (id, sandbox, mode, contained)) in [
         ("chat-unsaid", json!({}), "project_write", true),
         (
             "chat-plan",
@@ -1369,7 +1369,10 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
             "full_access",
             false,
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let request: ChatCreateRequest = serde_json::from_value(json!({"id": id, "kind": "codex",
             "executable": executables().0, "cwd": project, "options": {"sandbox": sandbox}}))
         .unwrap();
@@ -1388,6 +1391,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         chats.tick().await.unwrap();
         sessions.tick().await.unwrap();
 
+        assert_eq!(launched_terminals(root.path()), index + 1, "{id}");
         let launched = newest_descriptor(root.path());
         assert_eq!(launched["options"]["sandbox"]["mode"], mode, "{id}");
         assert_eq!(
@@ -1396,6 +1400,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
             "{id}"
         );
         assert_eq!(launched["containment"] == "uncontained", !contained, "{id}");
+        finish(root.path());
     }
 }
 
