@@ -404,6 +404,7 @@ async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answ
 
     acting.abort();
     let dropped = acting.await;
+    let is_tracked = !f.store.tasks.is_empty();
     let screen = f.screens.running("quest-1").await.unwrap();
     let mut take = std::pin::pin!(screen.driving.take());
     let is_taken_early = take
@@ -421,6 +422,11 @@ async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answ
         .await
         .unwrap();
     take.await.unwrap();
+    assert!(is_tracked);
+    f.store.tasks.close();
+    tokio::time::timeout(std::time::Duration::from_secs(5), f.store.tasks.wait())
+        .await
+        .unwrap();
     let resolved = f
         .computer
         .record("quest-1", "gated")

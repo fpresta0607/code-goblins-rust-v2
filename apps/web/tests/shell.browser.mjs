@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
+import { DONE_LOOP_MS } from "../src/ui/goblin-art.ts";
 import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
 import { createFixtureController, createSetup, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
@@ -904,7 +905,35 @@ try {
   assert.ok(titleLines < 1.5, "a narrow tile keeps its name on one line");
   await page.mouse.move(0, 0);
   await review("command-center");
-  await commandCenter.getByRole("radio", { name: "Review changes", exact: true }).click();
+  const other = commandCenter.getByRole("radio", { name: "Other", exact: true });
+  await recommended.focus();
+  await page.keyboard.press("3");
+  await expect(other).toHaveAttribute("aria-checked", "true");
+  const written = commandCenter.getByLabel("Your answer", { exact: true });
+  await written.press("2");
+  await expect(written).toHaveValue("2");
+  await pipTile.getByRole("textbox", { name: "Message Pip", exact: true }).press("1");
+  await expect(other).toHaveAttribute("aria-checked", "true");
+  await pipTile.getByRole("textbox", { name: "Message Pip", exact: true }).fill("");
+  for (const editor of ["contenteditable", "monaco-editor", "cm-editor", "xterm"]) {
+    await commandCenter.evaluate((center, kind) => {
+      const target = document.createElement("div");
+      if (kind === "contenteditable") target.contentEditable = "true";
+      else target.className = kind;
+      target.tabIndex = 0;
+      target.dataset.testEditor = kind;
+      center.append(target);
+      target.focus();
+    }, editor);
+    await page.keyboard.press("2");
+    await expect(other).toHaveAttribute("aria-checked", "true");
+    await commandCenter.locator("[data-test-editor]").evaluate((target) => target.remove());
+  }
+  await other.focus();
+  await page.keyboard.press("Control+2");
+  await expect(other).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("2");
+  await expect(commandCenter.getByRole("radio", { name: "Review changes", exact: true })).toHaveAttribute("aria-checked", "true");
   await commandCenter.getByRole("button", { name: "Send decision", exact: true }).click();
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
   assert.deepEqual(question.answer, { kind: "choice", index: 1 });
@@ -916,7 +945,7 @@ try {
   // The last card needs no pager. Run allows the request once, through the permission API.
   await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
-  await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
+  await page.keyboard.press("2");
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
@@ -950,19 +979,15 @@ try {
   await page.mouse.move(0, 0);
   await review("plan-card");
   await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
-  await commandCenter.getByRole("status").filter({ hasText: "Approved" }).waitFor();
+  await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
-  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
-  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toHaveCount(0);
+  await expect(commandCenter.getByRole("heading", { name: "Checkout retry", exact: true })).toHaveCount(0);
   assert.deepEqual(posts("/portfolio/proposals/retry/approve").map((request) => request.body), [{}]);
   assert.equal(posts("/portfolio/plans").length, 0, "an approval is recorded on the proposal, never as a separately submitted plan");
   assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "approved");
   assert.deepEqual(fixture.plans.map((plan) => plan.id), ["plan-retry"]);
   await page.mouse.move(0, 0);
-  await review("plan-approved");
-
-  await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
-  await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
+  await review("plan-advanced");
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
   await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
   const declineNote = commandCenter.getByRole("textbox", { name: "Decline note", exact: true });
@@ -1099,77 +1124,123 @@ try {
     addLongCeoConversation(made);
     return made;
   };
-  const wallPage = await openPage(wallWork());
-  const fetchedArt = [];
-  wallPage.on("response", (response) => {
-    const name = /\/assets\/(workshop-[a-z]+)-[\w-]+\.webp$/.exec(response.url())?.[1];
-    if (name) fetchedArt.push(`${name} ${response.status()}`);
-  });
-  const wall = wallPage.locator('[data-feature="wall"]');
-  const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
-  const wallScene = () =>
-    wall.evaluate(async (node) => {
-      const picture = new Image();
-      picture.src = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)[1];
-      await picture.decode();
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    const completed = fixtureFor("crew");
+    completed.tasks.find((task) => task.id === "login-quest").state = "ready";
+    completed.chats.find((chat) => chat.id === "pip-chat").turns[0].state = "completed";
+    addCheckoutReview(completed);
+    const portraits = await openPage(completed, { reducedMotion });
+    await portraits.goto(origin);
+    const done = portraits.getByRole("button", { name: /^Login tests, .*done$/ }).locator("picture img");
+    const source = () => done.evaluate(async (image) => {
+      await image.decode();
+      return image.currentSrc;
     });
-  const expectReadable = async (label, scope, on = wallPage) => {
-    await on.mouse.move(0, 0);
-    await settle(on);
-    assert.deepEqual(failing(await contrastOverWall(on, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
-  };
-  await wallPage.goto(origin);
-  await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
-  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home draws the regular scene, and it decodes whole");
-  await expectReadable("Home", "main");
-  await wallPage.setViewportSize(PHONE);
-  await expect(wallCrew).toHaveCount(0);
-  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home on a phone draws the same scene");
-  await expectReadable("Home on a phone", ".ui");
-  assert.deepEqual(fetchedArt, ["workshop-regular 200"], "Home fetches its own scene once, and neither the working nor the Away scene");
+    const still = /\/builder-[\w-]+\.png$/;
+    if (reducedMotion === "reduce") {
+      assert.match(await source(), still);
+      const moving = await portraits.locator("picture img").evaluateAll(async (images) => {
+        await Promise.all(images.map((image) => image.decode()));
+        return images.filter((image) => !image.currentSrc.endsWith(".png")).map((image) => image.currentSrc);
+      });
+      assert.deepEqual(moving, [], "the CEO and working and done goblins all start still with reduced motion");
+    } else {
+      const playback = await done.evaluate(async (image) => {
+        if (!image.complete) await new Promise((resolve) => image.addEventListener("load", resolve, { once: true }));
+        const [animation] = image.getAnimations();
+        const { duration, iterations } = animation.effect.getTiming();
+        const src = image.currentSrc;
+        await animation.finished;
+        return { src, duration, iterations };
+      });
+      assert.match(playback.src, /\/done-[\w-]+\.webp$/);
+      assert.equal(playback.duration, DONE_LOOP_MS);
+      assert.equal(playback.iterations, 1);
+      await expect(done).toHaveAttribute("src", still);
+      assert.match(await source(), still);
+      assert.equal(await done.evaluate((image) => image.getAnimations().length), 0);
+    }
+    await portraits.close();
+  }
 
-  await wallPage.setViewportSize(DESKTOP);
-  await wallCrew.getByRole("button", { name: /^CEO/ }).click();
-  await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
-  assert.deepEqual(await wallScene(), { scene: "working", size: SCENE_SIZE }, "an open conversation draws the working scene");
-  await expectReadable("the CEO's conversation down to the composer", "main");
-  await wallCrew.getByRole("button", { name: /^Login tests/ }).click();
-  await wallCrew.getByRole("button", { name: /^Checkout review/ }).click();
-  await wallPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
-  await wallPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
-  assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
-  await expectReadable("the CEO's column and two goblin tiles", "main");
-  await wallPage.setViewportSize(PHONE);
-  await expect(wallCrew).toHaveCount(0);
-  await expectReadable("a goblin's stream and plan on a phone", ".ui");
-  assert.deepEqual(fetchedArt, ["workshop-regular 200", "workshop-working 200"], "open work fetches the working scene once, and never the Away scene");
-  await wallPage.close();
+  for (const theme of ["night", "light"]) {
+    const wallPage = await openPage(wallWork());
+    await wallPage.addInitScript((value) => localStorage.setItem("goblins-theme", value), theme);
+    const fetchedArt = [];
+    wallPage.on("response", (response) => {
+      const name = /\/assets\/(workshop-[a-z]+(?:-light)?)-[\w-]+\.webp$/.exec(response.url())?.[1];
+      if (name) fetchedArt.push(`${name} ${response.status()}`);
+    });
+    const wall = wallPage.locator('[data-feature="wall"]');
+    const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
+    const sceneName = (mode) => `workshop-${mode}${theme === "light" ? "-light" : ""}`;
+    const expectScene = async (mode) => {
+      await expect(wall).toHaveAttribute("data-scene", mode);
+      const size = await wall.evaluate(async (node) => {
+        const picture = new Image();
+        picture.src = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)[1];
+        await picture.decode();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return `${picture.naturalWidth}x${picture.naturalHeight}`;
+      });
+      assert.equal(size, SCENE_SIZE, `${theme} ${mode} decodes whole`);
+    };
+    const expectReadable = async (label, scope = "main") => {
+      await wallPage.mouse.move(0, 0);
+      await settle(wallPage);
+      assert.deepEqual(failing(await contrastOverWall(wallPage, scope)), [], `${theme} ${label}: text keeps 4.5 to 1 and marks 3 to 1 against the wall`);
+    };
+    await wallPage.goto(origin);
+    await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+    assert.equal(await wallPage.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), theme === "light" ? LIGHT_CANVAS : NIGHT_CANVAS);
+    await expectScene("regular");
+    await expectReadable("Home");
+    await wallPage.setViewportSize(PHONE);
+    await expect(wallCrew).toHaveCount(0);
+    await expectScene("regular");
+    await expectReadable("Home on a phone", ".ui");
+    assert.deepEqual(fetchedArt, [`${sceneName("regular")} 200`], "Home fetches only its own scene once");
 
-  const lightPage = await openPage(wallWork());
-  const lightCrew = lightPage.getByRole("complementary", { name: "Crew" });
-  await lightPage.goto(origin);
-  await lightPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
-  await setTheme("light", lightPage);
-  await expect.poll(() => lightPage.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), { message: "the light walk is measured in the light theme" }).toBe(LIGHT_CANVAS);
-  await expectReadable("Home in light", "main", lightPage);
-  await lightPage.setViewportSize(PHONE);
-  await expect(lightCrew).toHaveCount(0);
-  await expectReadable("Home on a phone in light", ".ui", lightPage);
-  await lightPage.setViewportSize(DESKTOP);
-  await lightCrew.getByRole("button", { name: /^CEO/ }).click();
-  await lightPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
-  await expectReadable("the CEO's conversation down to the composer in light", "main", lightPage);
-  await lightCrew.getByRole("button", { name: /^Login tests/ }).click();
-  await lightCrew.getByRole("button", { name: /^Checkout review/ }).click();
-  await lightPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
-  await lightPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
-  await expectReadable("the CEO's column and two goblin tiles in light", "main", lightPage);
-  await lightPage.setViewportSize(PHONE);
-  await expect(lightCrew).toHaveCount(0);
-  await expectReadable("a goblin's stream and plan on a phone in light", ".ui", lightPage);
-  await lightPage.close();
+    await wallPage.setViewportSize(DESKTOP);
+    await wallCrew.getByRole("button", { name: /^CEO/ }).click();
+    await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
+    await expectScene("working");
+    await expectReadable("the CEO's conversation down to the composer");
+    await wallCrew.getByRole("button", { name: "Search", exact: true }).click();
+    await wallPage.locator('[data-feature="launcher"]').getByRole("button", { name: "Goblin", exact: true }).click();
+    const crewTile = wallPage.locator('[data-feature="crew"]');
+    await expect(crewTile.locator("[data-square]")).toHaveCount(2);
+    await expectReadable("the CEO and Crew tile");
+    await crewTile.getByRole("button", { name: "Close tile", exact: true }).click();
+    await wallCrew.getByRole("button", { name: /^Login tests/ }).click();
+    await wallCrew.getByRole("button", { name: /^Checkout review/ }).click();
+    await wallPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
+    await wallPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
+    assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
+    await expectReadable("the CEO's column and two goblin tiles");
+    await wallPage.setViewportSize(PHONE);
+    await expect(wallCrew).toHaveCount(0);
+    await expectReadable("a goblin's stream and plan on a phone", ".ui");
+    const workScenes = ["regular", "working"].map((mode) => `${sceneName(mode)} 200`);
+    assert.deepEqual(fetchedArt, workScenes, "open work fetches the working scene once and never the Away scene");
+
+    await wallPage.setViewportSize(DESKTOP);
+    await wallCrew.getByRole("button", { name: "Away", exact: true }).click();
+    await expectScene("afk");
+    await expectReadable("the CEO and goblins while Away");
+    assert.deepEqual(fetchedArt, [...workScenes, `${sceneName("afk")} 200`], "Away fetches its scene once");
+    await wallPage.close();
+
+    const crewPage = await openPage(fixtureFor("shows"), { viewport: PHONE, reducedMotion: "reduce" });
+    await crewPage.addInitScript((value) => localStorage.setItem("goblins-theme", value), theme);
+    await crewPage.goto(origin);
+    await crewPage.getByRole("button", { name: "New tile", exact: true }).click();
+    await crewPage.locator('[data-feature="launcher"]').getByRole("button", { name: "Goblin", exact: true }).click();
+    await expect(crewPage.locator("[data-square]")).toHaveCount(20);
+    await settle(crewPage);
+    assert.deepEqual(failing(await contrastOverWall(crewPage, '[data-feature="crew"]')), [], `${theme} Crew names and steps stay legible on a phone`);
+    await crewPage.close();
+  }
 
   const touchFixture = fixtureFor("crew");
   const touchPage = await openPage(touchFixture, { viewport: PHONE, hasTouch: true });
