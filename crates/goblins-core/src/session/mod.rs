@@ -163,7 +163,7 @@ impl SessionService {
         self.begin(request, Some(client)).await
     }
 
-    pub(crate) fn ensure_accepting(&self) -> Result<()> {
+    pub fn ensure_accepting(&self) -> Result<()> {
         if self.store.shutdown.is_cancelled() {
             return Err(SessionError::Stopping);
         }

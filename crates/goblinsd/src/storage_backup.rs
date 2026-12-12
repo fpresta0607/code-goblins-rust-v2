@@ -11,10 +11,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    io::ErrorKind,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
 };
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 const REMEMBERED_BACKUPS: usize = 32;
 const MAX_OPERATION_ID: usize = 128;
@@ -23,6 +26,7 @@ const READ_WHILE_RUNNING: &str = "This list was read while Goblins runs. The uni
 #[derive(Default)]
 pub struct Backups {
     taken: Mutex<VecDeque<Taken>>,
+    confirmation: Mutex<Option<(Uuid, bool)>>,
     pub(crate) uninstall: Mutex<Option<Uninstall>>,
 }
 
@@ -202,11 +206,14 @@ async fn uninstall_plan(
         uninstall::plan_while_running(&request, &control.sessions.store, &control.app.projects)
             .await
             .map_err(failed)?;
+    let confirmation = Uuid::new_v4();
+    *control.app.backups.confirmation.lock().await = Some((confirmation, request.remove_data));
     let mut notes = plan.notes.clone();
     notes.push(READ_WHILE_RUNNING.into());
     Ok(Json(json!({
         "state_dir": state_dir,
         "install_dir": plan.install_dir(),
+        "confirmation": confirmation,
         "remove_data": request.remove_data,
         "removes": plan.removes,
         "keeps": plan.keeps,
@@ -222,35 +229,109 @@ fn installed_beside_this_program() -> Option<PathBuf> {
 pub struct Uninstall {
     pub backup: PathBuf,
     pub remove_data: bool,
+    receipt: File,
+}
+
+impl Uninstall {
+    pub fn finish(&mut self, error: Option<&anyhow::Error>) -> std::io::Result<()> {
+        match error {
+            Some(error) => writeln!(
+                self.receipt,
+                "Uninstall failed. {}",
+                format!("{error:#}").escape_debug()
+            )?,
+            None => writeln!(self.receipt, "Uninstall complete. The backup was verified.")?,
+        }
+        self.receipt.sync_all()
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Confirmation {
-    path: PathBuf,
-    remove_data: bool,
-    confirm: bool,
+pub(crate) struct Confirmation {
+    pub(crate) path: PathBuf,
+    pub(crate) remove_data: bool,
+    confirmation: Uuid,
+}
+
+impl Confirmation {
+    pub(crate) fn receipt(&self) -> PathBuf {
+        self.path.with_added_extension("uninstall.txt")
+    }
+
+    pub(crate) fn begin(&self) -> anyhow::Result<Uninstall> {
+        let mut receipt = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.receipt())?;
+        writeln!(
+            receipt,
+            "Uninstall requested. Backup folder {:?}",
+            self.path
+        )?;
+        writeln!(
+            receipt,
+            "Keep the first backup if you retry. A partial removal can change the installation identity."
+        )?;
+        writeln!(
+            receipt,
+            "Wait for a completion line before removing the package."
+        )?;
+        receipt.sync_all()?;
+        Ok(Uninstall {
+            backup: self.path.clone(),
+            remove_data: self.remove_data,
+            receipt,
+        })
+    }
 }
 
 async fn uninstall_after_stop(
     State(control): State<Control>,
-    Json(choice): Json<Confirmation>,
+    Json(mut choice): Json<Confirmation>,
 ) -> Result<Response, Refusal> {
-    if !choice.confirm {
-        return Err(Refusal::Invalid("confirm the uninstall first".into()));
+    control
+        .app
+        .away
+        .owners_step("Uninstalling Goblins")
+        .await
+        .map_err(|error| Refusal::Conflict(error.to_string()))?;
+    {
+        let mut confirmation = control.app.backups.confirmation.lock().await;
+        if *confirmation != Some((choice.confirmation, choice.remove_data)) {
+            return Err(Refusal::Conflict(
+                "review the current uninstall plan and confirm it again".into(),
+            ));
+        }
+        *confirmation = None;
     }
-    let backup = destination(&choice.path, &control.sessions.state_dir)?;
-    if installed_beside_this_program().is_some_and(|root| backup.starts_with(root)) {
+    let state_dir = control.sessions.state_dir.canonicalize().map_err(failed)?;
+    choice.path = destination(&choice.path, &state_dir)?;
+    let request = uninstall::Request {
+        state_dir,
+        install_dir: installed_beside_this_program(),
+        remove_data: choice.remove_data,
+    };
+    let plan =
+        uninstall::plan_while_running(&request, &control.sessions.store, &control.app.projects)
+            .await
+            .map_err(failed)?;
+    if plan
+        .install_dir()
+        .is_some_and(|root| choice.path.starts_with(root))
+    {
         return Err(Refusal::Invalid(
             "choose a backup outside the installed programs".into(),
         ));
     }
-    Ok(crate::engine_api::request_stop(
-        &control,
-        Some(Uninstall {
-            backup,
-            remove_data: choice.remove_data,
-        }),
-    )
-    .await)
+    let probe = choice
+        .path
+        .with_file_name(format!(".goblins-{}", Uuid::new_v4()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&probe)
+        .map_err(failed)?;
+    fs::remove_dir(probe).map_err(failed)?;
+    Ok(crate::engine_api::request_stop(&control, Some(choice)).await)
 }

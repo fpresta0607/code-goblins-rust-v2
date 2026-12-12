@@ -108,7 +108,7 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
             isBusy,
             onBackUp: actions.onBackUp,
             onUninstall: actions.onUninstall,
-            isStopping: view.isStopping,
+            uninstallReceipt: view.uninstallReceipt,
             onRemoveDataChange: actions.onRemoveDataChange,
             onRetryPlan: () => actions.onRetry("uninstallPlan"),
           }}

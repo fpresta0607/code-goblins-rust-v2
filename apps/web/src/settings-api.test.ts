@@ -774,14 +774,16 @@ test("agents are read under the names their owner gives them", () => {
   assert.deepEqual([...read.agents, ...read.available].map((agent) => agent.name), ["Claude Code", "Pi"]);
 });
 
-test("confirming uninstall sends only the backup folder and the current data choice", async () => {
+test("confirming uninstall sends the reviewed choice and returns the receipt path", async () => {
   for (const removeData of [false, true]) {
     const path = "/media/disk/backup";
-    await withResponses([{ body: { backup: path, remove_data: removeData } }], async (calls) => {
-      await createSettingsClient("token").uninstall(path, removeData);
+    const { confirmation } = fixtures.UNINSTALL_PLAN;
+    const receipt = path + ".uninstall.txt";
+    await withResponses([{ body: { backup: path, remove_data: removeData, receipt } }], async (calls) => {
+      assert.equal((await createSettingsClient("token").uninstall(path, removeData, confirmation)).receipt, receipt);
       assert.equal(calls[0].path, "/v2/storage/uninstall");
       assert.equal(calls[0].options.method, "POST");
-      assert.deepEqual(JSON.parse(String(calls[0].options.body)), { path, remove_data: removeData, confirm: true });
+      assert.deepEqual(JSON.parse(String(calls[0].options.body)), { path, remove_data: removeData, confirmation });
     });
   }
 });

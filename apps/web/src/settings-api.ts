@@ -372,6 +372,7 @@ export type BackupTaken = z.infer<typeof backupTakenSchema>;
 export const uninstallPlanSchema = z.object({
   state_dir: fullPath,
   install_dir: fullPath.nullable(),
+  confirmation: z.string().uuid(),
   remove_data: z.boolean(),
   removes: boundedArray(z.object({ path: fullPath, what: z.string().min(1) }), 10_000),
   keeps: boundedArray(z.object({ path: fullPath, why: z.string().min(1) }), 10_000),
@@ -741,8 +742,8 @@ export function createSettingsClient(token: string) {
     archived: (kind: ArchiveKind, archivedId: string, signal?: AbortSignal) => read(archivedSchema, `/storage/archive/${segment(kind)}/${segment(archivedId)}`, signal),
     deleteArchive: (operation_id: string, through_month: string) => write(archiveDeletedSchema, "/storage/archive/delete", { operation_id, through_month }),
     backUp: (operation_id: string, path: string) => write(backupTakenSchema, "/storage/backup", { operation_id, path }),
-    uninstall: (path: string, removeData: boolean) =>
-      write(z.object({ backup: fullPath, remove_data: z.boolean() }), "/storage/uninstall", { path, remove_data: removeData, confirm: true }),
+    uninstall: (path: string, removeData: boolean, confirmation: string) =>
+      write(z.object({ backup: fullPath, receipt: fullPath, remove_data: z.boolean() }), "/storage/uninstall", { path, remove_data: removeData, confirmation }),
     uninstallPlan: (removeData: boolean, signal?: AbortSignal) => read(uninstallPlanSchema, `/storage/uninstall-plan${removeData ? "?remove_data=true" : ""}`, signal),
 
     /** Exists. GET /v2/doctor */

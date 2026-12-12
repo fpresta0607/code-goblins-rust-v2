@@ -594,20 +594,23 @@ async fn run() -> Result<()> {
                 worker_listen,
             )
             .await?;
-            if let Some(choice) = uninstall {
-                tokio::time::timeout(Duration::from_secs(10), closed)
-                    .await
-                    .context("the database writer is still running; nothing was removed")?;
-                show(
+            if let Some(mut choice) = uninstall {
+                let result = async {
+                    tokio::time::timeout(Duration::from_secs(10), closed)
+                        .await
+                        .context("the database writer is still running; nothing was removed")?;
                     state_commands::uninstall(
                         state_dir,
                         None,
                         choice.remove_data,
-                        Some(choice.backup),
+                        Some(choice.backup.clone()),
                         true,
                     )
-                    .await?,
-                )?;
+                    .await
+                }
+                .await;
+                choice.finish(result.as_ref().err())?;
+                show(result?)?;
             }
         }
         Command::Worker { command } => worker_client::run(&state_dir, command).await?,

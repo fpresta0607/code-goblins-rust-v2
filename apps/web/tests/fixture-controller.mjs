@@ -339,12 +339,12 @@ export function serveBackup() {
     const keeps = isRemovingData
       ? [{ path: unlanded, why: "it holds commits that have not landed in its project" }]
       : [{ path: BACKUP_STATE_DIR, why: "all engine data stays; --remove-data removes what the backup holds" }];
-    return { body: { state_dir: BACKUP_STATE_DIR, install_dir: null, remove_data: isRemovingData, removes, keeps, notes: ["No branch is removed in any repository."] } };
+    return { body: { state_dir: BACKUP_STATE_DIR, install_dir: null, confirmation: "604a08b3-36a6-45a0-b037-8c0255b246ea", remove_data: isRemovingData, removes, keeps, notes: ["No branch is removed in any repository."] } };
   };
   const uninstall = (request) => {
     const body = request.postDataJSON();
     backup.uninstalls.push(body);
-    return { status: 202, body: { backup: body.path, remove_data: body.remove_data } };
+    return { status: 202, body: { backup: body.path, remove_data: body.remove_data, receipt: body.path + ".uninstall.txt" } };
   };
   return { backup, unlanded, answers: { "/v2/storage/backup": take, "/v2/storage/uninstall-plan": plan, "/v2/storage/uninstall": uninstall } };
 }

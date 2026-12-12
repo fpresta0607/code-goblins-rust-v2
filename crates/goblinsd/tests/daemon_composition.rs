@@ -709,17 +709,31 @@ async fn confirmed_uninstall_waits_for_shutdown_and_uses_only_the_current_profil
         fs::create_dir(&other).unwrap();
         fs::write(other.join("state.sqlite3"), b"kept").unwrap();
         let backup = root.join("external");
+        let plan = daemon
+            .request(
+                Method::GET,
+                &format!("/v2/storage/uninstall-plan?remove_data={remove_data}"),
+                None,
+            )
+            .await;
         let receipt = daemon
             .request(
                 Method::POST,
                 "/v2/storage/uninstall",
-                Some(json!({"path":backup,"remove_data":remove_data,"confirm":true})),
+                Some(json!({"path":backup,"remove_data":remove_data,"confirmation":plan["confirmation"]})),
             )
             .await;
         let status = daemon.child.as_mut().unwrap().wait().unwrap();
         daemon.child = None;
         assert!(status.success(), "{}", daemon.log());
-        assert_eq!(receipt, json!({"backup":backup,"remove_data":remove_data}));
+        let result = root.join("external.uninstall.txt");
+        assert_eq!(
+            receipt,
+            json!({"backup":backup,"remove_data":remove_data,"receipt":result})
+        );
+        let text = fs::read_to_string(result).unwrap();
+        assert!(text.contains("Uninstall complete"));
+        assert!(text.contains("Keep the first backup"));
         goblins_core::backup::verify(&backup).unwrap();
         assert_eq!(state.join("state.sqlite3").exists(), !remove_data);
         assert_eq!(fs::read(other.join("state.sqlite3")).unwrap(), b"kept");
@@ -729,4 +743,38 @@ async fn confirmed_uninstall_waits_for_shutdown_and_uses_only_the_current_profil
         daemon.spawn().await;
         assert!(daemon.info().instance != original);
     }
+}
+
+#[tokio::test]
+async fn uninstall_records_a_failed_copy_after_acceptance_and_keeps_the_original() {
+    let mut daemon = Daemon::start().await;
+    let root = daemon.root.path().canonicalize().unwrap();
+    let database = root.join("state/state.sqlite3");
+    rusqlite::Connection::open(&database).unwrap().execute_batch(
+        "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
+         VALUES('task','quest-old','one',0,'2025-01',1,'digest','archived',0,0)"
+    ).unwrap();
+    let backup = root.join("external");
+    let plan = daemon
+        .request(
+            Method::GET,
+            "/v2/storage/uninstall-plan?remove_data=true",
+            None,
+        )
+        .await;
+    let accepted = daemon
+        .request(
+            Method::POST,
+            "/v2/storage/uninstall",
+            Some(json!({"path":backup,"remove_data":true,"confirmation":plan["confirmation"]})),
+        )
+        .await;
+    let status = daemon.child.as_mut().unwrap().wait().unwrap();
+    daemon.child = None;
+    assert!(!status.success());
+    let result = fs::read_to_string(accepted["receipt"].as_str().unwrap()).unwrap();
+    assert!(result.contains("Uninstall failed"), "{result}");
+    assert!(result.contains("2025-01"), "{result}");
+    assert!(database.exists());
+    assert!(!backup.exists());
 }

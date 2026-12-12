@@ -258,8 +258,8 @@ try {
   await review.click();
   await picture(page, "settings-backup-desktop-night");
   await backupGroup.getByRole("button", { name: "Confirm removal" }).click();
-  await expect(backupGroup.getByText("Stopping Goblins", { exact: true })).toBeVisible();
-  assert.deepEqual(backedUp.backup.uninstalls, [{ path: "/media/disk/before-uninstall", remove_data: true, confirm: true }]);
+  await expect(backupGroup.getByText("Check /media/disk/before-uninstall.uninstall.txt for the result before removing the package.", { exact: true })).toBeVisible();
+  assert.deepEqual(backedUp.backup.uninstalls, [{ path: "/media/disk/before-uninstall", remove_data: true, confirmation: "604a08b3-36a6-45a0-b037-8c0255b246ea" }]);
 
   await navRow(settings, "Diagnostics").click();
   const diagnostics = section(settings, "Diagnostics");

@@ -179,10 +179,15 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
         }
       });
     },
-    onUninstall: (path) =>
+    onUninstall: (path, confirmation) =>
       press("backup", "uninstall", async () => {
-        await client.uninstall(path, isRemovingData);
-        setView((current) => ({ ...current, isStopping: true }));
+        try {
+          const { receipt } = await client.uninstall(path, isRemovingData, confirmation);
+          setView((current) => ({ ...current, uninstallReceipt: receipt }));
+        } catch (error) {
+          uninstallPlan.reload();
+          throw error;
+        }
       }),
     onRemoveDataChange: (isRemoving) => setView((current) => ({ ...current, isRemovingData: isRemoving })),
   };

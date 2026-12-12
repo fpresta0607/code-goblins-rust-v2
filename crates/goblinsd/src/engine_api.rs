@@ -1,4 +1,4 @@
-use crate::control::Control;
+use crate::{control::Control, storage_backup::Confirmation};
 use axum::{
     Json, Router,
     extract::State,
@@ -9,7 +9,7 @@ use axum::{
 use goblins_core::ui_state::{Change, UiState, UiStateError};
 use serde_json::{Value, json};
 use std::path::Path;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedRwLockReadGuard, RwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub fn routes() -> Router<Control> {
@@ -24,8 +24,17 @@ pub struct EngineStop {
     pub(crate) scheduler: std::sync::Arc<Mutex<()>>,
     pub(crate) id: uuid::Uuid,
     attempt: std::sync::Arc<Mutex<()>>,
+    maintenance: std::sync::Arc<RwLock<()>>,
     pub(crate) token: CancellationToken,
     pub(crate) tasks: TaskTracker,
+}
+
+impl Control {
+    pub(crate) async fn admit_maintenance(&self) -> anyhow::Result<OwnedRwLockReadGuard<()>> {
+        let guard = self.app.engine_stop.maintenance.clone().read_owned().await;
+        self.sessions.ensure_accepting()?;
+        Ok(guard)
+    }
 }
 
 impl EngineStop {
@@ -88,10 +97,7 @@ async fn stop_if_quiet(State(control): State<Control>) -> Response {
     request_stop(&control, None).await
 }
 
-pub(crate) async fn request_stop(
-    control: &Control,
-    uninstall: Option<crate::storage_backup::Uninstall>,
-) -> Response {
+pub(crate) async fn request_stop(control: &Control, uninstall: Option<Confirmation>) -> Response {
     let stop = &control.app.engine_stop;
     let Ok(_attempt) = stop.attempt.try_lock() else {
         return refusal(
@@ -106,13 +112,11 @@ pub(crate) async fn request_stop(
         }
         return Json(json!({ "stopping": stop.id })).into_response();
     }
-    match work(control, true).await {
+    match work(control, true, uninstall.as_ref()).await {
         Ok((true, _)) => match uninstall {
-            Some(choice) => {
-                let receipt = json!({"backup":choice.backup, "remove_data":choice.remove_data});
-                *control.app.backups.uninstall.lock().await = Some(choice);
-                (StatusCode::ACCEPTED, Json(receipt)).into_response()
-            }
+            Some(choice) => (StatusCode::ACCEPTED, Json(json!({
+                "backup":choice.path, "remove_data":choice.remove_data, "receipt":choice.receipt()
+            }))).into_response(),
             None => Json(json!({ "stopping": stop.id })).into_response(),
         },
         Ok((false, mut busy)) => {
@@ -123,19 +127,33 @@ pub(crate) async fn request_stop(
     }
 }
 
-async fn work(control: &Control, should_stop: bool) -> anyhow::Result<(bool, Value)> {
+async fn work(
+    control: &Control,
+    should_stop: bool,
+    uninstall: Option<&Confirmation>,
+) -> anyhow::Result<(bool, Value)> {
     control
         .app
         .chats
         .when_quiet(Path::new("/"), |turns| async move {
             let _admission = control.sessions.hold_admission().await;
+            let maintenance = control.app.engine_stop.maintenance.try_write();
+            let mut pending = goblins_core::engine_stop::in_flight(&control.sessions.store).await?;
+            pending.retain(|entry| !turns.contains(entry));
+            if maintenance.is_err() {
+                pending.push("machine preparation, a landing or an agent operation is under way".into());
+            }
             let messages = control.app.chats.pending_messages().await?;
             let resources = control.sessions.resources().await?;
-            let is_quiet = turns.is_empty()
+            let is_quiet = pending.is_empty() && turns.is_empty()
                 && messages.is_empty()
                 && resources.active_jobs == 0
                 && resources.queued_jobs == 0;
             if should_stop && is_quiet {
+                if let Some(choice) = uninstall {
+                    let mut planned = control.app.backups.uninstall.lock().await;
+                    *planned = Some(choice.begin()?);
+                }
                 control.app.engine_stop.token.cancel();
             }
             Ok((
@@ -145,7 +163,7 @@ async fn work(control: &Control, should_stop: bool) -> anyhow::Result<(bool, Val
                     "queued_messages": messages.len(),
                     "active_jobs": resources.active_jobs,
                     "queued_jobs": resources.queued_jobs,
-                    "waiting_for": turns.into_iter().chain(messages).collect::<Vec<_>>(),
+                    "waiting_for": turns.into_iter().chain(messages).chain(pending).collect::<Vec<_>>(),
                 }),
             ))
         })
@@ -153,7 +171,7 @@ async fn work(control: &Control, should_stop: bool) -> anyhow::Result<(bool, Val
 }
 
 async fn engine_work(State(control): State<Control>) -> Response {
-    match work(&control, false).await {
+    match work(&control, false, None).await {
         Ok((_, counts)) => Json(counts).into_response(),
         Err(error) => refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }

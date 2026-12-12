@@ -419,6 +419,7 @@ export const UNINSTALL_PLAN: UninstallPlan = {
   state_dir: STATE_DIR,
   install_dir: "/home/dana/.local/share/goblins",
   remove_data: true,
+  confirmation: "604a08b3-36a6-45a0-b037-8c0255b246ea",
   removes: [
     { path: "/home/dana/.local/share/goblins/versions", what: "the installed engine versions" },
     { path: `${STATE_DIR}/state.sqlite3`, what: "the engine's database with its write-ahead files; it is in the backup" },

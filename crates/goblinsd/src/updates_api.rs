@@ -112,6 +112,7 @@ pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass>
         return Ok(pass);
     }
     control.app.away.owners_step(AUTOMATIC_STEP).await?;
+    let _operation = control.admit_maintenance().await?;
     let pass = updates::apply_automatically(&control.app.agents, &report, preference, || {
         may_update_by_itself(control)
     })
@@ -157,12 +158,16 @@ async fn apply_all(
     Json(request): Json<Operation>,
 ) -> ApiResult<Json<UpdatesReport>> {
     c.app.away.owners_step("Updating agents").await?;
+    let operation = c.admit_maintenance().await?;
     let agents = c.app.agents.clone();
     let refused = c
         .app
         .engine_stop
         .tasks
-        .spawn(async move { updates::apply_all(&agents, &request.operation_id).await })
+        .spawn(async move {
+            let _operation = operation;
+            updates::apply_all(&agents, &request.operation_id).await
+        })
         .await??;
     let mut report = check(&c).await?;
     updates::note_refusals(&mut report, refused);
@@ -209,12 +214,16 @@ async fn apply(
         }
     }
     c.app.away.owners_step("Updating an agent").await?;
+    let operation = c.admit_maintenance().await?;
     let agents = c.app.agents.clone();
     let applied = c
         .app
         .engine_stop
         .tasks
-        .spawn(async move { updates::apply_agent(&agents, &id, &request.operation_id).await })
+        .spawn(async move {
+            let _operation = operation;
+            updates::apply_agent(&agents, &id, &request.operation_id).await
+        })
         .await??;
     if let Err(error) = report(State(c)).await {
         eprintln!(

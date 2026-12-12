@@ -1574,21 +1574,29 @@ async fn uninstall_requires_the_owner_a_new_external_backup_and_explicit_confirm
     let fixture = Fixture::new().await;
     let path = "/v2/storage/uninstall";
     let target = fixture.root.path().join("safe");
-    let request = json!({"path":target,"remove_data":true,"confirm":true});
+    let (_, plan) = fixture
+        .call("GET", "/v2/storage/uninstall-plan?remove_data=true", None)
+        .await;
+    let request = json!({"path":target,"remove_data":true,"confirmation":plan["confirmation"]});
     let (unauthorized, _) = fixture
         .send("POST", path, Some(request.clone()), None)
         .await;
     assert_eq!(unauthorized, StatusCode::FORBIDDEN);
     for refused in [
-        json!({"path":target,"remove_data":true,"confirm":false}),
-        json!({"path":state_of(&fixture).join("unsafe"),"remove_data":true,"confirm":true}),
-        json!({"path":fixture.root.path(),"remove_data":false,"confirm":true}),
-        json!({"path":target,"remove_data":true,"confirm":true,"state_dir":target}),
+        json!({"path":target,"remove_data":true,"confirm":true}),
+        json!({"path":target,"remove_data":false,"confirmation":plan["confirmation"]}),
+        json!({"path":target,"remove_data":true,"confirmation":plan["confirmation"],"state_dir":target}),
+        json!({"path":state_of(&fixture).join("unsafe"),"remove_data":true,"confirmation":plan["confirmation"]}),
+        request,
     ] {
         let (status, _) = fixture.call("POST", path, Some(refused)).await;
         assert!(status.is_client_error());
         assert!(!fixture.store.shutdown.is_cancelled());
     }
+    let (_, plan) = fixture
+        .call("GET", "/v2/storage/uninstall-plan?remove_data=true", None)
+        .await;
+    let request = json!({"path":target,"remove_data":true,"confirmation":plan["confirmation"]});
     let (accepted, answer) = fixture.call("POST", path, Some(request)).await;
     assert_eq!(accepted, StatusCode::ACCEPTED, "{answer}");
     assert_eq!(answer["backup"], target.to_str().unwrap());
@@ -1596,4 +1604,85 @@ async fn uninstall_requires_the_owner_a_new_external_backup_and_explicit_confirm
     assert!(fixture.store.shutdown.is_cancelled());
     assert!(!target.exists());
     assert!(state_of(&fixture).join("state.sqlite3").exists());
+}
+
+#[tokio::test]
+async fn uninstall_is_refused_during_landings_installs_and_agent_operations() {
+    let fixture = Fixture::new().await;
+    let db = rusqlite::Connection::open(state_of(&fixture).join("state.sqlite3")).unwrap();
+    for (insert, expected, clear) in [
+        (
+            "INSERT INTO merge_train_v1(id,project_id,position,task_id,state,data) VALUES('l','p',1,'t','merging','{}')",
+            "landing l",
+            "DELETE FROM merge_train_v1",
+        ),
+        (
+            r#"INSERT INTO agent_installs(agent_id,version,record) VALUES('pi','1.0.0','{"state":"installing"}')"#,
+            "install of 1.0.0",
+            "DELETE FROM agent_installs",
+        ),
+        (
+            "INSERT INTO agent_operations(operation_id,agent_id,kind,request,state,outcome,created_at_ms,updated_at_ms) VALUES('o','pi','update','{}','running','null',1,1)",
+            "update of agent pi",
+            "DELETE FROM agent_operations",
+        ),
+    ] {
+        let (_, plan) = fixture
+            .call("GET", "/v2/storage/uninstall-plan?remove_data=true", None)
+            .await;
+        db.execute_batch(insert).unwrap();
+        let request = json!({"path":fixture.root.path().join("safe"), "remove_data":true,"confirmation":plan["confirmation"]});
+        let (status, reply) = fixture
+            .call("POST", "/v2/storage/uninstall", Some(request))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+        assert!(
+            reply["waiting_for"].to_string().contains(expected),
+            "{reply}"
+        );
+        assert!(!fixture.store.shutdown.is_cancelled());
+        assert!(!fixture.root.path().join("safe.uninstall.txt").exists());
+        db.execute_batch(clear).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn uninstall_rechecks_away_state_files_and_receipt_before_stopping() {
+    let fixture = Fixture::new().await;
+    let target = fixture.root.path().join("safe");
+    let receipt = target.with_added_extension("uninstall.txt");
+    let policy = state_of(&fixture).join("dispatch-policy.json");
+    for failure in ["linked", "receipt", "away"] {
+        let (_, plan) = fixture
+            .call("GET", "/v2/storage/uninstall-plan?remove_data=true", None)
+            .await;
+        match failure {
+            "linked" => {
+                std::os::unix::fs::symlink(state_of(&fixture).join("state.sqlite3"), &policy)
+                    .unwrap()
+            }
+            "receipt" => fs::write(&receipt, b"keep").unwrap(),
+            _ => {
+                let (status, _) = fixture
+                    .call("POST", "/v2/away/on", Some(json!({"from":"terminal"})))
+                    .await;
+                assert!(status.is_success());
+            }
+        }
+        let request = json!({"path":target,"remove_data":true,"confirmation":plan["confirmation"]});
+        let (status, reply) = fixture
+            .call("POST", "/v2/storage/uninstall", Some(request))
+            .await;
+        assert!(!status.is_success(), "{failure} {reply}");
+        assert!(!fixture.store.shutdown.is_cancelled());
+        assert!(!target.exists());
+        match failure {
+            "linked" => fs::remove_file(&policy).unwrap(),
+            "receipt" => {
+                assert_eq!(fs::read(&receipt).unwrap(), b"keep");
+                fs::remove_file(&receipt).unwrap();
+            }
+            _ => assert_eq!(status, StatusCode::CONFLICT),
+        }
+    }
 }

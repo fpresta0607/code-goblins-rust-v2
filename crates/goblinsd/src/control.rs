@@ -673,20 +673,26 @@ pub async fn serve(
     .await;
     // Viewer/controller shutdown leaves Herdr-owned terminals intact.
     let _ = std::fs::remove_file(sessions.state_dir.join("connection.json"));
-    match drained {
+    let mut uninstall = control.app.backups.uninstall.lock().await.take();
+    let result = match drained {
         Ok(result) => {
-            result?;
-            write_json(&sessions.state_dir.join("stopped.json"), &stop.id)?;
-            Ok(control.app.backups.uninstall.lock().await.take())
+            result.and_then(|()| write_json(&sessions.state_dir.join("stopped.json"), &stop.id))
         }
         Err(_) => {
             sessions.store.drain_expired.cancel();
-            anyhow::bail!(
+            Err(anyhow::anyhow!(
                 "incomplete stop after ten seconds waiting for {stage} ({} tracked tasks)",
                 stop.tasks.len()
-            )
+            ))
         }
+    };
+    if let Err(error) = result {
+        if let Some(choice) = &mut uninstall {
+            choice.finish(Some(&error))?;
+        }
+        return Err(error);
     }
+    Ok(uninstall)
 }
 
 async fn finish_listeners(

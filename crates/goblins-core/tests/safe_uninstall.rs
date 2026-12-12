@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -237,8 +237,8 @@ async fn the_plan_lists_what_goes_and_what_stays_and_removes_nothing() {
         [
             fixture.install.join(".install.lock"),
             fixture.install.join("herdr-core"),
-            fixture.install.join("selection.json"),
             fixture.install.join("versions"),
+            fixture.install.join("selection.json"),
             fixture.state.join("connection.json"),
             fixture.state.join("controller.lock"),
             fixture.state.join(backup::POLICY),
@@ -535,7 +535,7 @@ async fn a_link_to_another_profile_or_an_unexpected_data_folder_blocks_removal()
 }
 
 #[tokio::test]
-async fn a_failed_backup_never_removes_work_or_another_profiles_files() {
+async fn a_linked_policy_never_removes_work_or_another_profiles_files() {
     let fixture = Fixture::new().await;
     let other = fixture.root.path().join("other/state.sqlite3");
     private(&other, b"another profile");
@@ -551,4 +551,50 @@ async fn a_failed_backup_never_removes_work_or_another_profiles_files() {
     );
     assert_eq!(paths(fixture.root.path()), before);
     assert_eq!(fs::read(other).unwrap(), b"another profile");
+}
+
+#[tokio::test]
+async fn uninstall_refuses_a_linked_worktrees_folder_without_tidying_it() {
+    let fixture = Fixture::new().await;
+    let managed = fixture.state.join("worktrees");
+    let outside = fixture.root.path().join("outside");
+    fs::rename(&managed, &outside).unwrap();
+    fs::create_dir(outside.join("empty")).unwrap();
+    std::os::unix::fs::symlink(&outside, managed).unwrap();
+    let before = paths(fixture.root.path());
+
+    assert!(
+        uninstall::run(&fixture.request(true), &fixture.backup)
+            .await
+            .is_err()
+    );
+    assert_eq!(paths(fixture.root.path()), before);
+}
+
+#[tokio::test]
+async fn uninstall_can_finish_after_an_interrupted_version_purge() {
+    let fixture = Fixture::new().await;
+    let bin = fixture.install.join("versions/abc/bin");
+    if bin.metadata().unwrap().uid() == 0 {
+        return;
+    }
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o500)).unwrap();
+    let first = uninstall::run(&fixture.request(true), &fixture.backup).await;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(first.is_err());
+    assert!(!fixture.install.join("herdr-core").exists());
+    assert!(fixture.install.join("selection.json").exists());
+    assert!(fixture.state.join(backup::DATABASE).exists());
+
+    let retry = fixture.root.path().join("retry");
+    uninstall::run(&fixture.request(true), &retry)
+        .await
+        .unwrap();
+    backup::verify(&fixture.backup).unwrap();
+    backup::verify(&retry).unwrap();
+    assert_eq!(
+        paths(&fixture.install),
+        BTreeSet::from(["notes.txt".into()])
+    );
+    assert!(!fixture.state.join(backup::DATABASE).exists());
 }

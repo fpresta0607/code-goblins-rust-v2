@@ -326,12 +326,15 @@ async fn an_engine_with_queued_work_keeps_running_and_says_what_it_waits_for() {
         .await;
     assert!(queued.is_success(), "{session}");
     let backup = root.path().join("backup");
+    let (_, plan) = engine
+        .call("GET", "/v2/storage/uninstall-plan?remove_data=true", None)
+        .await;
     let (refused, _) = engine
         .call(
             "POST",
             "/v2/storage/uninstall",
             Some(json!({
-                "path":backup,"remove_data":true,"confirm":true
+                "path":backup,"remove_data":true,"confirmation":plan["confirmation"]
             })),
         )
         .await;
@@ -817,4 +820,26 @@ async fn same_chat_rejects_an_old_window_and_out_of_order_unload() {
         write("one", 4, "one:3", "stale").await.0,
         StatusCode::CONFLICT
     );
+}
+
+#[tokio::test]
+async fn uninstall_blocks_new_landings_installs_updates_and_preparation() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let (_, plan) = engine.call("GET", "/v2/storage/uninstall-plan", None).await;
+    let (status, result) = engine.call("POST", "/v2/storage/uninstall", Some(json!({
+        "path":root.path().join("backup"), "remove_data":false, "confirmation":plan["confirmation"]
+    }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{result}");
+
+    for (path, request) in [
+        ("/v2/tasks/missing/land", json!({"id":"late"})),
+        ("/v2/agents/missing/install", json!({"operation_id":"late"})),
+        ("/v2/agents/missing/update", json!({"operation_id":"late"})),
+        ("/v2/setup/parts", json!({"operation_id":"late"})),
+        ("/v2/setup/prepare", json!({"step":"late"})),
+    ] {
+        let (status, refusal) = engine.call("POST", path, Some(request)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path} {refusal}");
+    }
 }

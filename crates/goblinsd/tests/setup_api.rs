@@ -468,6 +468,19 @@ async fn shutdown_tracks_a_browser_install_after_the_owner_disconnects() {
         requested = tokio::time::timeout(deadline, fixture.fetch.requested.notified()) => requested.unwrap(),
     }
     let during = store.tasks.len();
+    let (_, plan) = fixture
+        .call("GET", "/v2/storage/uninstall-plan", None)
+        .await;
+    let (status, refusal) = fixture.call("POST", "/v2/storage/uninstall", Some(json!({
+        "path":fixture.root.path().join("backup"), "remove_data":false, "confirmation":plan["confirmation"]
+    }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    assert!(
+        refusal["waiting_for"]
+            .to_string()
+            .contains("machine preparation")
+    );
+    assert!(!store.shutdown.is_cancelled());
     store.shutdown.cancel();
     store.tasks.close();
     tokio::time::timeout(deadline, store.tasks.wait())

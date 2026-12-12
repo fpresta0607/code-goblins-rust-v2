@@ -420,12 +420,14 @@ async fn prepare_parts(
         .away
         .owners_step("Installing Herdr Core and the browser")
         .await?;
+    let operation = c.admit_maintenance().await?;
     let (app, sessions) = (c.app.clone(), c.sessions.clone());
     let prepared = c
         .app
         .engine_stop
         .tasks
         .spawn(async move {
+            let _operation = operation;
             let herdr = sessions.runtime_version().await;
             app.machine
                 .press_parts(&request.operation_id, herdr, app.sites.chromium())
@@ -454,7 +456,17 @@ async fn prepare_setup(
         .away
         .owners_step("Installing the programs Goblins needs")
         .await?;
-    let prepared = c.app.machine.prepare(&request.step).await?;
+    let operation = c.admit_maintenance().await?;
+    let app = c.app.clone();
+    let prepared = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move {
+            let _operation = operation;
+            app.machine.prepare(&request.step).await
+        })
+        .await??;
     Ok(Json(json!({ "prepared": prepared })))
 }
 
@@ -480,6 +492,7 @@ async fn install_agent(
     Json(request): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Installing an agent").await?;
+    let operation = c.admit_maintenance().await?;
     let agents = c.app.agents.clone();
     // The install runs to its end even when the request is abandoned, so a
     // closed window cannot leave it half done.
@@ -487,7 +500,10 @@ async fn install_agent(
         .app
         .engine_stop
         .tasks
-        .spawn(async move { agents.install(&id, &request.operation_id).await })
+        .spawn(async move {
+            let _operation = operation;
+            agents.install(&id, &request.operation_id).await
+        })
         .await??;
     Ok(Json(json!({"agent": status})))
 }
@@ -498,23 +514,31 @@ async fn update_agent(
     Json(request): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Updating an agent").await?;
+    let operation = c.admit_maintenance().await?;
     let agents = c.app.agents.clone();
     let status = c
         .app
         .engine_stop
         .tasks
-        .spawn(async move { agents.update(&id, &request.operation_id).await })
+        .spawn(async move {
+            let _operation = operation;
+            agents.update(&id, &request.operation_id).await
+        })
         .await??;
     Ok(Json(json!({"agent": status})))
 }
 
 async fn probe_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let operation = c.admit_maintenance().await?;
     let agents = c.app.agents.clone();
     let status = c
         .app
         .engine_stop
         .tasks
-        .spawn(async move { agents.probe(&id).await })
+        .spawn(async move {
+            let _operation = operation;
+            agents.probe(&id).await
+        })
         .await??;
     Ok(Json(json!({"agent": status})))
 }
@@ -535,6 +559,7 @@ async fn sign_in_agent(
     Json(request): Json<SignInAgent>,
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Signing an agent in").await?;
+    let operation = c.admit_maintenance().await?;
     let agents = c.app.agents.clone();
     let account = request
         .account_id
@@ -544,6 +569,7 @@ async fn sign_in_agent(
         .engine_stop
         .tasks
         .spawn(async move {
+            let _operation = operation;
             agents
                 .sign_in_account(
                     &id,
@@ -2177,6 +2203,7 @@ async fn land_task(
     Json(request): Json<OwnerLanding>,
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Landing a task").await?;
+    let _operation = c.admit_maintenance().await?;
     let request = goblins_core::tasks::LandRequest {
         id: request.id,
         evidence: None,

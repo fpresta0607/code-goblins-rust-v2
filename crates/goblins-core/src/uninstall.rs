@@ -138,9 +138,19 @@ pub async fn plan_while_running(
 pub async fn run(request: &Request, backup: &Path) -> Result<Done> {
     let stopped = stopped(&request.state_dir).await?;
     let plan = survey(&stopped.engine(), request).await?;
+    let state_dir = &stopped.controller.state_dir;
+    outside_what_is_removed(backup, state_dir, plan.install_dir.as_deref())?;
+    let written = backup::write(state_dir, backup)?;
+    finish(stopped, plan, written, request.remove_data).await
+}
+
+async fn finish(
+    stopped: Stopped,
+    plan: Plan,
+    written: backup::Written,
+    remove_data: bool,
+) -> Result<Done> {
     let state_dir = stopped.controller.state_dir.clone();
-    outside_what_is_removed(backup, &state_dir, plan.install_dir.as_deref())?;
-    let written = backup::write(&state_dir, backup)?;
     backup::verify(&written.directory)
         .context("the backup did not verify, so nothing was removed")?;
 
@@ -184,7 +194,7 @@ pub async fn run(request: &Request, backup: &Path) -> Result<Done> {
     }
     drop(controller);
     tidy(
-        request.remove_data.then_some(state_dir.as_path()),
+        remove_data.then_some(state_dir.as_path()),
         plan.install_dir.as_deref(),
     );
     Ok(Done {
@@ -256,7 +266,9 @@ async fn survey(engine: &Engine<'_>, request: &Request) -> Result<Plan> {
     match &request.install_dir {
         Some(install_dir) => {
             let install_dir = installed(install_dir, state_dir, &registered)?;
-            for name in names(&install_dir)? {
+            let mut entries = names(&install_dir)?;
+            entries.sort_by_key(|name| name == SELECTION);
+            for name in entries {
                 let path = install_dir.join(&name);
                 match INSTALLED.iter().find(|(installed, _)| *installed == name) {
                     Some((_, what)) => plan.removes.push(Removal {
@@ -335,6 +347,17 @@ async fn data(engine: &Engine<'_>, plan: &mut Plan) -> Result<()> {
         }
     }
     let managed = state_dir.join(WORKTREES);
+    ensure!(
+        managed.symlink_metadata()?.is_dir(),
+        "worktrees must be a real folder"
+    );
+    let projects = names(&managed)?;
+    for project in &projects {
+        ensure!(
+            !managed.join(project).symlink_metadata()?.is_symlink(),
+            "a worktree project folder is linked"
+        );
+    }
     let terminals = live_terminals(engine.store).await?;
     let mut recorded = Vec::new();
     for worktree in engine.projects.managed_worktrees().await? {
@@ -374,7 +397,7 @@ async fn data(engine: &Engine<'_>, plan: &mut Plan) -> Result<()> {
             }),
         }
     }
-    for project in names(&managed)? {
+    for project in projects {
         let folder = managed.join(project);
         if !folder.is_dir() {
             continue;
@@ -512,7 +535,9 @@ fn delete(removal: &Removal) -> Result<()> {
 }
 
 fn tidy(state_dir: Option<&Path>, install_dir: Option<&Path>) {
-    let managed = state_dir.map(|state_dir| state_dir.join(WORKTREES));
+    let managed = state_dir
+        .map(|state_dir| state_dir.join(WORKTREES))
+        .filter(|folder| folder.symlink_metadata().is_ok_and(|found| found.is_dir()));
     if let Some(managed) = &managed {
         for project in names(managed).unwrap_or_default() {
             let _ = std::fs::remove_dir(managed.join(project));
@@ -523,5 +548,35 @@ fn tidy(state_dir: Option<&Path>, install_dir: Option<&Path>) {
         .flatten()
     {
         let _ = std::fs::remove_dir(folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn uninstall_verifies_the_written_copy_before_removing_anything() {
+        let root = tempfile::tempdir().unwrap();
+        let state_dir = root.path().join("state");
+        drop(Controller::open(&state_dir).unwrap());
+        let store = StateStore::open(state_dir.join(DATABASE)).unwrap();
+        let closed = store.when_closed();
+        drop(store);
+        closed.await;
+        let stopped = stopped(&state_dir).await.unwrap();
+        let request = Request {
+            state_dir: state_dir.clone(),
+            install_dir: None,
+            remove_data: true,
+        };
+        let plan = survey(&stopped.engine(), &request).await.unwrap();
+        let written = backup::write(&state_dir, &root.path().join("copy")).unwrap();
+        std::fs::write(written.directory.join(IDENTITY), b"truncated").unwrap();
+
+        let error = finish(stopped, plan, written, true).await.unwrap_err();
+        assert!(error.to_string().contains("did not verify"));
+        assert!(state_dir.join(DATABASE).exists());
+        assert!(state_dir.join(IDENTITY).exists());
     }
 }

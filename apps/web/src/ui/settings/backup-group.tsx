@@ -20,14 +20,14 @@ export type BackupGroupProps = {
   isRemovingData: boolean;
   failure?: string;
   isBusy: boolean;
-  isStopping?: boolean;
+  uninstallReceipt?: string;
   onBackUp: (path: string) => void;
-  onUninstall: (path: string) => void;
+  onUninstall: (path: string, confirmation: string) => void;
   onRemoveDataChange: (isRemoving: boolean) => void;
   onRetryPlan: () => void;
 };
 
-export function BackupGroup({ plan, backup, isRemovingData, failure, isBusy, isStopping, onBackUp, onUninstall, onRemoveDataChange, onRetryPlan }: BackupGroupProps) {
+export function BackupGroup({ plan, backup, isRemovingData, failure, isBusy, uninstallReceipt, onBackUp, onUninstall, onRemoveDataChange, onRetryPlan }: BackupGroupProps) {
   const [path, setPath] = useState("");
   const taken = backup.status === "ready" ? backup.data : null;
   const stateDir = plan.status === "ready" ? plan.data.state_dir : (taken?.state_dir ?? null);
@@ -49,10 +49,10 @@ export function BackupGroup({ plan, backup, isRemovingData, failure, isBusy, isS
       {stateDir !== null && <CommandRow row="restore" command={restoreCommand(stateDir, taken?.backup ?? "")} />}
       <Loaded state={plan} unavailable="The uninstall plan is not reported yet" onRetry={onRetryPlan}>
         {(shown) =>
-          isStopping ? (
-            <StateLine kind="loading" text="Stopping Goblins" />
+          uninstallReceipt ? (
+            <StateLine kind="note" text={`Check ${uninstallReceipt} for the result before removing the package.`} />
           ) : (
-            <UninstallSteps key={String(shown.remove_data)} plan={shown} taken={taken} isRemovingData={isRemovingData} isBusy={isBusy} onUninstall={onUninstall} onRemoveDataChange={onRemoveDataChange} />
+            <UninstallSteps key={shown.confirmation} plan={shown} taken={taken} isRemovingData={isRemovingData} isBusy={isBusy} onUninstall={onUninstall} onRemoveDataChange={onRemoveDataChange} />
           )
         }
       </Loaded>
@@ -65,7 +65,7 @@ type UninstallStepsProps = {
   isBusy: boolean;
   taken: BackupTaken | null;
   isRemovingData: boolean;
-  onUninstall: (path: string) => void;
+  onUninstall: (path: string, confirmation: string) => void;
   onRemoveDataChange: (isRemoving: boolean) => void;
 };
 
@@ -102,7 +102,7 @@ function UninstallSteps({ plan, taken, isRemovingData, isBusy, onUninstall, onRe
           <>
             <span className="mr-auto">{isRemovingData ? "Remove data" : "Keep data"}</span>
             <TextButton disabled={isBusy} onClick={() => setIsConfirming(false)}>Cancel</TextButton>
-            <TextButton disabled={!canUninstall} onClick={() => onUninstall(path.trim())}>
+            <TextButton disabled={!canUninstall} onClick={() => onUninstall(path.trim(), plan.confirmation)}>
               {isRemovingData ? "Confirm removal" : "Confirm uninstall"}
             </TextButton>
           </>
