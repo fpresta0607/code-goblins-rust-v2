@@ -1,7 +1,7 @@
 // Runs in the page. Checks the DESIGN.md rules a source lint cannot see, on
 // whatever the .ui root currently shows. Every list it returns should be empty.
-export function inspectUi() {
-  const root = document.querySelector(".ui");
+export async function inspectUi(rootSelector = ".ui") {
+  const root = document.querySelector(rootSelector);
   const everything = [...root.querySelectorAll("*")];
   const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}:${(element.textContent ?? "").trim().slice(0, 30)}`;
 
@@ -13,6 +13,8 @@ export function inspectUi() {
     .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
     .filter((element) => parseFloat(getComputedStyle(element).fontSize) < 12)
     .map(describe);
+
+  const smallFields = [...root.querySelectorAll("input")].filter((input) => parseFloat(getComputedStyle(input).fontSize) < 12).map(describe);
 
   const smallPixelText = everything
     .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
@@ -39,7 +41,30 @@ export function inspectUi() {
     .filter((element) => getComputedStyle(element).overflowX !== "visible" && element.scrollWidth > element.clientWidth + 1)
     .map(describe);
 
-  const brokenImages = [...root.querySelectorAll("img")].filter((image) => !image.complete || image.naturalWidth === 0).map((image) => image.src);
+  const images = [...root.querySelectorAll("img")].filter((image) => {
+    if (image.loading !== "lazy") return true;
+    const box = image.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
+  });
+  const isBroken = (image) => {
+    if (image.complete) return image.naturalWidth === 0;
+    return new Promise((resolve, reject) => {
+      const listeners = new AbortController();
+      const deadline = setTimeout(() => {
+        listeners.abort();
+        reject(new Error(`Timed out waiting for image: ${image.src}`));
+      }, 15000);
+      const finish = (event) => {
+        clearTimeout(deadline);
+        listeners.abort();
+        resolve(event.type === "error" || image.naturalWidth === 0);
+      };
+      image.addEventListener("load", finish, { signal: listeners.signal });
+      image.addEventListener("error", finish, { signal: listeners.signal });
+    });
+  };
+  const failures = await Promise.all(images.map(isBroken));
+  const brokenImages = images.filter((image, index) => failures[index]).map((image) => image.src);
 
-  return { unnamedButtons, smallText, smallPixelText, nestedBorders, clippedText, brokenImages };
+  return { unnamedButtons, smallText, smallFields, smallPixelText, nestedBorders, clippedText, brokenImages };
 }

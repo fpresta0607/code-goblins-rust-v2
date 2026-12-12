@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     controller::write_json,
     harness::{
@@ -76,8 +78,7 @@ fn executables() -> (PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         for (name, source) in [("provider", PROVIDER), ("hc", PEER)] {
             let p = d.path().join(name);
-            fs::write(&p, source).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o500)).unwrap();
+            support::write_executable(&p, source, "500");
         }
         d
     });
@@ -1011,7 +1012,7 @@ async fn send_next_chosen_while_a_turn_runs_is_no_leave_to_resume_after_it_is_ca
     chats.tick().await.unwrap();
     assert_eq!(
         queued(&chats).await[0].blocked_reason.as_deref(),
-        Some("Waiting for the current invocation to finish.")
+        Some("Waiting for the goblin to finish its current turn.")
     );
 
     chats
@@ -3074,8 +3075,7 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
     ] {
         let root = tempfile::tempdir().unwrap();
         let pi = root.path().join("pi-rpc");
-        fs::write(&pi, PI_RPC_FIXTURE).unwrap();
-        fs::set_permissions(&pi, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&pi, PI_RPC_FIXTURE, "500");
         if disconnect {
             fs::write(root.path().join("disconnect"), "").unwrap();
         }

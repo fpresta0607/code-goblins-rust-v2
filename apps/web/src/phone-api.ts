@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 
 export const MAX_QR_SVG_BYTES = 64 * 1024;
@@ -58,7 +59,7 @@ export type PhoneDevice = z.infer<typeof deviceSchema>;
 
 const reportSchema = z.object({
   listener: listenerSchema,
-  devices: z.array(deviceSchema).refine((devices) => new Set(devices.map((device) => device.id)).size === devices.length),
+  devices: boundedArray(deviceSchema, 1024).refine((devices) => new Set(devices.map((device) => device.id)).size === devices.length),
   push: z.object({ enabled: z.boolean() }),
 });
 export type PhoneReport = z.infer<typeof reportSchema>;

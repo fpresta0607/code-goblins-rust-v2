@@ -324,7 +324,8 @@ pub fn apply(state: &State, action: &Action, outcome: &Outcome, now_ms: i64) -> 
     after
 }
 
-const OVER_THE_LIMIT: &str = "it was the oldest data that can be rebuilt while Goblins held more than its limit or the disk ran low";
+const OVER_THE_LIMIT: &str =
+    "it was the oldest data that can be rebuilt when Goblins reached its limit or the disk ran low";
 
 fn why_removed(kind: UnitKind) -> &'static str {
     match kind {
@@ -736,6 +737,10 @@ pub(crate) fn regenerable_bytes(
     Ok(bytes)
 }
 
+fn bytes_to_get_under_limit(bytes: u64, limit: u64) -> u64 {
+    bytes.saturating_sub(limit - 1)
+}
+
 pub(crate) fn is_over_limit(
     db: &Connection,
     root: &Path,
@@ -743,7 +748,8 @@ pub(crate) fn is_over_limit(
     now_ms: i64,
 ) -> crate::state::Result<bool> {
     let known = Known::load(db, root)?;
-    Ok(regenerable_bytes(db, root, &known, policy, now_ms)? > policy.regenerable_limit_bytes)
+    let bytes = regenerable_bytes(db, root, &known, policy, now_ms)?;
+    Ok(bytes_to_get_under_limit(bytes, policy.regenerable_limit_bytes) > 0)
 }
 
 pub(crate) fn pass_soon(db: &Connection, now_ms: i64) -> crate::state::Result<()> {
@@ -1111,8 +1117,8 @@ fn observe(
     }
     let known = Known::load(db, root)?;
     if state.phase == Phase::Limit {
-        let over = regenerable_bytes(db, root, &known, policy, now_ms)?
-            .saturating_sub(policy.regenerable_limit_bytes);
+        let bytes = regenerable_bytes(db, root, &known, policy, now_ms)?;
+        let over = bytes_to_get_under_limit(bytes, policy.regenerable_limit_bytes);
         observed.bytes_to_free = over.max(disk.shortfall());
         if observed.bytes_to_free == 0 {
             return Ok(observed);
@@ -1550,7 +1556,7 @@ mod tests {
                         })
                         .map(|(_, _, bytes, _)| bytes)
                         .sum();
-                    observed.bytes_to_free = regenerable.saturating_sub(limit);
+                    observed.bytes_to_free = bytes_to_get_under_limit(regenerable, limit);
                     observed.candidate = live
                         .iter()
                         .find(|(path, ..)| state.cursor.as_ref().is_none_or(|cursor| path > cursor))
@@ -1632,7 +1638,7 @@ mod tests {
                     ("5-younger", leftover, GB, Wanted::Removed),
                 ],
                 GB,
-                vec!["4-young"],
+                vec!["4-young", "5-younger"],
                 vec!["1-unlanded", "2-protected"],
             ),
             (

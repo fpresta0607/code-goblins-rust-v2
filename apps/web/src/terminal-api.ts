@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester, SOCKET_TICKET } from "./client.ts";
 
 export const TERMINAL_PROTOCOL = "goblins-terminal";
@@ -11,9 +12,9 @@ const sessionSchema = z.object({
   cwd: z.string(),
   address: z.string().nullable(),
   launch_state: z.string().min(1),
-  queue_reasons: z.array(z.object({ code: z.string(), message: z.string() })),
+  queue_reasons: boundedArray(z.object({ code: z.string(), message: z.string() }), 64),
   last_error: z.string().nullable(),
-  unresolved_operations: z.array(z.object({ operation_id: z.string(), kind: z.string(), state: z.string() })).default([]),
+  unresolved_operations: boundedArray(z.object({ operation_id: z.string(), kind: z.string(), state: z.string() }), 1024).default([]),
   created_at_ms: z.number(),
 });
 export type TerminalSession = z.infer<typeof sessionSchema>;
@@ -57,7 +58,7 @@ export function socketPath(sessionId: string): string {
 export function createTerminalClient(token: string) {
   const request = createRequester(token);
   return {
-    sessions: async (signal?: AbortSignal) => checked(z.object({ sessions: z.array(sessionSchema) }), await request("/sessions", undefined, signal)).sessions,
+    sessions: async (signal?: AbortSignal) => checked(z.object({ sessions: boundedArray(sessionSchema, 10_000) }), await request("/sessions", undefined, signal)).sessions,
     start: async (start: TerminalStart) => checked(z.object({ session: sessionSchema }), await request("/sessions", start)).session,
     ticket: async (sessionId: string, cols: number, rows: number, observe: boolean) => {
       const ticket = checked(ticketSchema, await request(`/sessions/${segment(sessionId)}/terminal/ticket`, { cols, rows, observe }));

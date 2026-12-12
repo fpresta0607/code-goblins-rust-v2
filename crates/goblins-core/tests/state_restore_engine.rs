@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use goblins_core::{
     backup,
     decided_by::Client,
@@ -17,7 +19,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -95,8 +96,7 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let peer = root.path().join("hc-fixture");
-        fs::write(&peer, PEER).unwrap();
-        fs::set_permissions(&peer, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&peer, PEER, "500");
         let project = root.path().join("project");
         fs::create_dir(&project).unwrap();
         fs::write(

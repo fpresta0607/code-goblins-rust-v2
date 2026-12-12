@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     away::{
         Act, Away, DecisionRequest, HoldRequest, NeedsOwner, OwnersReason, Record, Requester,
@@ -60,8 +62,7 @@ fn peer() -> PathBuf {
     let directory = DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("hc");
-        fs::write(&path, PEER).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&path, PEER, "500");
         directory
     });
     directory.path().join("hc")
@@ -990,9 +991,9 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
     let (directory, turn_id) = f.running_acp_turn().await;
     private_dir(&directory.join("permissions")).unwrap();
     let created_at_ms = now_ms();
-    let raise = |title: &str| {
+    let raise = |id, title: &str| {
         let request = PermissionRequest {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: uuid::Uuid::from_u128(id).to_string(),
             turn_id: turn_id.clone(),
             title: title.into(),
             tool_kind: "execute".into(),
@@ -1019,8 +1020,8 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
         write_json(&file, &request).unwrap();
         (request, file)
     };
-    let (migration, _) = raise("Run the migration");
-    let (cleanup, _) = raise("Clean the cache");
+    let (migration, _) = raise(2, "Run the migration");
+    let (cleanup, _) = raise(1, "Clean the cache");
 
     let shown_while_away = f.chats.permissions().await.unwrap();
     let held = f.chats.hold_permissions().await.unwrap();
@@ -1046,14 +1047,9 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
 
     assert!(shown_while_away.is_empty());
     assert_eq!(held.len(), 2);
-    assert_eq!(held_again.len(), 2);
-    for request in [&migration, &cleanup] {
-        let before = held
-            .iter()
-            .find(|item| item.request_id == request.id)
-            .unwrap();
-        assert!(held_again.contains(before));
-    }
+    assert_eq!(held[0].request_id, cleanup.id);
+    assert_eq!(held[1].request_id, migration.id);
+    assert_eq!(held, held_again);
     assert!(
         matches!(
             refused_while_held,
