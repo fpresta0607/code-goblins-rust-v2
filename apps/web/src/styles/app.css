@@ -671,6 +671,13 @@
 }
 
 @layer components {
+  :root,
+  .ui,
+  .ui * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-muted) var(--color-sunk);
+  }
+
   .ui {
     line-height: 1.5;
   }

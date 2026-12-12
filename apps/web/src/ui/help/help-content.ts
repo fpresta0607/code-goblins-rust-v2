@@ -52,6 +52,8 @@ export const IDEAS = [
 
 export type IdeaId = (typeof IDEAS)[number]["id"];
 
+export const AGENT_SETUP = "Install adds the agent adapter Goblins needs, even if you already have the command-line tool. On Windows, Goblins installs and runs the adapter in Ubuntu.";
+
 export const TOUR = {
   title: "A short tour",
   text: "The tour shows five ideas, one card each. Help can start it later.",

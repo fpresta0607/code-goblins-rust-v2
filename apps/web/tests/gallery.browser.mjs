@@ -252,7 +252,7 @@ async function assertSettingsContent(page, label) {
 async function assertSignInContent(page, label) {
   const state = (name) => page.getByRole("group", { name: `Sign-in: ${name}`, exact: true });
   const notUnderstood = "The controller returned a response this screen does not understand.";
-  await assertShown(state("under way in a terminal"), ["found, signing in", "Finish in the terminal"], label);
+  await assertShown(state("under way in a terminal"), ["Signing in", "Finish in the terminal"], label);
   await assertNamed(state("under way in a terminal"), "button", ["Open terminal"], label);
   assert.equal(await state("under way in a terminal").getByRole("button", { name: /^Sign in/ }).count(), 0, `${label}: no second login is offered while one is open`);
   assert.equal(await state("under way in a terminal").getByRole("link").count(), 0, `${label}: no link before the login program hands one out`);
@@ -273,7 +273,7 @@ async function assertSignInContent(page, label) {
   await assertNamed(state("refused with the agent's words"), "button", ["Sign in Codex"], label);
   await assertShown(state("refused without words"), ["Not signed in"], label);
   assert.equal(await state("a retry in flight").getByRole("button", { name: "Sign in Codex", exact: true }).isDisabled(), true, `${label}: no retry while a press is with the engine`);
-  assert.equal(await state("signed in").getByText("found on this computer", { exact: true }).count(), 2, `${label}: a signed-in agent is shown ready`);
+  assert.equal(await state("signed in").getByText("Signed in", { exact: true }).count(), 2, `${label}: a signed-in agent is shown ready`);
   await assertShown(state("a reply not understood"), [notUnderstood], label);
   await assertNamed(state("a reply not understood"), "button", ["Sign in Codex"], label);
   await assertShown(state("Settings, a link to open"), ["0.9.1, signing in", "login.example.test"], label);

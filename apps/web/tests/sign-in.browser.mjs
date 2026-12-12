@@ -93,7 +93,7 @@ try {
     await expect(card.getByText(NOT_UNDERSTOOD)).toHaveCount(0);
     await expect(terminal).toHaveCount(0);
     assert.equal(agentOf(first, "lantern").state, "needs_sign_in");
-    await expect(card.getByText("found, not signed in")).toHaveCount(4);
+    await expect(card.getByText("Found")).toHaveCount(4);
     await button("Sign in Lantern").click();
     await expect(card.getByRole("alert")).toHaveCount(0);
     const [refused, retried] = signIns(first, "lantern");
@@ -103,7 +103,7 @@ try {
 
   await check("a signed_in reply reloads the agents and shows the agent ready", async () => {
     await expect(card.getByRole("button", { name: /^Sign in Lantern/ })).toHaveCount(0);
-    await expect(card.getByText("found on this computer")).toHaveCount(2);
+    await expect(card.getByText("Signed in")).toHaveCount(2);
     await reviewInBothThemes(page, "sign-in-signed-in");
   });
 
@@ -122,7 +122,7 @@ try {
     assert.deepEqual(Object.keys(asked), ["operation_id"], "the first press names no method");
     assert.equal(chosen.method_id, "api-key");
     assert.notEqual(chosen.operation_id, asked.operation_id, "a chosen method is a new press with a new operation");
-    await expect(card.getByText("found on this computer")).toHaveCount(3);
+    await expect(card.getByText("Signed in")).toHaveCount(3);
   });
 
   await check("test_sign_in_not_signed_in_says_so_without_the_engines_words", async () => {
@@ -151,7 +151,7 @@ try {
     await expect.poll(() => first.frames.some((frame) => frame.type === "attached" && frame.url.includes("/v2/sessions/agent-sign-in-codex/terminal/ws"))).toBe(true);
     const steps = card.getByRole("list", { name: "Codex sign-in", exact: true });
     await expect(steps.getByText("Finish in the terminal", { exact: true })).toBeVisible();
-    await expect(card.getByText("found, signing in", { exact: true })).toBeVisible();
+    await expect(card.getByText("Signing in", { exact: true })).toBeVisible();
     await expect(card.getByRole("button", { name: /^Sign in Codex/ })).toHaveCount(0);
     await expect(steps.getByRole("link")).toHaveCount(0);
     await reviewInBothThemes(page, "sign-in-terminal-started");
@@ -216,7 +216,7 @@ try {
     first.signInLinks.delete("codex");
     await expect(card.getByRole("list", { name: "Codex sign-in", exact: true })).toHaveCount(0);
     await expect(card.getByRole("link")).toHaveCount(0);
-    await expect(card.getByText("found on this computer")).toHaveCount(4);
+    await expect(card.getByText("Signed in")).toHaveCount(4);
     const readsWhenReady = linkReads.length;
     const shellReadsWhenReady = shellReads.length;
     await expect.poll(() => shellReads.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(shellReadsWhenReady + 2);

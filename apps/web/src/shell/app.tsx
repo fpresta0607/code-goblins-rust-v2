@@ -313,7 +313,7 @@ export function ShellApp() {
           ceoState={ceoGoblinState}
           ceoDetail={ceo ? "all projects" : data.isLoaded ? "not set up" : ""}
           isCeoOpen
-          crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
+          crewStatus={!data.isLoaded && !data.error ? "Loading the crew" : null}
           onToggleCollapsed={toggleSidebar}
           onNewQuest={newQuest}
           onOpenCeo={() => showCeoColumn("ceo")}

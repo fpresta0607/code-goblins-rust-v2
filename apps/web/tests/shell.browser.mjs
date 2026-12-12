@@ -367,6 +367,7 @@ try {
   await setupPage.mouse.move(0, 0);
   await review("first-run-agents", setupPage);
 
+  await expect(agentsCard.getByText("Setup needed", { exact: true })).toHaveCount(1);
   const moreRow = agentsCard.getByRole("button", { name: /^More agents/ });
   await expect(moreRow).toContainText("41");
   await moreRow.click();
@@ -386,7 +387,7 @@ try {
   await moreRow.click();
   await search.fill("open");
   await press("Install OpenCode", agentsCard);
-  await agentsCard.getByText("installed, not checked yet", { exact: true }).waitFor();
+  await agentsCard.getByText("Unchecked", { exact: true }).waitFor();
   await expect(search, "an installed agent is shown on the card itself").toHaveCount(0);
   await press("Sign in Codex", agentsCard);
   await expect.poll(() => setupPosts("/agents/codex-acp/sign-in").length).toBe(1);
@@ -674,7 +675,7 @@ try {
   await page.getByText("Agents are not reported yet", { exact: true }).waitFor();
   await expect(page.getByRole("textbox")).toHaveCount(0);
   await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("not set up");
-  await crew.getByText("No goblins at work", { exact: true }).waitFor();
+  await expect(crew.locator('[data-feature="sidebar-ceo"] ~ *')).toHaveCount(0);
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
   await expect(page.locator("[data-keycap]"), "no agent is ready, so going on is not yet the next step").toHaveCount(0);
   assert.equal(await page.locator("html").getAttribute("data-theme"), null, "night is the default theme");

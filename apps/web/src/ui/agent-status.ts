@@ -1,15 +1,15 @@
 export type AgentStatus = "signed-in" | "found" | "signing-in" | "missing" | "installing" | "installed" | "failed" | "install-failed" | "unavailable";
 
 const STATUS_TEXT: Readonly<Record<AgentStatus, string>> = {
-  "signed-in": "found on this computer",
-  found: "found, not signed in",
-  "signing-in": "found, signing in",
-  missing: "not installed",
+  "signed-in": "Signed in",
+  found: "Found",
+  "signing-in": "Signing in",
+  missing: "Setup needed",
   installing: "installing",
-  installed: "installed, not checked yet",
-  failed: "failed its check",
+  installed: "Unchecked",
+  failed: "Check failed",
   "install-failed": "install failed",
-  unavailable: "not available here",
+  unavailable: "Unavailable",
 };
 
 const ACTION_LABEL: Readonly<Record<AgentStatus, string | null>> = {

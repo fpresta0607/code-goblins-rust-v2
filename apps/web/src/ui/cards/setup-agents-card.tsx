@@ -75,7 +75,7 @@ export function SetupAgentsCard({
           </div>
         </div>
       )}
-      <div className="-m-1 grid min-h-0 content-start overflow-y-auto p-1">
+      <div className="-mx-2 -my-1 grid min-h-0 grid-cols-1 content-start overflow-y-auto px-2 py-1">
         <Loaded state={agents} unavailable="Agents are not reported yet" onRetry={onRetry}>
           {({ shown, more }) => {
             if (isMoreOpen) {

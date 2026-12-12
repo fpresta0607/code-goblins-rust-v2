@@ -36,6 +36,10 @@ export async function inspectUi(rootSelector = ".ui") {
     })
     .map(describe);
 
+  const horizontalScroll = [root, ...everything]
+    .filter((element) => element.scrollWidth > element.clientWidth && ["auto", "scroll"].includes(getComputedStyle(element).overflowX))
+    .map(describe);
+
   const clippedText = everything
     .filter((element) => element.children.length === 0 && element.textContent.trim())
     .filter((element) => getComputedStyle(element).overflowX !== "visible" && element.scrollWidth > element.clientWidth + 1)
@@ -66,5 +70,5 @@ export async function inspectUi(rootSelector = ".ui") {
   const failures = await Promise.all(images.map(isBroken));
   const brokenImages = images.filter((image, index) => failures[index]).map((image) => image.src);
 
-  return { unnamedButtons, smallText, smallFields, smallPixelText, nestedBorders, clippedText, brokenImages };
+  return { unnamedButtons, smallText, smallFields, smallPixelText, nestedBorders, clippedText, horizontalScroll, brokenImages };
 }
