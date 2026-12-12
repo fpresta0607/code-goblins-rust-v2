@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history; where they
 ## Pickup from the cloud session of December 12
 
 On December 12 the owner asked the cloud session to close gates after full verification, not only to implement them, to work on items side by side, and said "Yes you test and I approve": the cloud session merges into `feat/v2-integration` once every check passes, and brings the owner one list of what would go to `main`, with evidence, before anything merges there.
-The desktop session merged `feat/v2-integration` at `9cb45014` into `main` through pull request 107, so `main` is at `ed8ec703`.
+The desktop session merged `feat/v2-integration` at `9cb45014` into `main` through pull request 107. After every check passed on pull request 123, the first run on pull requests 108 to 122 together, and on the owner's "Merge", it went to `main` at 08:45 UTC, so `main` is at `65ed1f95`.
 
 Merged into `feat/v2-integration` on December 12, each with every CI job passing on its head:
 
@@ -19,6 +19,7 @@ Merged into `feat/v2-integration` on December 12, each with every CI job passing
 - Pull request 116 (H08): an opened archived chat shows each reply, read from the archived events with limits per turn and per read.
 - Pull request 117 (H08): Settings, Storage takes a backup into a named folder outside the engine's data, shows the restore command, and shows what `goblinsd uninstall` would keep and remove (`GET /v2/storage/uninstall-plan`), with unlanded work listed as kept. This is the uninstall step in the app that the earlier design suggested; no package script runs it.
 - Pull request 118 (H06): one press on the "This computer" card installs or updates the pinned Herdr Core 0.1.23 (Linux x86_64) into the app's per-user folder, checks its SHA-256 before unpacking, keeps the previous copy until the new one reports the pinned version, and runs the machine check again. No browser has a pinned download with a published checksum, so the card says so and fetches nothing; macOS keeps the step by hand.
+- Pull request 126, from the desktop session, closed a race in that install: the program that runs is now a copy written by a separate process, so no engine thread holds it open for writing.
 - Pull request 119 (H07): the signed desktop self-update with rollback, in the plain-Rust crate `apps/desktop/update` and the thin `app_update.rs`, with a placeholder public key that the release `gate` job refuses to ship.
 - Pull request 122 (H07): `goblinsd stop --when-quiet` and `POST /v2/engine/stop-when-quiet`, the shell's update record reported to `POST /v2/updates/app/report`, and the download and signature steps in `specs/tla/AppUpdate.tla`.
 
@@ -107,7 +108,7 @@ Nothing was run for this section, and no live agent, clean machine, signing key 
 It covers gate G09's evidence and G04's remainder, as item 7 of "Remaining to complete" above asks.
 
 No gate passes because of this section.
-A box stays unticked until a passing result is recorded on a commit reachable from `main`. `main` was at `5a8ec4f` when this section was written; on December 12 it is at `ed8ec703`, which holds `9cb45014`.
+A box stays unticked until a passing result is recorded on a commit reachable from `main`. `main` was at `5a8ec4f` when this section was written; on December 12 it is at `65ed1f95`, which holds `888a55f1` and pull requests 108 to 122.
 
 "Met in code" below means every requirement in the gate's text has code and a fixture test on this branch, and what is left is a recorded run, a live or platform run, or an owner step.
 "Partly" means some code or test work is still left.
