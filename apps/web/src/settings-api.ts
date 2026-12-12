@@ -295,6 +295,63 @@ export type StorageReport = z.infer<typeof storageReportSchema>;
 
 const bytes = z.number().int().min(0);
 
+export const ARCHIVE_KINDS = ["chat", "turns"] as const;
+export type ArchiveKind = (typeof ARCHIVE_KINDS)[number];
+const archiveMonth = z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/);
+
+export const archivedUnitSchema = z.object({
+  kind: z.enum(ARCHIVE_KINDS),
+  id,
+  project_id: z.string(),
+  settled_at_ms: timestamp,
+  month: archiveMonth,
+  bytes,
+  chat_id: id.optional(),
+});
+export type ArchivedUnit = z.infer<typeof archivedUnitSchema>;
+
+export const archivedPageSchema = z.object({ units: z.array(archivedUnitSchema), next: z.string().min(1).nullable() });
+export type ArchivedPage = z.infer<typeof archivedPageSchema>;
+
+const archivedTurnSchema = z.object({
+  id,
+  state: z.string().min(1),
+  text: z.string().optional(),
+  error: z.string().nullish(),
+  created_at_ms: timestamp.optional(),
+  updated_at_ms: timestamp.optional(),
+});
+export type ArchivedTurn = z.infer<typeof archivedTurnSchema>;
+
+const archivedRecordSchema = z
+  .object({
+    name: z.string().nullish(),
+    spec: z.object({ title: z.string().nullish(), kind: z.string().nullish(), model: z.string().nullish() }).nullish(),
+    chat_id: z.string().nullish(),
+  })
+  .catch({});
+
+const archivedReplySchema = z.object({
+  turn_id: id,
+  messages: z.array(z.string()),
+  cut: z.string().min(1).optional(),
+});
+export type ArchivedReply = z.infer<typeof archivedReplySchema>;
+
+export const archivedSchema = z.object({
+  archived: archivedUnitSchema,
+  record: archivedRecordSchema,
+  turns: z.array(archivedTurnSchema.nullable().catch(null)).transform((turns) => turns.filter((turn): turn is ArchivedTurn => turn !== null)),
+  replies: z
+    .array(archivedReplySchema.nullable().catch(null))
+    .default([])
+    .transform((replies) => replies.filter((reply): reply is ArchivedReply => reply !== null)),
+});
+export type Archived = z.infer<typeof archivedSchema>;
+
+export const archiveDeletedSchema = z.object({ through_month: archiveMonth, months: z.array(archiveMonth), units: z.number().int().min(0) });
+export type ArchiveDeleted = z.infer<typeof archiveDeletedSchema>;
+
 export const doctorReportSchema = z.object({
   version: z.string().min(1),
   platform: z.string().min(1),
@@ -646,6 +703,10 @@ export function createSettingsClient(token: string) {
     setStorageLimit: (regenerable_limit_bytes: number) => write(storageReportSchema, "/storage/limit", { regenerable_limit_bytes }),
     /** Exists. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
     clearStorage: (operation_id: string) => write(storageReportSchema, "/storage/clear", { operation_id }),
+    archivedPage: (kind: ArchiveKind, before: string | null, signal?: AbortSignal) =>
+      read(archivedPageSchema, `/storage/archive/${segment(kind)}${before === null ? "" : `?before=${segment(before)}`}`, signal),
+    archived: (kind: ArchiveKind, archivedId: string, signal?: AbortSignal) => read(archivedSchema, `/storage/archive/${segment(kind)}/${segment(archivedId)}`, signal),
+    deleteArchive: (operation_id: string, through_month: string) => write(archiveDeletedSchema, "/storage/archive/delete", { operation_id, through_month }),
 
     /** Exists. GET /v2/doctor */
     doctor: (signal?: AbortSignal) => read(doctorReportSchema, "/doctor", signal),

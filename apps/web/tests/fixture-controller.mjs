@@ -252,6 +252,35 @@ function answerPhone(phone, method, parts, body) {
   throw new Error(`Unexpected fixture phone API: ${method} /v2/phone/${path}`);
 }
 
+export const ARCHIVED_MESSAGE = "Fix the lint warnings in the billing page";
+export const ARCHIVED_REPLY = "Fixed all six warnings; the billing tests still pass.";
+
+export function serveArchive() {
+  const chat = { kind: "chat", id: "chat-pip-lint", project_id: "atlas", settled_at_ms: Date.UTC(2025, 1, 18, 12), month: "2025-02", bytes: 1_400_000, sha256: "a".repeat(64) };
+  const turns = { kind: "turns", id: "ceo--turn-000", project_id: "", settled_at_ms: Date.UTC(2025, 0, 3, 12), month: "2025-01", bytes: 2_600_000, sha256: "b".repeat(64), chat_id: "ceo-chat" };
+  const archive = { units: [chat, turns], deletions: [] };
+  const page = (kind) => ({ body: { units: archive.units.filter((unit) => unit.kind === kind), next: null } });
+  const opened = () =>
+    archive.units.includes(chat)
+      ? { body: { archived: chat, record: { name: "Pip", spec: { title: "Lint", kind: "claude_code", cwd: "/projects/atlas" } }, chats: [chat.id], turns: [{ id: "turn-1", session_id: "s-1", state: "completed", text: ARCHIVED_MESSAGE, created_at_ms: chat.settled_at_ms, updated_at_ms: chat.settled_at_ms }], replies: [{ turn_id: "turn-1", messages: ["Looking at the billing page.", ARCHIVED_REPLY] }] } }
+      : { status: 404, body: { error: `chat ${chat.id} is not archived` } };
+  const remove = (request) => {
+    const body = request.postDataJSON();
+    assert.deepEqual(Object.keys(body).sort(), ["operation_id", "through_month"], "a delete names its operation and month alone");
+    archive.deletions.push(body);
+    const gone = archive.units.filter((unit) => unit.month <= body.through_month);
+    archive.units = archive.units.filter((unit) => !gone.includes(unit));
+    return { body: { through_month: body.through_month, months: [...new Set(gone.map((unit) => unit.month))].sort(), units: gone.length } };
+  };
+  const answers = {
+    "/v2/storage/archive/chat": () => page("chat"),
+    "/v2/storage/archive/turns": () => page("turns"),
+    [`/v2/storage/archive/chat/${chat.id}`]: opened,
+    "/v2/storage/archive/delete": remove,
+  };
+  return { archive, answers };
+}
+
 const galleryJson = (name) => JSON.parse(readFileSync(new URL(`../src/gallery/${name}`, import.meta.url), "utf8"));
 export const DECISION_MODEL = galleryJson("decision-model.json").decision_model;
 export const DECISION_MODEL_DECISIONS = galleryJson("decision-model-decisions.json").decisions;

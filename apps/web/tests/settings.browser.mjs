@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { addProjectFiles } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, origin, serveDecisionModel, servePhone, serveShows } from "./fixture-controller.mjs";
+import { ARCHIVED_MESSAGE, ARCHIVED_REPLY, createFixtureController, isUnservedRoute, origin, serveArchive, serveDecisionModel, servePhone, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -64,7 +64,7 @@ async function openPage(fixture, answers = {}) {
     await page.route(
       (url) => url.pathname === pathname,
       async (route) => {
-        const { status = 200, body } = answer();
+        const { status = 200, body } = answer(route.request());
         if (status >= 400) fixture.failedOnPurpose.add(route.request().url());
         await route.fulfill({ status, json: body });
       },
@@ -124,7 +124,9 @@ try {
   serveShows(fixture);
   serveDecisionModel(fixture);
   let isKeysBroken = true;
+  const archived = serveArchive();
   const page = await openPage(fixture, {
+    ...archived.answers,
     "/v2/accounts": () => ({ body: { accounts: ACCOUNTS } }),
     "/v2/keys": () => (isKeysBroken ? { status: 500, body: { error: "The keychain did not answer" } } : { body: { keys: KEYS } }),
     "/v2/storage": () => ({ body: STORAGE }),
@@ -206,6 +208,25 @@ try {
   await expect(storage.getByText("Rebuildable data is cleared past this", { exact: true })).toBeVisible();
   await expect(storage.getByRole("button", { name: "Reset Storage limit", exact: true }), "a limit other than the shipped one can be put back").toBeVisible();
   await picture(page, "settings-storage-desktop-night");
+
+  const archive = storage.getByRole("group", { name: "Archived chats", exact: true });
+  const rows = archive.getByRole("button", { name: /^(Chat in atlas|CEO chat)/ });
+  await expect(rows, "archived chats and CEO turns are listed newest first").toHaveText([/^Chat in atlas/, /^CEO chat/]);
+  await rows.first().click();
+  await expect(archive.getByRole("list", { name: "Messages", exact: true }).getByText(ARCHIVED_MESSAGE, { exact: true })).toBeVisible();
+  await expect(archive.getByRole("group", { name: "Reply", exact: true }).getByText(ARCHIVED_REPLY, { exact: true })).toBeVisible();
+  await expect(archive.getByRole("textbox"), "an archived chat is read only").toHaveCount(0);
+  await picture(page, "settings-archived-chat-desktop-night");
+  const deleteThrough = archive.getByRole("button", { name: "Delete archive through February 2025", exact: true });
+  await deleteThrough.click();
+  const confirm = archive.getByRole("group", { name: "Confirm delete", exact: true });
+  await expect(confirm.getByText("Every chat, CEO turn and quest archived in February 2025 or earlier goes for good", { exact: true })).toBeVisible();
+  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(archived.archive.deletions, [], "nothing is deleted before the confirmation");
+  await deleteThrough.click();
+  await confirm.getByRole("button", { name: "Delete forever", exact: true }).click();
+  await expect(archive.getByText("No archived chats", { exact: true })).toBeVisible();
+  assert.deepEqual(archived.archive.deletions.map((deletion) => deletion.through_month), ["2025-02"], "one confirmed delete names the opened item's month");
 
   await navRow(settings, "Diagnostics").click();
   const diagnostics = section(settings, "Diagnostics");

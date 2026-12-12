@@ -8,6 +8,8 @@ import {
   accountSchema,
   agentModelsSchema,
   agentOverviewSchema,
+  archivedPageSchema,
+  archivedSchema,
   awayReportSchema,
   awayStatusSchema,
   ceoChoiceSchema,
@@ -61,6 +63,8 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(usageReportSchema, [fixtures.USAGE, fixtures.USAGE_EMPTY, fixtures.USAGE_UNSOURCED]),
   ...each(goblinContextSchema, fixtures.CONTEXTS),
   ...each(storageReportSchema, [fixtures.STORAGE, fixtures.STORAGE_FILLING]),
+  ...each(archivedPageSchema, [fixtures.ARCHIVE_LISTING.chat, fixtures.ARCHIVE_LISTING.turns]),
+  ...each(archivedSchema, [fixtures.ARCHIVED_CHAT]),
   ...each(doctorReportSchema, [fixtures.DOCTOR]),
   ...each(environmentSchema, [fixtures.ENVIRONMENT_EMPTY, fixtures.ENVIRONMENT_SHARED, fixtures.ENVIRONMENT_ATLAS, fixtures.ENVIRONMENT_WAITING]),
   ...each(connectorSchema, fixtures.CONNECTORS),
@@ -153,6 +157,74 @@ test("an update is applied by kind and id with its operation", async () => {
     assert.equal(calls[0].path, "/v2/updates/agent/codex/apply");
     assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1" });
     assert.equal(update.state, "applying");
+  });
+});
+
+test("an archived page is read by kind, the next page by its cursor, and keeps only what the list shows", async () => {
+  const engine = { units: [{ kind: "chat", id: "chat-pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048, sha256: "ab".repeat(32) }], next: "[5,\"chat-pip\"]" };
+  await withResponses([{ body: engine }], async (calls) => {
+    const client = createSettingsClient("token");
+    const first = await client.archivedPage("chat", null);
+    await client.archivedPage("turns", first.next);
+    assert.equal(calls[0].path, "/v2/storage/archive/chat");
+    assert.equal(calls[0].options.method ?? "GET", "GET");
+    assert.equal(calls[1].path, "/v2/storage/archive/turns?before=%5B5%2C%22chat-pip%22%5D");
+    assert.deepEqual(first, { units: [{ kind: "chat", id: "chat-pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048 }], next: "[5,\"chat-pip\"]" });
+  });
+});
+
+test("an archived chat is read with its messages and never carries its environment to the screen", async () => {
+  const unit = { kind: "chat", id: "chat pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048, sha256: "ab".repeat(32) };
+  const engine = {
+    archived: unit,
+    record: { instance_id: "instance-pip", name: "Pip", spec: { title: "Lint", kind: "claude_code", cwd: "/work/atlas", environment: { set: { API_TOKEN: "example-value" } } } },
+    chats: ["chat pip"],
+    turns: [{ id: "turn-1", session_id: "session-1", state: "completed", text: "Fix the lint", provider_session_id: "p-1", created_at_ms: 1, updated_at_ms: 2 }, null],
+    replies: [{ turn_id: "turn-1", messages: ["Looking now.", "Fixed it."], extra: "dropped" }],
+  };
+  await withResponses([{ body: engine }], async (calls) => {
+    const archived = await createSettingsClient("token").archived("chat", "chat pip");
+    assert.equal(calls[0].path, "/v2/storage/archive/chat/chat%20pip");
+    assert.ok(!JSON.stringify(archived).includes("example-value"));
+    assert.deepEqual(archived, {
+      archived: { kind: "chat", id: "chat pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048 },
+      record: { name: "Pip", spec: { title: "Lint", kind: "claude_code" } },
+      turns: [{ id: "turn-1", state: "completed", text: "Fix the lint", created_at_ms: 1, updated_at_ms: 2 }],
+      replies: [{ turn_id: "turn-1", messages: ["Looking now.", "Fixed it."] }],
+    });
+  });
+});
+
+test("an archived reply keeps its messages in order and the engine's word on what was cut, and an older engine reads with none", async () => {
+  const unit = { kind: "chat", id: "chat-pip", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 2_048 };
+  const cut = "the reply was cut after 65536 bytes; 12 more bytes of it stay in the archive";
+  const turns = [{ id: "turn-1", state: "completed", text: "Go" }];
+  const replies = [{ turn_id: "turn-1", messages: ["First.", "Second."], cut }, { turn_id: "", messages: [] }, { turn_id: "turn-2", messages: "not a list" }];
+  await withResponses([{ body: { archived: unit, record: {}, chats: [], turns, replies } }, { body: { archived: unit, record: {}, chats: [], turns } }], async () => {
+    const client = createSettingsClient("token");
+    assert.deepEqual((await client.archived("chat", "chat-pip")).replies, [{ turn_id: "turn-1", messages: ["First.", "Second."], cut }]);
+    assert.deepEqual((await client.archived("chat", "chat-pip")).replies, []);
+  });
+});
+
+test("archived CEO turns read back with the chat they came from and a record it does not know is left empty", async () => {
+  const unit = { kind: "turns", id: "ceo--turn-000", project_id: "", settled_at_ms: 5, month: "2026-11", bytes: 10, chat_id: "ceo" };
+  await withResponses([{ body: { archived: unit, record: { chat_id: "ceo", turn_ids: ["turn-000"] }, chats: ["ceo"], turns: [] } }, { body: { archived: unit, record: null, chats: [], turns: [] } }], async () => {
+    const client = createSettingsClient("token");
+    assert.deepEqual((await client.archived("turns", "ceo--turn-000")).record, { chat_id: "ceo" });
+    assert.deepEqual((await client.archived("turns", "ceo--turn-000")).record, {});
+  });
+});
+
+test("deleting the archive sends the month and its operation, and an archive kind the list does not show is refused", async () => {
+  await withResponses([{ body: { through_month: "2026-10", months: ["2026-09", "2026-10"], units: 4 } }, { body: { units: [{ kind: "task", id: "quest-1", project_id: "atlas", settled_at_ms: 5, month: "2026-11", bytes: 1 }], next: null } }], async (calls) => {
+    const client = createSettingsClient("token");
+    const deleted = await client.deleteArchive("operation-1", "2026-10");
+    assert.equal(calls[0].path, "/v2/storage/archive/delete");
+    assert.equal(calls[0].options.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1", through_month: "2026-10" });
+    assert.deepEqual(deleted, { through_month: "2026-10", months: ["2026-09", "2026-10"], units: 4 });
+    await assert.rejects(client.archivedPage("chat", null));
   });
 });
 
