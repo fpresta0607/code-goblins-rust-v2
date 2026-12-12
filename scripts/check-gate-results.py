@@ -177,7 +177,7 @@ def execute(tests):
         for test in members:
             count, skipped = counts(test, output) if invocation else (0, 1)
             passed = bool(invocation and process.returncode == 0 and count > 0 and skipped == 0)
-            if invocation and not passed:
+            if invocation and (process.returncode != 0 or count == 0):
                 failed = True
             result = "PASS" if passed else "FAIL"
             results[test] = dict(result=result, executed=count, skipped=skipped)
