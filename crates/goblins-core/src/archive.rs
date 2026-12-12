@@ -570,7 +570,7 @@ fn selection(table: &str, members: &Members) -> (String, Vec<rusqlite::types::Va
         "harness_chats" => ("id", text(&members.chats)),
         "chat_attachment_uses_v1" => (
             "chat_id",
-            if members.kind == Kind::Chat {
+            if members.kind != Kind::Turns {
                 text(&members.chats)
             } else {
                 Vec::new()
@@ -627,7 +627,7 @@ fn cell(value: ValueRef) -> Value {
 pub(crate) fn rows(db: &Connection, members: &Members) -> rusqlite::Result<Value> {
     let mut tables = Vec::new();
     for table in MOVED_WITH_A_TASK {
-        if table == "chat_attachment_uses_v1" && members.kind != Kind::Chat {
+        if table == "chat_attachment_uses_v1" && members.kind == Kind::Turns {
             continue;
         }
         let (filter, values) = selection(table, members);
@@ -3755,6 +3755,80 @@ mod tests {
             store.call(|db, _| Ok(kept_ceo_turns(db)?)).await.unwrap(),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn attachments_of_an_archived_quest_move_with_it_and_only_its_own_files_are_reclaimed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let (own, shared) = ("d".repeat(64), "e".repeat(64));
+        let (at, own_id, shared_id) = (root.clone(), own.clone(), shared.clone());
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                insert_task(db, &at, "quest", SETTLED, true);
+                upload(db, &at, "chat-quest", &own_id);
+                attach(db, "chat-quest", "turn-1", &own_id);
+                upload(db, &at, "chat-quest", &shared_id);
+                attach(db, "chat-quest", "turn-1", &shared_id);
+                anchor(db);
+                attach(db, "anchor", "turn-1", &shared_id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        archive_all(&archive).await;
+
+        assert_eq!(
+            index_state(&store, "quest").await.as_deref(),
+            Some("archived")
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM chat_attachment_uses_v1 WHERE chat_id='chat-quest'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM chat_attachment_uses_v1 WHERE chat_id='anchor'"
+            )
+            .await,
+            1
+        );
+        let archived = open_month(&root, &month_of(SETTLED)).unwrap();
+        let body: Vec<u8> = archived
+            .query_row(
+                "SELECT body FROM archived_parts_v1 WHERE kind='task' AND id='quest' AND part=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let rows: Value =
+            serde_json::from_slice(&decompressed(&body, u64::MAX >> 1).unwrap()).unwrap();
+        let uses = archived_table(&rows, "chat_attachment_uses_v1");
+        assert_eq!(
+            column_values(&uses, "chat_id"),
+            [&json!("chat-quest"), &json!("chat-quest")]
+        );
+        let mut ids: Vec<&Value> = column_values(&uses, "id");
+        ids.sort_by_key(|id| id.as_str().map(str::to_owned));
+        assert_eq!(ids, [&json!(own), &json!(shared)]);
+        let read = archive.read("task", "quest").await.unwrap();
+        assert_eq!(read.chats, ["chat-quest"]);
+        assert_eq!(read.record["cleanup"], "removed");
+
+        let attachments = crate::attachments::AttachmentService::open(store.clone(), &root)
+            .await
+            .unwrap();
+        attachments.sweep(NOW).await.unwrap();
+        assert!(!root.join("attachments/shop").join(&own).exists());
+        assert!(root.join("attachments/shop").join(&shared).is_file());
     }
 
     #[tokio::test]
