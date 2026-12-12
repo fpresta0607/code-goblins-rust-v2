@@ -312,3 +312,51 @@ async fn live_hybrid_search_keeps_semantic_hits_when_keyword_results_are_full() 
     );
     assert!(hybrid.hits.iter().any(|hit| hit.path == "vehicles.md"));
 }
+
+#[tokio::test]
+async fn interrupted_upkeep_remains_due_until_its_result_is_recorded() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("alpha");
+    repo(&path, "alpha");
+    let database = temp.path().join("state.sqlite3");
+    let state = StateStore::open(&database).unwrap();
+    let projects = ProjectService::open(state.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    projects
+        .register(RegisterProject {
+            id: "alpha".into(),
+            name: "alpha".into(),
+            cwd: path,
+        })
+        .await
+        .unwrap();
+    projects.refresh_repository_index("alpha").await.unwrap();
+    projects.queue_index_upkeep("alpha").await.unwrap();
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute_batch("UPDATE repository_index_upkeep_v1 SET checked_at_ms=9223372036854775807, vectors_expired=1;
+        CREATE TRIGGER interrupt BEFORE UPDATE OF error ON repository_index_upkeep_v1
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+
+    let result = projects.run_index_upkeep().await;
+    drop(projects);
+    db.execute_batch("DROP TRIGGER interrupt").unwrap();
+    let reopened = ProjectService::open(state, temp.path().join("state"))
+        .await
+        .unwrap();
+
+    assert!(result.is_err());
+    assert!(
+        db.query_row(
+            "SELECT vectors_expired AND due_at_ms IS NOT NULL FROM repository_index_upkeep_v1",
+            [],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        reopened.run_index_upkeep().await.unwrap().as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(reopened.run_index_upkeep().await.unwrap(), None);
+}
