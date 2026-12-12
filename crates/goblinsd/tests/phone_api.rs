@@ -2052,24 +2052,66 @@ async fn the_owner_sees_a_spent_budget_card_but_the_paired_phone_does_not() {
     let f = Fixture::new().await;
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
-    let task = json!({"record": {
-        "id": "spent", "project_id": "project", "title": "Spend the budget",
-        "state": "needs_attention", "worktree_project_id": "worktree-spent",
-        "steps": [], "repairs_used": 2, "repairs_by_signature": {}, "freshness_restarts": 0,
-        "cleanup": "retained", "is_budget_spent": true, "created_at_ms": 1, "updated_at_ms": 2
-    }});
+    let project = f.root.path().join("project");
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.name", "Fixture"],
+        &["config", "user.email", "fixture@example.invalid"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    }
+    f.register_project().await;
+    let (_, catalog) = f.owner("GET", "/v2/catalog", None).await;
+    let capabilities = json!([
+        "structured_chat",
+        "streaming",
+        "resume",
+        "coding",
+        "review",
+        "mcp_tools"
+    ]);
+    let profile = |id: &str, executable: &str| json!({"id": id, "label": id, "enabled": true, "vendor": "codex", "protocol": "json_lines", "executable": executable, "capabilities": capabilities});
+    let (status, reply) = f
+        .owner(
+            "POST",
+            "/v2/catalog",
+            Some(json!({"expected_revision": catalog["revision"], "document": {"harnesses": [profile("worker", "/bin/echo"), profile("reviewer", "/bin/cat")]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let resources = json!({"memory_bytes": 1024 * 1024, "cpu_slots": 1, "disk_bytes": 0, "max_processes": 8, "enforcement": "admission_only"});
+    let (status, reply) = f
+        .owner(
+            "POST",
+            "/v2/tasks",
+            Some(json!({"id": "spent", "project_id": "project", "title": "Spend the budget", "instruction": "Check the notes.",
+                "worker": {"selection": {"mode": "explicit", "profile_id": "worker"}, "resources": resources},
+                "reviewer": {"selection": {"mode": "explicit", "profile_id": "reviewer"}, "resources": resources},
+                "gate": {"argv": ["/bin/true"], "resources": resources}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
     rusqlite::Connection::open(f.root.path().join("state/state.sqlite3"))
         .unwrap()
         .execute(
-            "INSERT INTO autonomous_tasks_v1 (id, stored) VALUES ('spent', ?1)",
-            [task.to_string()],
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','needs_attention','$.record.is_budget_spent',json('true')) WHERE id='spent'",
+            [],
         )
         .unwrap();
 
     let (owner_status, owner) = f.owner("GET", "/v2/cards", None).await;
     let (phone_status, _, seen) = f.phone("GET", "/v2/cards", &phone.credential(), None).await;
 
-    assert_eq!(owner_status, StatusCode::OK);
+    assert_eq!(owner_status, StatusCode::OK, "{owner}");
+    assert_eq!(owner["cards"][0]["kind"], "budget_spent");
     assert_eq!(owner["cards"][0]["task_id"], "spent");
     assert_eq!(phone_status, StatusCode::OK);
     assert_eq!(json_of(&seen)["cards"], json!([]));
