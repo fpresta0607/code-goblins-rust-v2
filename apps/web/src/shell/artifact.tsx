@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { toWords } from "../stream-items";
+import { IconButton } from "../ui/icon-button";
 import { BarList } from "../ui/stream/bar-list";
 import { DiffBlock } from "../ui/stream/diff-block";
 import { Drawing } from "../ui/stream/drawing";
@@ -7,7 +8,7 @@ import { FlowDiagram } from "../ui/stream/flow-diagram";
 import { PlanCard } from "../ui/stream/plan-card";
 import { StatGroup } from "../ui/stream/stat-group";
 import { TextButton } from "../ui/text-button";
-import type { ProducedPart } from "../visual-schema";
+import type { ProducedPart, Widget } from "../visual-schema";
 import { diagramFlow } from "./diagram-flow";
 import { StreamNote } from "./stream-note";
 import { StreamPicture } from "./stream-picture";
@@ -17,20 +18,36 @@ const A2uiBody = lazy(() => import("./a2ui-body"));
 type ArtifactProps = {
   part: ProducedPart;
   projectId: string | null;
+  onOpen?: () => void;
+  isWide?: boolean;
   onPickChoice?: (option: string) => void;
 };
 
-export function Artifact({ part, projectId, onPickChoice }: ArtifactProps) {
+export function Artifact({ part, projectId, onPickChoice, onOpen, isWide = false }: ArtifactProps) {
   const unreadable = <StreamNote icon="issue" text="Unreadable artifact" />;
   if (part.kind === "invalid") return unreadable;
   if (part.kind === "a2ui") {
     return (
       <Suspense fallback={null}>
-        <A2uiBody raw={part.raw} unreadable={unreadable} />
+        <A2uiBody raw={part.raw} unreadable={unreadable} onOpen={onOpen} />
       </Suspense>
     );
   }
   const { widget } = part;
+  const body = renderWidget(widget, projectId, isWide, onPickChoice);
+  if (!onOpen || widget.kind === "image" || widget.kind === "choice") return body;
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-1">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold wrap-anywhere">{widget.title}</span>
+        <IconButton icon="maximize" label={`Open ${widget.title}`} onClick={onOpen} />
+      </div>
+      <div className="overflow-x-auto">{body}</div>
+    </div>
+  );
+}
+
+function renderWidget(widget: Widget, projectId: string | null, isWide: boolean, onPickChoice?: (option: string) => void) {
   switch (widget.kind) {
     case "metrics":
       return (
@@ -43,6 +60,7 @@ export function Artifact({ part, projectId, onPickChoice }: ArtifactProps) {
       const peak = Math.max(...widget.items.map((item) => Math.abs(item.value)), 0);
       return (
         <BarList
+          isWide={isWide}
           label={`${widget.title}, ${widget.unit}`}
           bars={widget.items.map((item) => ({
             label: item.label,

@@ -183,6 +183,68 @@ try {
     await chat.locator('[data-feature="component"]').first().scrollIntoViewIfNeeded();
   });
 
+  const artifact = page.locator('[data-feature="artifact"]');
+  const closeArtifact = () => artifact.getByRole("button", { name: "Close tile", exact: true }).click();
+  for (const [kind, title, role, label] of [["chart", "Suite time", "img", "Suite time, s"], ["table", "Suite times", "table", "Suite times"]]) {
+    const shown = artifact.getByRole(role, { name: label, exact: true });
+    const open = chat.getByRole("button", { name: `Open ${title}`, exact: true });
+    await review(`artifact-${kind}`, () => shown, async () => {
+      const isPhone = page.viewportSize().width === VIEWPORTS.phone.width;
+      if (await artifact.isVisible()) {
+        if (isPhone) await page.getByRole("button", { name: "Back", exact: true }).click();
+        else await closeArtifact();
+      }
+      if (!(await chat.isVisible())) await openCeo();
+      await open.scrollIntoViewIfNeeded();
+      if (isPhone) {
+        assert.ok((await open.boundingBox()).height >= 44);
+        await open.click();
+        await expect(chat).toHaveCount(0);
+      } else {
+        await open.press("Enter");
+        await expect(chat).toBeVisible();
+      }
+      await expect(shown).toBeInViewport();
+      await expect(shown).toContainText("12 s");
+      await expect(artifact.getByRole("button", { name: /^Open / })).toHaveCount(0);
+      await expect(artifact).toHaveCount(1);
+    });
+    await closeArtifact();
+  }
+
+  await chat.getByRole("button", { name: "Open Checkout retry", exact: true }).click();
+  await expect(artifact.getByRole("img", { name: /^Checkout retry, Cart to Charge/ })).toBeVisible();
+  await chat.getByRole("button", { name: "Open component", exact: true }).first().click();
+  await expect(artifact).toHaveCount(2);
+  const panel = artifact.filter({ has: page.getByRole("region", { name: "Release checklist", exact: true }) });
+  await expect(panel).toContainText("Signing waits for the release key.");
+  await chat.getByRole("button", { name: "Open component", exact: true }).first().click();
+  await expect(artifact).toHaveCount(2);
+  await panel.getByRole("button", { name: "Close tile", exact: true }).click();
+  await closeArtifact();
+
+  await chat.getByRole("button", { name: "Open Suite time", exact: true }).click();
+  await chat.getByRole("button", { name: "Open Suite times", exact: true }).click();
+  await expect(artifact).toHaveCount(2);
+  await page.reload();
+  const chartTile = artifact.filter({ has: page.getByRole("img", { name: "Suite time, s", exact: true }) });
+  const tableTile = artifact.filter({ has: page.getByRole("table", { name: "Suite times", exact: true }) });
+  await expect(chartTile).toBeVisible();
+  await expect(tableTile).toBeVisible();
+  await expect(artifact).toHaveCount(2);
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    await settle();
+    for (const tile of [chartTile, tableTile]) {
+      assert.ok(await tile.evaluate((node) => node.scrollWidth <= node.clientWidth), "a narrow artifact fits its tile");
+    }
+    if (output) await page.screenshot({ path: path.join(output, `artifact-pair-${theme}-narrow-${engine}.png`) });
+  }
+  await setTheme("night");
+  await tableTile.getByRole("button", { name: "Close tile", exact: true }).click();
+  await closeArtifact();
+  await openCeo();
+
   const askedAt = WORKSHOP_OPENED_AT + 60_000;
   const risky = { id: "owner-risky", session_id: "api-cleanup", state: "completed", text: "Show me what you refused.", created_at_ms: askedAt, updated_at_ms: askedAt };
   ceo.turns.push(risky);
@@ -192,7 +254,7 @@ try {
     { seq: 3, turn_id: risky.id, kind: "message_content", text: null, data: { block: OUTSIDE_LINK }, created_at_ms: askedAt },
   ]);
   const refusedTurn = chat.getByText("Here is what could go wrong.", { exact: true });
-  await refusedTurn.waitFor();
+  await chat.getByText("/etc/hosts", { exact: true }).scrollIntoViewIfNeeded();
   await expect(chat.getByText(UNREADABLE, { exact: true }), "an SVG, an HTML body, a remote address, an invalid widget, a partial and a remote component are each one plain line").toHaveCount(6);
   await expect(chat.locator('[data-feature="component"]'), "a component whose text is markup is still drawn by the catalog").toHaveCount(3);
   await expect(chat.locator('[data-feature="component"] img'), "and its markup never becomes a picture").toHaveCount(0);
@@ -236,7 +298,7 @@ try {
   assert.deepEqual(outsideReads, [], "nothing a goblin produced is read from another site");
   assert.deepEqual(errors, []);
   console.log(
-    `Artifacts browser check passed in ${engine} against the fixture controller: pictures read by digest and bounded before layout that open in the Files tile by keyboard, a diagram, a drawing and a table in the theme, two components through the Goblins catalog in the stream's text, a linked file that opens, the stream following its end, an SVG, an HTML body, a remote address, an oversize picture, an invalid widget and partial or remote components refused as plain lines, nothing fetched from another site and nothing run, the same evidence in a Command Center card, both themes at desktop and phone width with reduced motion.`,
+    `Artifacts browser check passed in ${engine} against the fixture controller: pictures read by digest and bounded before layout that open in the Files tile by keyboard, a diagram, a chart, a table and a catalog component opened in their own tiles, two components through the Goblins catalog in the stream's text, a linked file that opens, the stream following its end, an SVG, an HTML body, a remote address, an oversize picture, an invalid widget and partial or remote components refused as plain lines, nothing fetched from another site and nothing run, the same evidence in a Command Center card, both themes at desktop and phone width with reduced motion.`,
   );
 } catch (error) {
   if (output) {

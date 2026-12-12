@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
@@ -21,6 +22,7 @@ fixture.ceoFixture = { project_id: "atlas", chat_id: "ceo-chat" };
 fixture.turnEvents.set(ceoTurn.id, [{ seq: 1, turn_id: ceoTurn.id, kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
 addProjectFiles(fixture);
 addPictureToStream(fixture, ceoTurn.id);
+fixture.projectFiles.get("atlas").push("docs/preview.GIF", "docs/cover.webp");
 
 const errors = [];
 const reads = [];
@@ -97,7 +99,7 @@ try {
 
   await projectsGroup.getByRole("button", { name: /^Atlas/ }).click();
   const root = tile.getByRole("group", { name: "All files", exact: true });
-  await expect(root.getByRole("button")).toHaveText(["docs2 files", "logs1 file", "src3 files", "Cargo.toml", "README.md"]);
+  await expect(root.getByRole("button")).toHaveText(["docs4 files", "logs1 file", "src3 files", "Cargo.toml", "README.md"]);
   await expect(tile.getByText("Atlas", { exact: true }).first()).toBeVisible();
   await opened.getByText("Files open here", { exact: true }).waitFor();
   assert.deepEqual(reads.filter((path) => path !== "docs/diagram.png"), [], "listing files reads none of them, only the picture the CEO's stream draws");
@@ -120,13 +122,32 @@ try {
   await row("All files Up").click();
   await root.waitFor();
 
-  await row("docs 2 files").click();
+  await row("docs 4 files").click();
   await row("diagram.png").click();
   const picture = opened.getByRole("img", { name: "diagram.png", exact: true });
   await picture.waitFor();
   assert.equal(await picture.evaluate((image) => image.naturalWidth), 192, "a picture is shown as a picture");
   await expect(opened.getByText("192 by 192", { exact: true })).toBeVisible();
   await review("files-picture", () => picture);
+
+  const webp = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    return canvas.toDataURL("image/webp").split(",")[1];
+  });
+  for (const [name, type, bytes] of [
+    ["preview.GIF", "image/gif", Buffer.from("47494638396101000100800000000000ffffff2c00000000010001000002024401003b", "hex")],
+    ["cover.webp", "image/webp", Buffer.from(webp, "base64")],
+  ]) {
+    await page.route(`${origin}/v2/projects/atlas/image?path=${encodeURIComponent("docs/" + name)}`, (route) =>
+      route.fulfill({ body: bytes, contentType: type, headers: { "x-goblins-sha256": createHash("sha256").update(bytes).digest("hex"), "x-goblins-image-width": "1", "x-goblins-image-height": "1" } }),
+    );
+    await row(name).click();
+    const preview = opened.getByRole("img", { name, exact: true });
+    await expect(preview).toBeVisible();
+    await preview.evaluate((image) => image.decode());
+    assert.equal(await preview.evaluate((image) => image.naturalWidth), 1);
+  }
 
   await row("manual.pdf").click();
   await expect(opened.getByText("PDF document", { exact: true })).toBeVisible();

@@ -696,6 +696,7 @@ export function addArtifactsToStream(fixture, turnId) {
     "How a failed charge travels:",
     fence("goblin-ui", JSON.stringify(ROUTE_DIAGRAM)),
     fence("goblin-ui", JSON.stringify(SKETCH)),
+    fence("goblin-ui", JSON.stringify(SUITE_CHART)),
     fence("goblin-ui", JSON.stringify(SUITE_TABLE)),
     fence("a2ui", RELEASE_PANEL),
     fence("a2ui", LAYOUT_PANEL),

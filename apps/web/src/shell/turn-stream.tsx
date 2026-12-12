@@ -34,7 +34,7 @@ export function TurnStream({ chatId, turn, step, speaker, pointsToCards, onPickC
   return (
     <>
       {shown.map((block) => (
-        <StreamBlockView key={block.id} block={block} pointsToCards={pointsToCards} projectId={projectId} onPickChoice={onPickChoice} />
+        <StreamBlockView key={block.id} block={block} chatId={chatId} turnId={turn.id} pointsToCards={pointsToCards} projectId={projectId} onPickChoice={onPickChoice} />
       ))}
       {finished && <MessageFoot persona={speaker.persona} speaker={speaker.name} finishedAtMs={finished.finishedAtMs} onCopy={(at) => void copyText(finished.text, at)} />}
       {error && <StreamNote icon="warning" tone="danger" text={error} />}

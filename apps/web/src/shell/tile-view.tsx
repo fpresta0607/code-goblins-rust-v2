@@ -1,3 +1,4 @@
+import { ArtifactTile } from "./artifact-tile";
 import { BrowserTile } from "./browser-tile";
 import { CommandCenterTile } from "./command-center-tile";
 import { ConnectionsTile } from "./connections-tile";
@@ -19,6 +20,8 @@ export function TileView({ tile }: { tile: Tile }) {
   switch (content.kind) {
     case "goblin":
       return <GoblinTile tileId={tile.id} chatId={content.chatId} />;
+    case "artifact":
+      return <ArtifactTile tileId={tile.id} view={content} />;
     case "crew":
       return <CrewTile tileId={tile.id} />;
     case "command-center":
