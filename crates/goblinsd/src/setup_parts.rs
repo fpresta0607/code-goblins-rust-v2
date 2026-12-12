@@ -1,8 +1,10 @@
-use crate::setup::{Dependency, Prepared, Step, version_of, without_a_terminal};
+use crate::setup::{
+    Dependency, Prepared, Step, should_offer_browser_install, version_of, without_a_terminal,
+};
 use anyhow::Result;
 use goblins_core::{
     agents::{Fetch, HttpsFetch, unpack_tar_gz},
-    browser::CHROMIUM_VARIABLE,
+    browser::{Chromium, InstallStatus},
     herdr::PINNED_VERSION,
     state::StateError,
 };
@@ -22,8 +24,6 @@ pub const HERDR_CORE_URL: &str =
 pub const HERDR_CORE_SHA256: &str =
     "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d";
 pub const NO_PINNED_HERDR_CORE: &str = "Goblins has no pinned Herdr Core with a published checksum for this system: update Code Goblins, then open it again";
-pub const NO_PINNED_BROWSER: &str =
-    "this build carries no pinned browser with a published checksum, so Goblins cannot install one";
 const DOWNLOAD_LIMIT: u64 = 1024 * 1024 * 1024;
 const DOWNLOAD_TIME: Duration = Duration::from_secs(900);
 const UNPACK_TIME: Duration = Duration::from_secs(300);
@@ -48,29 +48,10 @@ impl Pinned {
     }
 }
 
-struct Part {
-    id: &'static str,
-    name: &'static str,
-    folder: &'static str,
-}
-
-const HERDR_CORE: Part = Part {
-    id: "herdr_core",
-    name: "Herdr Core",
-    folder: "herdr-core",
-};
-const BROWSER: Part = Part {
-    id: "browser",
-    name: "the browser",
-    folder: "browser",
-};
-const ALL: [&Part; 2] = [&HERDR_CORE, &BROWSER];
-
 #[derive(Clone)]
 pub struct Parts {
     pub folder: PathBuf,
     pub herdr_core: Option<Pinned>,
-    pub browser: Option<Pinned>,
     pub fetch: Arc<dyn Fetch>,
     pressed: Arc<tokio::sync::Mutex<HashMap<String, Prepared>>>,
 }
@@ -81,25 +62,8 @@ impl std::fmt::Debug for Parts {
             .debug_struct("Parts")
             .field("folder", &self.folder)
             .field("herdr_core", &self.herdr_core)
-            .field("browser", &self.browser)
             .finish_non_exhaustive()
     }
-}
-
-fn spoken(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-fn capitalised(text: &str) -> String {
-    let mut letters = text.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
 }
 
 fn private_folder(path: &Path) -> std::io::Result<()> {
@@ -162,16 +126,10 @@ fn operation(operation_id: &str) -> Result<()> {
 }
 
 impl Parts {
-    pub fn new(
-        folder: PathBuf,
-        herdr_core: Option<Pinned>,
-        browser: Option<Pinned>,
-        fetch: Arc<dyn Fetch>,
-    ) -> Self {
+    pub fn new(folder: PathBuf, herdr_core: Option<Pinned>, fetch: Arc<dyn Fetch>) -> Self {
         Self {
             folder,
             herdr_core,
-            browser,
             fetch,
             pressed: Arc::default(),
         }
@@ -189,138 +147,69 @@ impl Parts {
         Self::new(
             data.join(APP_FOLDER),
             Pinned::herdr_core(),
-            None,
             Arc::new(HttpsFetch),
         )
     }
 
-    fn pinned(&self, part: &Part) -> Option<&Pinned> {
-        if part.id == HERDR_CORE.id {
-            self.herdr_core.as_ref()
-        } else {
-            self.browser.as_ref()
+    pub(super) async fn inspect(&self, mut core: Dependency) -> Dependency {
+        if let Some(pinned) = &self.herdr_core {
+            let program = self
+                .folder
+                .join("herdr-core")
+                .join(&pinned.version)
+                .join(&pinned.program);
+            if program.is_file() {
+                core.installed = version_of(&program).await;
+            }
         }
+        core
     }
 
-    fn program(&self, part: &Part) -> Option<PathBuf> {
-        self.pinned(part).map(|pinned| {
-            self.folder
-                .join(part.folder)
-                .join(&pinned.version)
-                .join(&pinned.program)
+    fn core_download(&self, core: &Dependency) -> Option<&Pinned> {
+        self.herdr_core.as_ref().filter(|pinned| {
+            (!core.found || core.is_current == Some(false))
+                && core.installed.as_deref() != Some(pinned.version.as_str())
         })
     }
 
-    pub fn installed_browser(&self) -> Option<PathBuf> {
-        self.program(&BROWSER).filter(|path| path.is_file())
-    }
-
-    async fn installed(&self, part: &Part) -> Option<String> {
-        let program = self.program(part).filter(|path| path.is_file())?;
-        version_of(&program).await
-    }
-
-    pub async fn look(&self, found: &mut [Dependency], browser: Option<&Path>) {
-        for part in ALL {
-            let installed = self.installed(part).await;
-            let pinned = self.pinned(part).cloned();
-            let Some(dependency) = found.iter_mut().find(|dependency| dependency.id == part.id)
-            else {
-                continue;
-            };
-            dependency.installed = installed;
-            if part.id != BROWSER.id {
-                continue;
-            }
-            match pinned {
-                None if !dependency.found => {
-                    let said = dependency
-                        .detail
-                        .clone()
-                        .unwrap_or_else(|| format!("{CHROMIUM_VARIABLE} is not set"));
-                    dependency.detail = Some(format!("{said}; {NO_PINNED_BROWSER}"));
-                }
-                Some(pinned)
-                    if dependency.found
-                        && browser.is_some_and(|path| path.starts_with(&self.folder)) =>
-                {
-                    dependency.is_current =
-                        Some(dependency.version.as_deref() == Some(pinned.version.as_str()));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn wanted(&self, found: &[Dependency]) -> (Vec<&'static Part>, Vec<&'static Part>, bool) {
-        let mut press = Vec::new();
-        let mut open_again = Vec::new();
-        let mut unpinned_herdr = false;
-        for part in ALL {
-            let Some(dependency) = found.iter().find(|dependency| dependency.id == part.id) else {
-                continue;
-            };
-            if dependency.found && dependency.is_current != Some(false) {
-                continue;
-            }
-            match self.pinned(part) {
-                Some(pinned)
-                    if dependency.installed.as_deref() == Some(pinned.version.as_str()) =>
-                {
-                    open_again.push(part);
-                }
-                Some(_) => press.push(part),
-                None if part.id == HERDR_CORE.id => unpinned_herdr = true,
-                None => {}
-            }
-        }
-        (press, open_again, unpinned_herdr)
-    }
-
-    pub fn plan(&self, found: &[Dependency]) -> Vec<Step> {
-        let (press, open_again, unpinned_herdr) = self.wanted(found);
-        let names =
-            |parts: &[&Part]| spoken(&parts.iter().map(|part| part.name).collect::<Vec<_>>());
+    pub(super) fn plan(&self, core: &Dependency, browser: &InstallStatus) -> Vec<Step> {
         let mut steps = Vec::new();
-        if !press.is_empty() {
-            let updates = press.iter().all(|part| {
-                found
-                    .iter()
-                    .any(|dependency| dependency.id == part.id && dependency.found)
-            });
-            let verb = if updates { "Update" } else { "Install" };
+        let needs_core = self.core_download(core).is_some();
+        let download = match (needs_core, should_offer_browser_install(browser)) {
+            (true, true) => Some((
+                "Install Herdr Core and the browser",
+                vec![core.id, "browser"],
+            )),
+            (true, false) if core.found => Some(("Update Herdr Core", vec![core.id])),
+            (true, false) => Some(("Install Herdr Core", vec![core.id])),
+            (false, true) => Some(("Install the browser", vec!["browser"])),
+            (false, false) => None,
+        };
+        if let Some((title, prepares)) = download {
             steps.push(Step {
                 id: PARTS,
-                title: format!("{verb} {}", names(&press)),
-                prepares: press.iter().map(|part| part.id).collect(),
+                title: title.into(),
+                prepares,
                 needs_administrator: false,
                 by_hand: None,
             });
         }
-        if !open_again.is_empty() {
-            let (verb, them) = if open_again.len() == 1 {
-                ("is", "it")
+        if !needs_core && (!core.found || core.is_current == Some(false)) {
+            let (id, title, detail) = if self.herdr_core.is_some() {
+                (
+                    OPEN_AGAIN,
+                    "Open Code Goblins again",
+                    "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it",
+                )
             } else {
-                ("are", "them")
+                (UPDATE_HERDR_CORE, "Update Herdr Core", NO_PINNED_HERDR_CORE)
             };
             steps.push(Step {
-                id: OPEN_AGAIN,
-                title: "Open Code Goblins again".into(),
-                prepares: open_again.iter().map(|part| part.id).collect(),
+                id,
+                title: title.into(),
+                prepares: vec![core.id],
                 needs_administrator: false,
-                by_hand: Some(format!(
-                    "{} {verb} installed in Goblins's own folder; close Code Goblins and open it again to use {them}",
-                    capitalised(&names(&open_again))
-                )),
-            });
-        }
-        if unpinned_herdr {
-            steps.push(Step {
-                id: UPDATE_HERDR_CORE,
-                title: "Update Herdr Core".into(),
-                prepares: vec![HERDR_CORE.id],
-                needs_administrator: false,
-                by_hand: Some(NO_PINNED_HERDR_CORE.to_owned()),
+                by_hand: Some(detail.into()),
             });
         }
         steps
@@ -329,32 +218,37 @@ impl Parts {
     pub async fn press(
         &self,
         operation_id: &str,
-        mut found: Vec<Dependency>,
-        browser: Option<&Path>,
+        herdr: Dependency,
+        chromium: &Chromium,
     ) -> Result<Prepared> {
         operation(operation_id)?;
         let mut pressed = self.pressed.lock().await;
         if let Some(recorded) = pressed.get(operation_id) {
             return Ok(recorded.clone());
         }
-        self.look(&mut found, browser).await;
-        let (press, _, _) = self.wanted(&found);
-        if press.is_empty() {
+        let core = self.inspect(herdr).await;
+        let download = self.core_download(&core);
+        let needs_browser = should_offer_browser_install(&chromium.status().await);
+        if download.is_none() && !needs_browser {
             return Err(StateError::Conflict(
                 "neither Herdr Core nor the browser is missing or out of date with a pinned download on this machine".into(),
             )
             .into());
         }
         let mut prepared = Prepared::Installed;
-        for part in press {
-            let Some(pinned) = self.pinned(part).cloned() else {
-                continue;
+        if let Some(pinned) = download
+            && let Err(reason) = self.install(operation_id, pinned).await
+        {
+            prepared = Prepared::Failed {
+                reason: format!("Herdr Core was not installed: {reason}"),
             };
-            if let Err(reason) = self.install(operation_id, part, &pinned).await {
+        }
+        if prepared == Prepared::Installed && needs_browser {
+            let status = chromium.install().await;
+            if status != InstallStatus::Ready {
                 prepared = Prepared::Failed {
-                    reason: format!("{} was not installed: {reason}", capitalised(part.name)),
+                    reason: status.detail().to_owned(),
                 };
-                break;
             }
         }
         pressed.insert(operation_id.to_owned(), prepared.clone());
@@ -364,10 +258,9 @@ impl Parts {
     async fn install(
         &self,
         operation_id: &str,
-        part: &Part,
         pinned: &Pinned,
     ) -> std::result::Result<(), String> {
-        let root = self.folder.join(part.folder);
+        let root = self.folder.join("herdr-core");
         let stage = root.join(format!(".stage-{operation_id}"));
         let prepared = removed(&stage)
             .and_then(|()| private_folder(&root))
@@ -376,7 +269,7 @@ impl Parts {
             let _ = removed(&stage);
             return Err(format!("its folder could not be prepared: {error}"));
         }
-        let outcome = self.staged(&root, &stage, part, pinned).await;
+        let outcome = self.staged(&root, &stage, pinned).await;
         let _ = removed(&stage);
         outcome
     }
@@ -385,7 +278,6 @@ impl Parts {
         &self,
         root: &Path,
         stage: &Path,
-        part: &Part,
         pinned: &Pinned,
     ) -> std::result::Result<(), String> {
         let download = stage.join("download.tar.gz");
@@ -426,8 +318,8 @@ impl Parts {
         runnable_copy_no_engine_thread_wrote(stage, &program)
             .await
             .map_err(|error| format!("it could not be made runnable: {error}"))?;
-        checked_version(&program, part, pinned).await?;
-        swap(root, &unpacked, part, pinned).await
+        checked_version(&program, pinned).await?;
+        swap(root, &unpacked, pinned).await
     }
 }
 
@@ -448,27 +340,18 @@ async fn runnable_copy_no_engine_thread_wrote(stage: &Path, program: &Path) -> s
     std::fs::rename(&copy, program)
 }
 
-async fn checked_version(
-    program: &Path,
-    part: &Part,
-    pinned: &Pinned,
-) -> std::result::Result<(), String> {
+async fn checked_version(program: &Path, pinned: &Pinned) -> std::result::Result<(), String> {
     match version_of(program).await {
         Some(version) if version == pinned.version => Ok(()),
         Some(version) => Err(format!(
-            "the new {} reports version {version}, not the pinned {}",
-            part.name, pinned.version
+            "the new Herdr Core reports version {version}, not the pinned {}",
+            pinned.version
         )),
-        None => Err(format!("the new {} did not report a version", part.name)),
+        None => Err("the new Herdr Core did not report a version".into()),
     }
 }
 
-async fn swap(
-    root: &Path,
-    unpacked: &Path,
-    part: &Part,
-    pinned: &Pinned,
-) -> std::result::Result<(), String> {
+async fn swap(root: &Path, unpacked: &Path, pinned: &Pinned) -> std::result::Result<(), String> {
     let target = root.join(&pinned.version);
     let previous = root.join(format!(".previous-{}", pinned.version));
     removed(&previous).map_err(|error| format!("an old copy could not be cleared: {error}"))?;
@@ -487,7 +370,7 @@ async fn swap(
         put_back();
         return Err(format!("it could not be put in place: {error}"));
     }
-    if let Err(reason) = checked_version(&target.join(&pinned.program), part, pinned).await {
+    if let Err(reason) = checked_version(&target.join(&pinned.program), pinned).await {
         put_back();
         return Err(if had {
             format!("{reason}; the previous one was put back")

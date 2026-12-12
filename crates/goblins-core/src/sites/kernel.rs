@@ -39,6 +39,7 @@ pub struct Listener {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Owned {
+    pub inode: u64,
     pub root: usize,
     pub listener: Listener,
 }
@@ -192,6 +193,7 @@ pub fn scan(kernel: &dyn Kernel, roots: &[u32], engine: u32) -> Result<Vec<Owned
             (
                 inode,
                 Owned {
+                    inode: *inode,
                     root,
                     listener: listening[inode],
                 },
@@ -369,6 +371,7 @@ pub(crate) mod tests {
             owned,
             vec![
                 Owned {
+                    inode: 100,
                     root: 0,
                     listener: Listener {
                         ip: "127.0.0.1".parse().unwrap(),
@@ -376,6 +379,7 @@ pub(crate) mod tests {
                     }
                 },
                 Owned {
+                    inode: 200,
                     root: 1,
                     listener: Listener {
                         ip: "127.0.0.1".parse().unwrap(),
