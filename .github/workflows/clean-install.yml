@@ -81,6 +81,13 @@ jobs:
           python3 -I scripts/clean-install.py host "${packages[0]}" "$RUNNER_TEMP/clean-linux.json"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then cp "${packages[0]}" "$RUNNER_TEMP/candidate.deb"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: clean-guest-diagnostics-${{ env.CANDIDATE_SHA }}
+          path: ${{ runner.temp }}/guest-tail.txt
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: github.event_name == 'workflow_dispatch'
         with:
           name: linux-rehearsal
