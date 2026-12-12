@@ -267,10 +267,14 @@ fn supervise(
     offered: &Version,
 ) -> Result<(), String> {
     use goblins_desktop_update::launch;
-    use std::{process::Command, time::Duration};
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
 
     let shell = recorded.shell();
     let mut candidate = Command::new(executable).spawn().ok();
+    let deadline = Instant::now() + Duration::from_secs(120);
     if let Some(window) = app.get_webview_window("workshop") {
         let _ = window.hide();
     }
@@ -291,6 +295,11 @@ fn supervise(
                 .map_err(|error| error.to_string())?
                 .is_none()
         {
+            if Instant::now() >= deadline {
+                return Err(
+                    "Startup has not finished. Check the new window before trying again.".into(),
+                );
+            }
             thread::park_timeout(Duration::from_millis(500));
             continue;
         }
@@ -310,9 +319,10 @@ fn supervise(
             .builds()
             .kept(shell)
             .ok_or("The previous desktop is unavailable")?;
-        Command::new(kept.join("desktop"))
+        let mut previous = Command::new(kept.join("desktop"))
             .spawn()
             .map_err(|error| error.to_string())?;
+        thread::spawn(move || previous.wait());
         return Ok(());
     }
 }

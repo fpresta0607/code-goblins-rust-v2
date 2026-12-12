@@ -453,6 +453,37 @@ mod tests {
     }
 
     #[test]
+    fn the_first_signed_build_can_switch_from_a_runtime_only_backup() {
+        let installed = installed();
+        let old = version("2.0.0-3");
+        let new = version("2.0.0-4");
+        let upgrade = Upgrade::new(old.clone(), new.clone()).unwrap();
+        let kept = installed.builds.keep(&old, &installed.previous).unwrap();
+        assert!(!kept.join("desktop").exists());
+        let pending = Update::Pending {
+            upgrade: upgrade.clone(),
+            preparing: Preparing::Package,
+        };
+        let restarted = after_restart(&pending, &new);
+        let waiting = prepare(&restarted, &new, true, || Ok(new.clone()));
+        assert_eq!(engine_to_stop(&waiting, &new), Some(&old));
+        let switching = prepare(&waiting, &new, false, || unreachable!());
+        let mut machine = Machine::default();
+
+        let (updated, started) = start(
+            &mut machine,
+            &switching,
+            &new,
+            &installed.bundled,
+            &installed.builds,
+        );
+
+        assert_eq!(updated, Update::Switched { upgrade });
+        assert_eq!(started, Ok(installed.bundled));
+        assert_eq!(machine.backed_up, [kept]);
+    }
+
+    #[test]
     fn a_state_copy_that_fails_keeps_the_previous_engine_and_makes_no_switch() {
         let installed = installed();
         let mut machine = Machine {
@@ -528,7 +559,7 @@ mod tests {
         assert!(matches!(returned, Update::Returned { .. }));
         assert_eq!(started, Ok(installed.previous.clone()));
         assert_eq!(machine.backed_up.len(), 1);
-        assert_eq!(machine.restored, [installed.previous.clone()]);
+        assert_eq!(machine.restored, std::slice::from_ref(&installed.previous));
         assert_eq!(machine.launched, [installed.bundled, installed.previous]);
         assert_eq!(fs::read_to_string(copy.join("before")).unwrap(), "original");
     }
