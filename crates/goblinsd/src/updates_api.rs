@@ -13,6 +13,7 @@ use goblins_core::{
     auto_update::UpdatePreferences,
     browser::InstallStatus,
     herdr::PINNED_VERSION,
+    integrations::mcp_registry::pinned_package_version,
     owner_cards::record_updates,
     state::StateError,
     state::now_ms,
@@ -123,18 +124,14 @@ async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     }
     let catalog = control.app.catalog.catalog().await?;
     for server in catalog.document.mcp_servers {
-        let version = server
-            .is_registry_import
-            .then(|| server.label.rsplit_once(' '))
-            .flatten()
-            .map(|(_, version)| version.to_owned());
+        let version = pinned_package_version(&server).map(str::to_owned);
         report.unchecked.push(Unchecked {
             kind: Kind::Connector,
             id: server.id,
             name: server.label,
             part: Part::Program,
             installed_version: version,
-            reason: "No newer version has been verified for this connector".into(),
+            reason: "No update source was supplied with this connector".into(),
         });
     }
     Ok(report)

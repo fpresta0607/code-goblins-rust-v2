@@ -1,4 +1,6 @@
-use goblins_core::integrations::mcp_registry::{MAX_MANIFEST_BYTES, SCHEMA, parse};
+use goblins_core::integrations::mcp_registry::{
+    MAX_MANIFEST_BYTES, SCHEMA, parse, pinned_package_version,
+};
 use serde_json::{Value, json};
 
 fn package(registry: &str, name: &str) -> Value {
@@ -54,6 +56,23 @@ fn only_fixed_launchers_and_exact_packages_reach_the_review() {
         .unwrap()
         .remove("version");
     assert!(review(&image).is_some());
+}
+
+#[test]
+fn the_connector_package_pin_is_independent_of_the_manifest_version_or_label() {
+    let root = tempfile::tempdir().unwrap();
+    for (registry, name) in [
+        ("npm", "@example/weather"),
+        ("pypi", "weather-mcp"),
+        ("oci", "ghcr.io/example/weather"),
+    ] {
+        let document = package(registry, name).to_string();
+        let mut server = parse(&document, root.path().into(), vec![]).unwrap().server;
+        server.label = "Weather 9.9.9".into();
+        assert_eq!(pinned_package_version(&server), Some("2.3.4"));
+        server.is_registry_import = false;
+        assert_eq!(pinned_package_version(&server), None);
+    }
 }
 
 #[test]

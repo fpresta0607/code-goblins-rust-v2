@@ -90,6 +90,30 @@ fn exact(version: &str) -> bool {
     version.len() <= 64 && VERSION.is_match(version)
 }
 
+pub fn pinned_package_version(server: &McpServerDefinition) -> Option<&str> {
+    if !server.is_registry_import {
+        return None;
+    }
+    let McpTransport::Stdio {
+        executable,
+        arguments,
+    } = &server.transport
+    else {
+        return None;
+    };
+    let ArgumentTemplate::Literal { value } = arguments.last()? else {
+        return None;
+    };
+    let separator = match executable.to_str()? {
+        "npx" => "@",
+        "uvx" => "==",
+        "docker" => ":",
+        _ => return None,
+    };
+    let (name, version) = value.rsplit_once(separator)?;
+    (!name.is_empty() && exact(version)).then_some(version)
+}
+
 impl Package {
     fn command(&self) -> Result<(&'static str, Vec<String>)> {
         static NPM: LazyLock<Regex> = LazyLock::new(|| {
