@@ -27,7 +27,7 @@ Exact versions and registry integrity hashes are recorded in `package-lock.json`
 ## V1 animated goblin roster
 
 `src/assets/roster` holds the owner's animated roster, taken from the `assets/v1-animated-goblin-roster` branch of this repository at `584bd85`, package `assets/releases/v1-animated-goblin-roster`.
-The files are copied unmodified from that package.
+The following source files are copied unmodified from that package.
 
 - `portraits/<persona>.png`: 22 still portraits, 192x192, transparent.
 - `animations/<persona>/<state>.webp`: eight animated loops per persona (idle, thinking, working, waiting, done, failed, afk, demon), eight frames each on a 192x192 transparent canvas.
@@ -37,6 +37,9 @@ The files are copied unmodified from that package.
 Nineteen personas come from the V1 crew in `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`, directory `frontend/public/assets`, under its MIT license (`LICENSE.code-goblins`).
 Navigator, Observability and Toolsmith extend that cast and were generated for Code Goblins by the owner.
 The package's sprite sheets and the original V1 sheets stay on the asset branch and are not shipped in the app.
+
+From the original regular, working and afk scenes, `scripts/make_wall_veils.py` derives three 1672x941 daylight palettes (`backgrounds/workshop-<mode>-light.webp`) and six 105x59 contrast masks (`backgrounds/*-veil.png`) under the same MIT license.
+Run the script with NumPy and Pillow to rebuild them and their checksums in `backgrounds/walls.json`.
 
 The owner chose this roster for V2 on December 8, 2026.
 A goblin plays a loop only for a state the controller reports, and reduced-motion preferences show the still portraits.

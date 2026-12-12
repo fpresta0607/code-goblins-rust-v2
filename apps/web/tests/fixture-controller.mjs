@@ -1920,6 +1920,13 @@ export function createFixtureController() {
         else if (url.pathname === "/v2/playbooks" && method === "GET") value = { playbooks: fixture.playbooks };
         else if (url.pathname === "/v2/updates" && method === "GET" && fixture.updates) value = fixture.updates;
         else if (parts[2] === "tasks" && parts[4] === "checks" && parts.length === 5 && method === "GET" && fixture.questChecks.has(parts[3])) value = fixture.questChecks.get(parts[3]);
+        else if (parts[2] === "projects" && parts[4] === "rules" && parts[5] === "decisions" && method === "POST") {
+          const cards = fixture.ownerCards.cards;
+          const index = cards.findIndex((card) => card.kind === "review" && card.sha256 === body.sha256 && card.project_id === parts[3]);
+          assert.ok(index >= 0);
+          cards.splice(index, 1);
+          value = { decision: body };
+        }
         else if (parts[2] === "projects" && parts[4] === "rules" && parts.length === 5 && method === "GET" && fixture.rules.has(parts[3])) value = { rules: fixture.rules.get(parts[3]) };
         else if (parts[2] === "tasks" && parts[4] === "edits" && parts.length === 5 && method === "GET" && fixture.edits.has(decodeURIComponent(parts[3]))) value = fixture.edits.get(decodeURIComponent(parts[3]));
         else if (parts[2] === "git" && fixture.gitHosting) {
@@ -2046,7 +2053,14 @@ export function createFixtureController() {
         else if (url.pathname === "/v2/mobile/devices") value = { origin: null, devices: [] };
         else if (url.pathname === "/v2/questions") value = { questions: [question] };
         else if (url.pathname === "/v2/projects/atlas/questions/release-order/answer") {
-          question.answer = body;
+          if (body.correction !== undefined) {
+            question.corrections ??= [];
+            assert.equal(body.expected_revision, question.corrections.length + 1);
+            question.corrections.push({ revision: body.expected_revision + 1, text: body.correction, created_at_ms: Date.now() });
+          } else {
+            for (const id of body.attachments ?? []) assert.ok(fixture.attachmentUploads.some((upload) => upload.id === id && upload.chat === question.chat_id));
+            question.answer = body.answer ?? body;
+          }
           value = { recorded: true };
         } else if (url.pathname === "/v2/approvals") value = { approvals };
         else if (url.pathname.endsWith("/decide")) {
