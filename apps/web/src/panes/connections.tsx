@@ -1,5 +1,8 @@
 import { useState } from "react";
+import { createConnectionsClient } from "../connections-api";
 import { Icon } from "../Icon";
+import { ownerToken } from "../owner-session";
+import { ConnectorImport } from "../ui/connections/connector-import";
 import { ProviderMark } from "../design-system/provider-mark";
 import type {
   AcpDoctorReport,
@@ -225,6 +228,7 @@ function AcpDirectory({ onSelect }: { onSelect: (agent: AcpListing) => void }) {
 
 export function ConnectionsPane({ view, project }: PaneProps) {
   const { api, catalog, connected, refresh, notify, openProject } = useWorkspace();
+  const [isImporting, setImporting] = useState(false);
   const [state, patch] = useViewState(view.view_id, {
     category: "harnesses" as Category,
     selected: "",
@@ -383,6 +387,25 @@ export function ConnectionsPane({ view, project }: PaneProps) {
       />
     </div>
   );
+  if (isImporting) {
+    return (
+      <section className="pane connections-pane" aria-label="Connections">
+        <div className="ui scroll-pane">
+          <ConnectorImport
+            key={project.id}
+            client={createConnectionsClient(ownerToken())}
+            projects={[project]}
+            onCancel={() => setImporting(false)}
+            onSaved={() => {
+              setImporting(false);
+              refresh();
+              notify("Connection saved.");
+            }}
+          />
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="pane connections-pane" aria-label="Connections">
       <Toolbar>
@@ -406,6 +429,11 @@ export function ConnectionsPane({ view, project }: PaneProps) {
           ))}
         </div>
         <span className="toolbar-spacer" />
+        {state.category === "mcp_servers" && (
+          <button type="button" disabled={busy || !connected || !!item} onClick={() => setImporting(true)}>
+            Import
+          </button>
+        )}
         <IconButton
           icon="plus"
           title="Add connection"

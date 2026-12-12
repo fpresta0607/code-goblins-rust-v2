@@ -117,7 +117,9 @@ try {
   assert.match(sentryMark, /^url\("data:image\/svg\+xml|\.svg"\)$/);
   assert.notEqual(githubMark, sentryMark, "each connector wears its own mark");
   await expect(row("Browser tools").locator(":scope > svg"), "a connector without a mark of its own shows the plug").toHaveCount(1);
-  await tile.getByText("Adding connectors and signing in are not reported yet", { exact: true }).waitFor();
+  await tile.getByText("Signing in is not available yet", { exact: true }).waitFor();
+  const importButton = tile.getByRole("button", { name: "Import", exact: true });
+  await expect(importButton).toBeEnabled();
   await expect(tile.getByRole("button", { name: /add|sign in|install|connect/i })).toHaveCount(0);
   await expect(tile.getByRole("textbox")).toHaveCount(0);
   for (const name of ["Browser tools", "GitHub", "Sentry"]) await expect(row(name)).toHaveAttribute("aria-expanded", "false");
@@ -173,9 +175,69 @@ try {
   await failure.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(failure).toHaveCount(0);
 
-  assert.deepEqual(requests, [], "the Connections tile reads and never writes");
+  assert.deepEqual(requests, [], "browsing connections never writes");
+  const endpoint = "https://weather.example/mcp";
+  const manifest = JSON.stringify({
+    $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    name: "io.example/weather", description: "Weather", version: "1.2.3",
+    remotes: [{ type: "streamable-http", url: endpoint }],
+  });
+  const server = {
+    id: "io-example-weather", label: "io.example/weather 1.2.3", enabled: true, approval_required: true,
+    project_roots: ["/projects/atlas"], environment_id: null, auth_profile_id: null,
+    transport: { kind: "http", url: endpoint }, allowed_tools: ["forecast", "read_alerts"],
+  };
+  const preview = { revision: 1, project_id: "atlas", connector: { server, version: "1.2.3", environment: null } };
+  const imports = [];
+  await page.route(`${origin}/v2/mcp/import`, async (route) => {
+    const body = route.request().postDataJSON();
+    imports.push(body);
+    if (body.confirm) catalog.document.mcp_servers.push(server);
+    await route.fulfill({ json: body.confirm ? { saved: true } : { review: preview } });
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await importButton.click();
+  const reviewButton = tile.getByRole("button", { name: "Review", exact: true });
+  await expect(reviewButton).toBeDisabled();
+  await tile.getByRole("button", { name: "Project: Atlas", exact: true }).click();
+  const file = tile.locator('input[type="file"]');
+  await file.setInputFiles({ name: "server.json", mimeType: "application/json", buffer: Buffer.alloc(65537) });
+  await reviewButton.click();
+  await expect(tile.getByRole("alert")).toContainText("64 KiB");
+  assert.deepEqual(imports, []);
+  await file.setInputFiles({ name: "server.json", mimeType: "application/json", buffer: Buffer.from(manifest) });
+  await tile.getByRole("textbox", { name: "Allowed tools" }).fill("forecast, read_alerts");
+  await page.keyboard.press("Tab");
+  await expect(reviewButton).toBeFocused();
+  await page.keyboard.press("Enter");
+  const confirm = tile.getByRole("button", { name: "Confirm import", exact: true });
+  await expect(confirm).toBeVisible();
+  const expected = { project_id: "atlas", manifest, allowed_tools: server.allowed_tools };
+  assert.deepEqual(imports, [expected]);
+  assert.ok(!catalog.document.mcp_servers.includes(server));
+  for (const [name, value] of [["Endpoint", endpoint], ["Connector", server.label], ["Allowed tools", "forecast, read_alerts"]]) {
+    await expect(tile.getByRole("group", { name, exact: true })).toContainText(value);
+  }
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    for (const [label, viewport] of [["desktop", DESKTOP], ["narrow", { width: 980, height: 800 }]]) {
+      await page.setViewportSize(viewport);
+      await confirm.focus();
+      await settle();
+      for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], rule);
+      assert.deepEqual(await page.evaluate(outsideViewport), []);
+      if (output) await page.screenshot({ path: path.join(output, `import-${theme}-${label}.png`) });
+    }
+  }
+  await confirm.click();
+  await expect(row("io.example/weather")).toContainText("2 tools");
+  assert.deepEqual(imports, [expected, { ...expected, confirm: preview }]);
+  assert.deepEqual(requests, [], "import never requests an installation or tool call");
+  await page.setViewportSize(PHONE);
+  await expect(crew).toHaveCount(0);
+  await expect(importButton).toHaveCount(0);
   assert.deepEqual(errors, []);
-  console.log("Connections browser check passed against the fixture controller: launcher, each connector with its mark, tool count and state, a row opened to its facts with sign-in standing out, its tools and calls in words each ending in a named state mark or word, a waiting call opening the Command Center, adding and signing in not reported yet, live state, a failed read, nothing written, both themes at desktop and phone width.");
+  console.log("Connections passed in both themes with calls, approvals, offline state and reviewed desktop import.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

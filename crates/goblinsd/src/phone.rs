@@ -251,6 +251,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("GET", "/v2/context/search", Reach::Phone),
     ("GET", "/v2/catalog", Reach::Phone),
     ("POST", "/v2/catalog", Reach::Denied),
+    ("POST", "/v2/mcp/import", Reach::Denied),
     ("POST", "/v2/route", Reach::Phone),
     ("GET", "/v2/dispatch/quotas", Reach::Phone),
     ("GET", "/v2/chats", Reach::Phone),

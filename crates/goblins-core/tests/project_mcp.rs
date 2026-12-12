@@ -1026,3 +1026,37 @@ async fn an_approval_names_its_decider_before_the_tool_runs() {
     assert_eq!(while_the_tool_runs, Some(phone));
     assert_eq!(decided.state, "complete");
 }
+
+#[tokio::test]
+async fn mcp_handshake_does_not_follow_a_redirect_to_another_host() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let fixture = Fixture::new().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let destination = target.local_addr().unwrap();
+    let mut catalog = fixture.catalog.catalog().await.unwrap();
+    catalog.document.mcp_servers.push(serde_json::from_value(json!({
+        "id":"remote","label":"Remote","enabled":true,
+        "transport":{"kind":"http","url":format!("http://localhost:{}/mcp", origin.local_addr().unwrap().port())}
+    })).unwrap());
+    fixture
+        .catalog
+        .replace(catalog.revision, catalog.document)
+        .await
+        .unwrap();
+    let redirect = tokio::spawn(async move {
+        let (mut socket, _) = origin.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let size = socket.read(&mut request).await.unwrap();
+        assert!(request[..size].starts_with(b"POST /mcp"));
+        socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/mcp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    });
+
+    tokio::select! {
+        result = fixture.mcp.tools("project", "remote") => assert!(result.is_err()),
+        _ = target.accept() => panic!("MCP followed a redirect"),
+    }
+    redirect.await.unwrap();
+}

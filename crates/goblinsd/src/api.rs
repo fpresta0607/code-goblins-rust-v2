@@ -27,7 +27,7 @@ use goblins_core::{
     decided_by::{self, Client, Decision},
     gates::{CommitRequest, MergeRequest, RunGate, SaveFile, ShipRequest},
     harness::{QueueAction, TakeoverRequest, TurnRequest},
-    integrations::{CatalogDocument, RouteRequest},
+    integrations::{CatalogDocument, IntegrationError, RouteRequest, mcp_registry},
     mcp::McpCallRequest,
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
     projects::{AddNote, NoteWriter, RegisterProject, WriteContext},
@@ -206,6 +206,10 @@ pub fn routes() -> Router<Control> {
         )
         .route("/v2/context/search", get(search_context))
         .route("/v2/catalog", get(catalog).post(replace_catalog))
+        .route(
+            "/v2/mcp/import",
+            post(import_mcp).layer(DefaultBodyLimit::max(4 * mcp_registry::MAX_MANIFEST_BYTES)),
+        )
         .route("/v2/route", post(route))
         .route("/v2/dispatch/quotas", get(dispatch_quotas))
         .route("/v2/chats", get(chats).post(create_chat))
@@ -1242,6 +1246,46 @@ async fn replace_catalog(
     c.app.mcp.disconnect_all().await;
     Ok(Json(serde_json::to_value(snapshot)?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportMcp {
+    project_id: String,
+    manifest: String,
+    allowed_tools: Vec<String>,
+    confirm: Option<Value>,
+}
+
+async fn import_mcp(
+    State(c): State<Control>,
+    Json(request): Json<ImportMcp>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Importing a connector").await?;
+    let project = c.app.projects.get(&request.project_id).await?;
+    let import = mcp_registry::parse(&request.manifest, project.cwd, request.allowed_tools)?;
+    let snapshot = c.app.catalog.catalog().await?;
+    let review =
+        json!({"revision": snapshot.revision, "project_id": project.id, "connector": import});
+    let mut document = snapshot.document;
+    document.mcp_servers.push(import.server);
+    document.environments.extend(import.environment);
+    let Some(confirmed) = request.confirm else {
+        goblins_core::integrations::validate_catalog_document(&mut document)?;
+        return Ok(Json(json!({"review": review})));
+    };
+    if confirmed != review {
+        return Err(IntegrationError::Conflict.into());
+    }
+    let _ = replace_catalog(
+        State(c),
+        Json(CatalogWrite {
+            expected_revision: snapshot.revision,
+            document,
+        }),
+    )
+    .await?;
+    Ok(Json(json!({"saved": true})))
+}
+
 async fn route(State(c): State<Control>, Json(r): Json<RouteRequest>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(c.app.catalog.route(&r).await?)?))
 }
