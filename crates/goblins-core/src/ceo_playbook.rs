@@ -4,6 +4,7 @@
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const REVISION: &str = "v2-ceo-playbook-7";
 const SOURCE: &str =
@@ -88,7 +89,7 @@ const PROCEDURES: &[Procedure] = &[
 
 /// A topic-free call is a small discovery index. A topic call returns one
 /// procedure with its pinned source and content version, not an entire prompt.
-pub(crate) fn read(topic: Option<&str>) -> Result<Value> {
+pub fn read(topic: Option<&str>) -> Result<Value> {
     match topic {
         None => Ok(json!({
             "version": REVISION,
@@ -106,6 +107,7 @@ pub(crate) fn read(topic: Option<&str>) -> Result<Value> {
                 "topic": procedure.name,
                 "source": format!("{SOURCE}/{}", procedure.source),
                 "guidance": procedure.guidance,
+                "sha256": hex::encode(Sha256::digest(procedure.guidance)),
                 "authority": "guidance_only"
             }))
         }

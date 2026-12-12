@@ -1,0 +1,174 @@
+{
+  "upstream": "https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8",
+  "load_map": "docs/load-map.md",
+  "procedures": [
+    {
+      "name": "ceo-afk",
+      "entry": "ceo-afk",
+      "source": "docs/contract/afk.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "823712f855f2b73e4567d2cdafcc5479a87c6596b0768cd63639c513abb4b00f"
+    },
+    {
+      "name": "ceo-authentication",
+      "entry": "ceo-authentication",
+      "source": "docs/contract/authentication.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "431ffeaf2f383ba2779f37a57d3a9f84af8043892a95b7fe7a26b7d62b062eaa"
+    },
+    {
+      "name": "ceo-decisions",
+      "entry": "ceo-decisions",
+      "source": "docs/contract/decisions.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "a1883aba8090c033e374190f497217be389335a033b0184d539bd730e1840624"
+    },
+    {
+      "name": "ceo-delivery",
+      "entry": "ceo-delivery",
+      "source": "docs/contract/delivery.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "18a728550dc80cd1b119a67b92a2af00d7017c3ce5fbe8edae6ba8492e0997fb"
+    },
+    {
+      "name": "ceo-dispatch",
+      "entry": "ceo-dispatch",
+      "source": "docs/contract/dispatch.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "58e20682f1386db3ebde05d7f76764033d3f21c9566886147460e2c8a5970de6"
+    },
+    {
+      "name": "ceo-home",
+      "entry": "ceo-home",
+      "source": "docs/contract/home.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "e3e01436ffdfe3627f077aaf7baad8a85ef4ce4ebe433218ad6dedbe1f0cb426"
+    },
+    {
+      "name": "ceo-root-issues",
+      "entry": "ceo-root-issues",
+      "source": "docs/contract/root-issues.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "0d847c1a65014ae78ea73a9ce1ac47526025134815fdb79950fe4510fb2b613a"
+    },
+    {
+      "name": "ceo-services",
+      "entry": "ceo-services",
+      "source": "docs/contract/services.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "f734e5b3fc201ef9c46c919b2a72c8928f7ea73084a91e5bdca6fe9a1a6b5df0"
+    },
+    {
+      "name": "ceo-supervision",
+      "entry": "ceo-supervision",
+      "source": "docs/contract/supervision.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "43c7d17d219cf8242c0445e6e33b973ad3764bc902607b46b0ccc310da617ef8"
+    },
+    {
+      "name": "ceo-worktrees",
+      "entry": "ceo-worktrees",
+      "source": "docs/contract/worktrees.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "8f122ff852d5d0a19f352396929dc4425a2fdc8ef58e67dacaaff18b6d99d4de"
+    },
+    {
+      "name": "smart-routing",
+      "entry": "v2-smart-routing",
+      "source": ".agents/skills/smart-routing/SKILL.md",
+      "stages": [
+        "plan"
+      ],
+      "sha256": "f87aa60cb060f62324c5685854dc74328fe772195c7a49d2a59dbcfa2e963a64"
+    },
+    {
+      "name": "stow",
+      "entry": "v2-context-stow",
+      "source": ".agents/skills/stow/SKILL.md",
+      "stages": [
+        "implement",
+        "repair"
+      ],
+      "sha256": "133af8a0af34fe5b9e5fb867357a6695d1f2518411fbb419710a5f62abfb1d1f"
+    },
+    {
+      "name": "project-check",
+      "entry": "project-check",
+      "source": ".agents/skills/project-check/SKILL.md",
+      "stages": [
+        "plan"
+      ],
+      "sha256": "f6b9d227007e3c701c354e724d73b7c358f867ab03dee67b8732b57a622379eb"
+    },
+    {
+      "name": "self-review",
+      "entry": "v2-self-review",
+      "source": ".agents/skills/self-review/SKILL.md",
+      "stages": [
+        "implement",
+        "repair"
+      ],
+      "sha256": "768fc35c802fbc746f9e97955c4b265622e70bd6cac0cbc01e78619a4aea4dc7"
+    },
+    {
+      "name": "design-method",
+      "entry": "v2-design-method",
+      "source": ".agents/skills/design-method/SKILL.md",
+      "stages": [
+        "plan",
+        "implement",
+        "repair"
+      ],
+      "sha256": "06e8b0d283f937daa2ccf10eba0f940452dfd4032a7bd8075f014afd132cf206"
+    },
+    {
+      "name": "reverse-engineer-site",
+      "entry": "v2-reverse-engineer-site",
+      "source": ".agents/skills/reverse-engineer-site/SKILL.md",
+      "stages": [
+        "plan",
+        "implement"
+      ],
+      "sha256": "b1a46654cb4e9b74e20d356cbc223862fc77914467e739948c50b3cedcd193f6"
+    },
+    {
+      "name": "lavish",
+      "entry": "lavish",
+      "source": ".agents/skills/lavish/SKILL.md",
+      "stages": [
+        "ceo"
+      ],
+      "sha256": "8047f75860861bf7827bb3a23887da709c0b0082b81fe1c9ede2893dc046e3e0"
+    },
+    {
+      "name": "step-card",
+      "entry": "v2-owner-step",
+      "source": ".agents/skills/step-card/SKILL.md",
+      "stages": [
+        "implement",
+        "repair"
+      ],
+      "sha256": "5823f2fa9ab441dc3b3729342f016ba5091f884b1f3993bc639803c8aa9f8739"
+    }
+  ]
+}

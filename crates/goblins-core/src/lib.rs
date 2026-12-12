@@ -8,6 +8,7 @@ pub mod away;
 pub mod backup;
 pub mod browser;
 mod ceo_playbook;
+pub use ceo_playbook::read as read_ceo_procedure;
 pub mod ceo_wake;
 pub mod child_process;
 pub mod classification;
