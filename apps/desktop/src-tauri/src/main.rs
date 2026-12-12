@@ -2,6 +2,7 @@
 //! in goblinsd. A window close is not an engine shutdown.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app_update;
+mod attachment_drop;
 mod connection;
 mod dialog;
 mod edit_menu;
@@ -54,6 +55,7 @@ use crate::{
 };
 
 struct Shell {
+    selection: Mutex<Option<attachment_drop::Selection>>,
     engine: Arc<engine::Engine>,
     origin: Arc<Mutex<Option<Url>>>,
     opening: Arc<Mutex<Option<Url>>>,
@@ -461,7 +463,10 @@ fn main() {
         serve_page(context.app_handle(), request.uri().path())
     });
     builder
-        .invoke_handler(tauri::generate_handler![project_file::open_project_file])
+        .invoke_handler(tauri::generate_handler![
+            project_file::open_project_file,
+            attachment_drop::take_attachment_drop
+        ])
         .setup(|app| {
             let resources = app.path().resource_dir()?;
             let local_data = app.path().app_local_data_dir()?;
@@ -486,6 +491,7 @@ fn main() {
             let shell_opening = opening.clone();
             let proving = engine.clone();
             app.manage(Shell {
+                selection: Mutex::new(None),
                 engine: engine.clone(),
                 origin,
                 opening,
@@ -644,6 +650,13 @@ fn main() {
                 .is_some_and(|shell| shell.keeps_in_tray.load(Ordering::Acquire));
             hide_on_close(app, &event, is_in_tray);
             match event {
+                RunEvent::WindowEvent {
+                    label,
+                    event: WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }),
+                    ..
+                } if label == "workshop" => {
+                    attachment_drop::offer(app, paths, position.x, position.y)
+                }
                 RunEvent::WindowEvent {
                     event: WindowEvent::CloseRequested { api, .. },
                     ..

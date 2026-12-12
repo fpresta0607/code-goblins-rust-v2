@@ -563,29 +563,31 @@ try {
   });
   await pipField.dispatchEvent("drop", { dataTransfer: tooLarge });
   await pipTile.getByRole("alert").getByText("Not added: a file is at most 20 MiB", { exact: true }).waitFor();
-  const refuseFolder = () => pipField.evaluate((field) => {
-    const data = new DataTransfer();
-    data.items.add(new File(["plain"], "plain.txt"));
-    data.items.add(new File([], "src"));
-    const original = DataTransferItem.prototype.webkitGetAsEntry;
-    try {
-      DataTransferItem.prototype.webkitGetAsEntry = function () {
-        if (this.getAsFile()?.name !== "src") return null;
-        return { isDirectory: true, isFile: false, createReader: () => { throw new Error("untrusted tree opened"); } };
-      };
-      field.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
-    } finally {
-      DataTransferItem.prototype.webkitGetAsEntry = original;
-    }
-  });
-  await refuseFolder();
-  await expect(pipTile.getByRole("alert")).toContainText("This browser cannot check folder links");
+  const refuseFolder = async (label) => {
+    if (label === "phone") return;
+    const pane = label === "pane" ? page : pipTile;
+    await pane.getByRole("textbox", { name: "Message Builder", exact: true }).evaluate((field) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["plain"], "plain.txt"));
+      data.items.add(new File([], "src"));
+      const original = DataTransferItem.prototype.webkitGetAsEntry;
+      try {
+        DataTransferItem.prototype.webkitGetAsEntry = function () {
+          if (this.getAsFile()?.name !== "src") return null;
+          return { isDirectory: true, isFile: false, createReader: () => { throw new Error("untrusted tree opened"); } };
+        };
+        field.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+      } finally {
+        DataTransferItem.prototype.webkitGetAsEntry = original;
+      }
+    });
+    await expect(pane.getByRole("alert")).toContainText("This browser cannot check folder links");
+  };
+  await refuseFolder("desktop");
   await expect(attached).toHaveCount(4);
   assert.equal(fixture.attachmentUploads.length, uploadsBeforeRefusals, "a refused selection is never uploaded");
   await page.mouse.move(0, 0);
-  await review("folder-refused", async (label) => {
-    if (label === "desktop") await refuseFolder();
-  });
+  await review("folder-refused", refuseFolder);
   await reviewPhonePane("folder-refused", refuseFolder);
   assert.equal(fixture.attachmentUploads.length, uploadsBeforeRefusals);
   pipChat.live_steering.available = true;

@@ -25,6 +25,7 @@ pub fn capability(page: &Url) -> CapabilityBuilder {
         .window("workshop")
         .local(false)
         .remote(origin.clone())
+        .permission_scoped("allow-take-attachment-drop", vec![origin.clone()], vec![])
         .permission_scoped("allow-open-project-file", vec![origin], vec![])
 }
 

@@ -2,3 +2,8 @@
 identifier = "allow-open-project-file"
 description = "Open a registered project file from the workshop."
 commands.allow = ["open_project_file"]
+
+[[permission]]
+identifier = "allow-take-attachment-drop"
+description = "Collect a single native drop in the connected workshop."
+commands.allow = ["take_attachment_drop"]
