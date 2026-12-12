@@ -307,7 +307,7 @@ try {
   await expect(stage("Review")).toHaveAttribute("aria-current", "true");
   await expect(linesInto("Review").first()).toHaveAttribute("data-reached", "true");
   await expect(linesInto("Test").first()).toHaveAttribute("data-reached", "false");
-  await expect(map.locator("i.stage-line").first()).toHaveCSS("transition-duration", "0.18s");
+  await expect(map.locator("i.stage-line").first()).toHaveCSS("transition-duration", "0s");
 
   await expect(stage("Review")).toHaveAccessibleName(/^Review .*Moss the reviewer/);
   await expect(stage("Plan")).toHaveAccessibleName(/Iris the planner/);
@@ -361,6 +361,7 @@ try {
   await testChecks.getByText("receipt-acceptance-tests", { exact: true }).waitFor();
   await expect(testChecks).toContainText("1 failed, 1 not run");
   await expect(testChecks.getByText("To be run by the tester", { exact: true })).toBeVisible();
+  await expect(testChecks.locator("i.stage-rail").first()).toHaveCSS("transition-duration", "0s");
   assert.deepEqual(
     await testChecks.locator("i.stage-rail").evaluateAll((rails) => rails.map((rail) => rail.dataset.reached)),
     ["true", "false", "false"],
