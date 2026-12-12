@@ -14,6 +14,8 @@ mod programs;
 mod routing;
 mod sandbox;
 mod sign_in;
+#[path = "../support/mod.rs"]
+mod support;
 mod update;
 
 use goblins_core::{
@@ -160,6 +162,7 @@ fn acp_support() -> RuntimeSupport {
 /// Serves named local files in place of the network, and remembers what was asked.
 #[derive(Default)]
 struct LocalFetch {
+    archive_started: tokio::sync::Notify,
     documents: Mutex<BTreeMap<String, PathBuf>>,
     requests: Mutex<Vec<String>>,
 }
@@ -168,6 +171,10 @@ impl Fetch for LocalFetch {
     fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, limit: u64) -> FetchFuture<'a> {
         Box::pin(async move {
             self.requests.lock().unwrap().push(url.to_owned());
+            if url == ARCHIVE_URL && !self.documents.lock().unwrap().contains_key(url) {
+                self.archive_started.notify_one();
+                std::future::pending::<()>().await;
+            }
             let source = self.documents.lock().unwrap().get(url).cloned();
             let source = source.ok_or_else(|| anyhow::anyhow!("fixture network is offline"))?;
             anyhow::ensure!(
@@ -243,8 +250,7 @@ impl Fixture {
             ("npm", fake_npm(Some(&channel))),
             ("hc", script(FAKE_HERDR)),
         ] {
-            fs::write(tools.join(name), source).unwrap();
-            fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+            support::write_executable(&tools.join(name), source, "700");
         }
         let clock = Arc::new(TestClock(AtomicI64::new(CLOCK_START_MS)));
         let sessions = SessionService::open_with_clock(
@@ -414,12 +420,11 @@ impl Fixture {
 
     async fn restart_without_sandbox(&self) -> Arc<AgentService> {
         let refusing = self.path("tools/bwrap");
-        fs::write(
+        support::write_executable(
             &refusing,
             "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n",
-        )
-        .unwrap();
-        fs::set_permissions(&refusing, fs::Permissions::from_mode(0o700)).unwrap();
+            "700",
+        );
         let chats = ChatService::open(
             self.sessions.clone(),
             self.path("tools/npm"),
@@ -566,12 +571,11 @@ impl Fixture {
         let payload = self.path("payload");
         fs::create_dir_all(payload.join("bin")).unwrap();
         let program = payload.join("bin/fixture-agent");
-        fs::write(
+        support::write_executable(
             &program,
             format!("#!/usr/bin/python3\n{}", script(FAKE_AGENT)),
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            "755",
+        );
         let archive = self.path("agent.tar.gz");
         let packed = std::process::Command::new("tar")
             .arg("-czf")

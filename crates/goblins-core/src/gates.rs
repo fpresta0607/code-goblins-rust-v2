@@ -60,7 +60,7 @@ use crate::{
     harness::{ChatService, run_product_command},
     projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
-    session::{SessionService, SessionStartRequest},
+    session::{SessionError, SessionService, SessionStartRequest},
     state::{Schema, StateError, StateStore, now_ms},
     tasks::MAX_PRODUCT_STREAM,
     workspace::{self, Repo, WorkspaceFingerprint},
@@ -366,7 +366,11 @@ impl GateService {
             cancel_operation: None,
             product_folders,
         };
-        self.save(&stored).await?; // Durable intent before enqueue; restart can finish it.
+        {
+            let _admission = self.sessions.hold_admission().await;
+            self.sessions.ensure_accepting()?;
+            self.save(&stored).await?; // Durable intent before enqueue; restart can finish it.
+        }
         self.sessions.start(stored.request.clone()).await?;
         stored.record.status = "queued".into();
         self.save(&stored).await?;
@@ -382,6 +386,9 @@ impl GateService {
             .await?
         {
             if let Err(error) = self.advance_gate(&mut gate).await {
+                if matches!(error.downcast_ref::<SessionError>(), Some(SessionError::Stopping)) {
+                    return Ok(());
+                }
                 gate.record.status = "uncertain".into();
                 gate.record.error = Some(format!(
                     "verification could not be reconciled; inspect this gate before another invocation: {error}"

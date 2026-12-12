@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use goblins_core::{
     computer::{ComputerService, MouseButton, ScreenAction},
     harness::{Sandbox, SandboxStatus},
@@ -95,8 +97,7 @@ impl Fixture {
             .await
             .unwrap();
         let script = root.path().join("stand-in-screen");
-        fs::write(&script, STAND_IN_SCREEN).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&script, STAND_IN_SCREEN, "700");
         let sandbox = Sandbox::start(Path::new("bwrap"), root.path().join("home")).await;
         assert_eq!(sandbox.status(), &SandboxStatus::Ready);
         let screens = ScreenService::new(
@@ -404,6 +405,7 @@ async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answ
 
     acting.abort();
     let dropped = acting.await;
+    let is_tracked = !f.store.tasks.is_empty();
     let screen = f.screens.running("quest-1").await.unwrap();
     let mut take = std::pin::pin!(screen.driving.take());
     let is_taken_early = take
@@ -421,6 +423,11 @@ async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answ
         .await
         .unwrap();
     take.await.unwrap();
+    assert!(is_tracked);
+    f.store.tasks.close();
+    tokio::time::timeout(std::time::Duration::from_secs(5), f.store.tasks.wait())
+        .await
+        .unwrap();
     let resolved = f
         .computer
         .record("quest-1", "gated")

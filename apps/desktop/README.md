@@ -7,7 +7,12 @@ The window shows one line per step, then Home, or the reason and the one action 
 The Workshop menu reconnects, restarts the UI, and quits without signalling Herdr.
 On Linux and macOS quitting never stops the controller.
 On Windows the controller runs inside WSL2, and quitting stops one the shell installed when it has no running or queued job.
-A missing or unverified connection record never grants access to another service. Only the verified loopback origin and the packaged disconnected screen can be navigated; no remote Tauri IPC capabilities or custom invoke handlers are installed.
+A missing or unverified connection record never grants access to another service.
+Only the verified loopback origin and the packaged disconnected screen can be navigated.
+The workshop grants the file command to the verified engine origin.
+Open in editor and Show in folder pass the resolved project file path to the system text editor or file manager.
+On Windows the shell resolves links and checks the project boundary inside WSL before mapping the result to a Windows path.
+These applications open a path by name, so a process with write access could still replace the resolved file or one of its parent directories before the application opens it.
 A link or navigation to an https address of another machine, without a user name or password, opens in the system browser; every other address is refused.
 The shell grants the microphone only to the verified engine's page, and leaves every other permission request to the webview.
 On macOS the menu bar has an Edit menu, and the released app is signed with the audio input entitlement.

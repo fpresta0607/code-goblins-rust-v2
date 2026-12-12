@@ -1,4 +1,4 @@
-use super::card_words;
+use super::{Card, card_words};
 use crate::{
     checking::CheckingTier,
     tasks::{TaskRecord, TaskState, TaskStepKind, TaskStepState},
@@ -7,15 +7,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum QuestStop {
-    BudgetSpent,
-    MissingAcceptanceChecks,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct QuestCard {
-    kind: QuestStop,
+pub struct BudgetCard {
     pub id: String,
     pub task_id: String,
     pub project_id: String,
@@ -37,32 +29,17 @@ fn why(tier: Option<CheckingTier>, repairs: u32) -> String {
     )
 }
 
-pub fn quest_cards(tasks: &[TaskRecord]) -> Vec<QuestCard> {
-    let mut cards: Vec<QuestCard> = tasks
+pub fn quest_cards(tasks: &[TaskRecord]) -> Vec<Card> {
+    let mut stopped: Vec<_> = tasks
         .iter()
         .filter(|task| task.state == TaskState::NeedsAttention)
+        .collect();
+    stopped.sort_by_key(|task| (task.updated_at_ms, &task.id));
+    stopped
+        .into_iter()
         .filter_map(|task| {
             let tier = task.checking.as_ref().map(|checking| checking.tier);
-            let (kind, prefix, why) = if task.is_budget_spent {
-                (
-                    QuestStop::BudgetSpent,
-                    "budget",
-                    why(tier, task.repairs_used),
-                )
-            } else if let Some(step) = task.steps.last()
-                && step.kind == TaskStepKind::Plan
-                && step.state == TaskStepState::Failed
-            {
-                (
-                    QuestStop::MissingAcceptanceChecks,
-                    "plan",
-                    task.waiting_reason.clone()?,
-                )
-            } else {
-                return None;
-            };
-            Some(QuestCard {
-                kind,
+            let card = |prefix: &str, why| BudgetCard {
                 id: format!(
                     "{prefix}-{}",
                     &hex::encode(Sha256::digest(task.id.as_bytes()))[..32]
@@ -74,15 +51,25 @@ pub fn quest_cards(tasks: &[TaskRecord]) -> Vec<QuestCard> {
                 repairs: task.repairs_used,
                 why,
                 created_at_ms: task.updated_at_ms,
-            })
+            };
+            if task.is_budget_spent {
+                Some(Card::BudgetSpent(card(
+                    "budget",
+                    why(tier, task.repairs_used),
+                )))
+            } else if let Some(step) = task.steps.last()
+                && step.kind == TaskStepKind::Plan
+                && step.state == TaskStepState::Failed
+            {
+                Some(Card::MissingAcceptanceChecks(card(
+                    "plan",
+                    task.waiting_reason.clone()?,
+                )))
+            } else {
+                None
+            }
         })
-        .collect();
-    cards.sort_by(|a, b| {
-        a.created_at_ms
-            .cmp(&b.created_at_ms)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    cards
+        .collect()
 }
 
 #[cfg(test)]
@@ -127,7 +114,10 @@ mod tests {
         let mut record = task("fix", "needs_attention", true, 5);
         record.repairs_used = 1;
 
-        let [card] = quest_cards(&[record]).try_into().unwrap();
+        let cards = quest_cards(&[record]);
+        let [Card::BudgetSpent(card)] = cards.as_slice() else {
+            panic!("{cards:?}");
+        };
 
         assert_eq!(
             card.why,
@@ -157,13 +147,11 @@ mod tests {
 
         let cards = quest_cards(&tasks);
 
-        assert_eq!(
-            cards
-                .iter()
-                .map(|card| card.task_id.as_str())
-                .collect::<Vec<_>>(),
-            ["first", "later"]
-        );
-        assert_ne!(cards[0].id, cards[1].id);
+        let [Card::BudgetSpent(first), Card::BudgetSpent(last)] = cards.as_slice() else {
+            panic!("{cards:?}");
+        };
+        assert_eq!(first.task_id, "first");
+        assert_eq!(last.task_id, "later");
+        assert_ne!(first.id, last.id);
     }
 }

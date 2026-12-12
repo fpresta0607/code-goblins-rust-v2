@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -23,7 +25,6 @@ use std::{
     collections::VecDeque,
     fs,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
     path::Path,
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
@@ -79,8 +80,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
-        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
-        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&tools.join("hc"), PEER.replace("\r\n", "\n"), "700");
         let service = SessionService::open(
             &root.path().join("state"),
             &tools.join("hc"),
@@ -270,9 +270,36 @@ async fn a_pull_request_page_opens_by_project_and_number() {
 
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(read["page"]["body"], "Streams it.");
+    assert_eq!(read["page"]["deploy_url"], Value::Null);
     assert_eq!(read["page"]["row"]["quest"], "export");
     assert_eq!(read["page"]["diff"], "diff --git a/x b/x\n");
     assert_eq!(read["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_pull_request_file_must_match_the_reviewed_head() {
+    let reply = json!({"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{
+        "oid":"a".repeat(40), "file":{"object":{"isBinary":false,"isTruncated":false,"text":"source"}}
+    }}]}}}}}).to_string();
+    let gh = FakeGh::answering(vec![Ok(reply.clone()), Ok(reply)]);
+    let fixture = Fixture::new(gh.clone()).await;
+    let route = "/v2/git/pull-requests/atlas/7/file?path=src/export.rs&head=";
+
+    let (status, file) = fixture
+        .call("GET", &format!("{route}{}", "a".repeat(40)))
+        .await;
+    let (stale, _) = fixture
+        .call("GET", &format!("{route}{}", "b".repeat(40)))
+        .await;
+    let (outside, _) = fixture
+        .call("GET", "/v2/git/pull-requests/atlas/7/file?path=../x&head=x")
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{file}");
+    assert_eq!(file["content"], "source");
+    assert_eq!(stale, StatusCode::BAD_REQUEST);
+    assert_eq!(outside, StatusCode::BAD_REQUEST);
+    assert_eq!(gh.calls(), 2);
 }
 
 #[tokio::test]

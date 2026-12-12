@@ -295,6 +295,100 @@ try {
   await usage.waitFor();
   assert.deepEqual({ pip: await pip.boundingBox(), center: await center.boundingBox(), usage: await usage.boundingBox() }, before, "the swapped layout holds across a reload");
 
+  const localTiles = await page.evaluate(() => localStorage.getItem("goblins-tiles"));
+  assert.equal(await page.evaluate(() => localStorage.getItem("goblins-drafts")), null, "drafts are never written to browser storage");
+  await expect.poll(() => fixture.uiState.get("goblins-tiles") ?? null, { message: "the engine keeps the layout" }).toBe(localTiles);
+  await expect.poll(() => JSON.stringify(fixture.keptEntries("draft.")), { message: "the engine keeps the drafts, one entry for each chat" }).toContain(DRAFT);
+  const nextPort = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
+  nextPort.on("pageerror", (error) => errors.push(error.message));
+  await nextPort.addInitScript(() => {
+    const request = window.fetch;
+    window.fetch = (path, options) => {
+      if (path === "/v2/ui-state" && options?.keepalive && options.body.includes("Final words")) {
+        sessionStorage.setItem("final-sequence", String(JSON.parse(options.body).sequence));
+      }
+      return request(path, options);
+    };
+  });
+  await fixture.install(nextPort);
+  await nextPort.goto(origin);
+  const nextPip = nextPort.getByRole("region", { name: "Login tests", exact: true });
+  await nextPip.getByText(PIP_LINE, { exact: true }).waitFor();
+  await expect(nextPip.getByRole("textbox", { name: "Message Pip", exact: true }), "the draft is back on the next origin").toHaveValue(DRAFT);
+  const held = Promise.withResolvers();
+  const firstWrite = nextPort.waitForRequest((request) => request.method() === "PUT" && request.postDataJSON().value.includes("Held write"), { timeout: 5000 });
+  await nextPort.route(origin + "/v2/ui-state", async (route) => {
+    if (route.request().method() === "PUT" && route.request().postDataJSON().value.includes("Held write")) {
+      await held.promise;
+      await route.abort();
+    } else if (route.request().method() === "PUT" && route.request().postDataJSON().value.includes("Final words")) {
+      await route.fulfill({ status: 204, body: "" });
+    } else await route.fallback();
+  });
+  const pendingField = nextPip.getByRole("textbox", { name: "Message Pip", exact: true });
+  await pendingField.fill("Held write");
+  await firstWrite;
+  await pendingField.fill("Final words");
+  try {
+    await nextPort.goto("about:blank");
+  } finally {
+    held.resolve();
+  }
+  await nextPort.goto(origin);
+  assert.ok(Number(await nextPort.evaluate(() => sessionStorage.getItem("final-sequence"))) > (await firstWrite).postDataJSON().sequence);
+  await nextPip.getByText(PIP_LINE, { exact: true }).waitFor();
+  const nextLayout = {
+    pip: await nextPip.boundingBox(),
+    center: await nextPort.getByRole("region", { name: "Command Center", exact: true }).boundingBox(),
+    usage: await nextPort.getByRole("region", { name: "Usage", exact: true }).boundingBox(),
+  };
+  assert.deepEqual(nextLayout, before, "the layout is back on the next origin");
+  assert.equal(await nextPort.evaluate(() => localStorage.getItem("goblins-drafts")), null, "the next origin holds no copy of the drafts either");
+  await nextPort.context().close();
+
+  const keptDrafts = JSON.stringify(fixture.keptEntries("draft."));
+  for (const key of [...fixture.uiState.keys()].filter((key) => key.startsWith("draft."))) fixture.uiState.delete(key);
+  const legacy = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
+  legacy.on("pageerror", (error) => errors.push(error.message));
+  await legacy.addInitScript((drafts) => localStorage.setItem("goblins-drafts", drafts), keptDrafts);
+  await fixture.install(legacy);
+  await legacy.goto(origin);
+  const legacyPip = legacy.getByRole("region", { name: "Login tests", exact: true });
+  await expect(legacyPip.getByRole("textbox", { name: "Message Pip", exact: true }), "a draft an older version left in browser storage is restored").toHaveValue(DRAFT);
+  await expect.poll(() => JSON.stringify(fixture.keptEntries("draft.")), { message: "the engine takes the older copy" }).toBe(keptDrafts);
+  await expect.poll(() => legacy.evaluate(() => localStorage.getItem("goblins-drafts")), { message: "the browser copy is removed once the engine has it" }).toBeNull();
+  await legacy.context().close();
+  await page.reload();
+  await expect(pipField).toHaveValue(DRAFT);
+
+  const unsaved = page.locator('[data-note="unsaved"]');
+  fixture.isRefusingUiState = true;
+  await pipField.fill(`${DRAFT} and more`);
+  await expect(unsaved, "a draft the engine refused shows as unsaved").toBeVisible();
+  fixture.isRefusingUiState = false;
+  await pipField.fill(DRAFT);
+  await expect(unsaved, "the notice goes once the engine has the draft").toHaveCount(0);
+
+  const secondWindow = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
+  secondWindow.on("pageerror", (error) => errors.push(error.message));
+  await fixture.install(secondWindow);
+  await secondWindow.goto(origin);
+  const secondField = secondWindow.getByRole("region", { name: "CEO", exact: true }).getByRole("textbox", { name: "Tell the CEO", exact: true });
+  await secondField.fill("From the second window");
+  await pipField.fill(`${DRAFT} edited`);
+  await expect
+    .poll(() => fixture.keptEntries("draft.").map(([, text]) => text).sort(), { message: "two windows editing different chats keep both drafts" })
+    .toEqual(["From the second window", `${DRAFT} edited`].sort());
+  const competing = secondWindow.getByRole("textbox", { name: "Message Pip", exact: true });
+  await competing.fill("Competing draft");
+  const conflict = secondWindow.getByRole("alert", { name: "Draft conflict" });
+  await expect(conflict).toContainText("Competing draft");
+  await expect(conflict).toContainText(`${DRAFT} edited`);
+  await conflict.getByRole("button", { name: "Keep saved" }).click();
+  await expect(competing).toHaveValue(`${DRAFT} edited`);
+  await secondWindow.context().close();
+  await pipField.fill(DRAFT);
+
   await page.emulateMedia({ reducedMotion: "reduce" });
   const still = await focusAndReadLights(center.getByRole("button", { name: "Maximize", exact: true }));
   assert.equal(lightOn(still, "Command Center").transform, LINE_AT_REST, "with reduced motion the line rests at once");
@@ -314,7 +408,7 @@ try {
   await expect(dropMarks).toHaveCount(0);
 
   assert.deepEqual(errors, []);
-  console.log("Tile browser check passed against the fixture controller: the CEO and every tile show one still wall with no fill of their own, a tile's name has room above it, the focus light runs once and rests, dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
+  console.log("Tile browser check passed against the fixture controller: the CEO and every tile show one still wall with no fill of their own, a tile's name has room above it, the focus light runs once and rests, dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, the layout and a draft come back on a new origin from what the engine kept, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -17,7 +19,6 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
@@ -173,8 +174,7 @@ fn peer() -> PathBuf {
     let directory = DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("hc-shows");
-        fs::write(&executable, PEER).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&executable, PEER, "500");
         directory
     });
     directory.path().join("hc-shows")

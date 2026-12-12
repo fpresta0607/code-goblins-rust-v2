@@ -29,7 +29,7 @@ export type Persona = (typeof PERSONAS)[number];
 export type GoblinState = (typeof GOBLIN_STATES)[number];
 export type StateMarkKind = "pips" | "alert" | "check" | "failed";
 
-const STILL_STATES: readonly GoblinState[] = ["idle", "done"];
+export const DONE_LOOP_MS = 1740;
 
 const ART_SIZE = 192;
 const PORTRAIT_SCALE = 1.1;
@@ -76,7 +76,7 @@ export function resolvePersona(persona: string): Persona {
 }
 
 export function playsLoop(state: GoblinState, isLive: boolean): boolean {
-  return isLive || !STILL_STATES.includes(state);
+  return isLive || state !== "idle";
 }
 
 export function portraitKey(persona: string): string {

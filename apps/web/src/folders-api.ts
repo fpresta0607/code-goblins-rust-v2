@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 
 const folderSchema = z.object({ path: z.string().min(1), shown: z.string().min(1) });
@@ -7,7 +8,7 @@ export type Folder = z.infer<typeof folderSchema>;
 export const placesSchema = z.object({
   suggested: folderSchema.nullable(),
   new_folder: folderSchema,
-  shortcuts: z.array(folderSchema.extend({ name: z.string().min(1) })),
+  shortcuts: boundedArray(folderSchema.extend({ name: z.string().min(1) }), 27),
 });
 export type Places = z.infer<typeof placesSchema>;
 
@@ -20,7 +21,7 @@ export type FolderEntry = z.infer<typeof entrySchema>;
 export const contentsSchema = z.object({
   folder: folderSchema,
   parent: folderSchema.nullable(),
-  folders: z.array(entrySchema),
+  folders: boundedArray(entrySchema, 500),
   is_truncated: z.boolean(),
 });
 export type FolderContents = z.infer<typeof contentsSchema>;
@@ -29,7 +30,7 @@ const madeSchema = z.object({ folder: folderSchema });
 
 export function createFolderClient(token: string) {
   const request = createRequester(token);
-  const checked = <Output>(schema: z.ZodType<Output>, value: unknown): Output => {
+  const checked = <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output => {
     const result = schema.safeParse(value);
     if (!result.success) throw new Error("The controller returned folders this screen does not understand.");
     return result.data;

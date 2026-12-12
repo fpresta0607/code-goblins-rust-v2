@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { isPlainLine } from "./overlap-api.ts";
 
@@ -12,7 +13,7 @@ export const MAX_CARD_TEXT_BYTES = 8192;
 export const MAX_CHOICES = 64;
 export const MAX_PROJECTS = 512;
 export const MAX_CARD_PROJECTS = 256;
-export const MAX_CARDS = 16;
+export const MAX_CARDS = 8;
 export const MAX_DECISIONS = 200;
 export const MAX_STAGES = 8;
 export const MAX_FALLBACK = 16;
@@ -114,7 +115,7 @@ const decisionModelSchema = z
     state: z.enum(MODEL_STATES),
     provider: z.object({ id, name, key_is_set: z.boolean(), address_known: z.boolean() }).strict().nullable(),
     model: modelViewSchema.nullable(),
-    choices: z.array(modelViewSchema).max(MAX_CHOICES),
+    choices: boundedArray(modelViewSchema, MAX_CHOICES),
     ceiling: ceilingSchema.nullable(),
     price_list: z.object({ source: plainLine(MAX_SOURCE_BYTES), dated_ms: time, currency }).strict().optional(),
     confidence_floor: z.number().finite().min(0.6).max(1),
@@ -132,7 +133,7 @@ const decisionModelSchema = z
       .strict(),
     uses: usesSchema,
     lane_may_go_down: z.boolean(),
-    projects: z.array(projectGrantSchema).max(MAX_PROJECTS),
+    projects: boundedArray(projectGrantSchema, MAX_PROJECTS),
     last_failure: z.object({ at_ms: time, reason: reasonCode }).strict().optional(),
     agreement: z.object({ days: count, answered: count, same_class: count, raised: count, lane_down: count }).strict().optional(),
   })
@@ -172,7 +173,7 @@ const cardSchema = z
       .object({
         model_id: modelId.optional(),
         daily_cap: z.number().int().min(0).max(MAX_DAILY_CAP).optional(),
-        project_ids: z.array(id).max(MAX_CARD_PROJECTS).refine(isUnique),
+        project_ids: boundedArray(id, MAX_CARD_PROJECTS).refine(isUnique),
       })
       .strict(),
   })
@@ -189,12 +190,9 @@ const stageRouteSchema = z
     agent: lane,
     model: modelId,
     effort: z.enum(EFFORTS).optional(),
-    fallback: z.array(lane).max(MAX_FALLBACK),
+    fallback: boundedArray(lane, MAX_FALLBACK),
     reason: plainOrEmpty(MAX_ROUTE_REASON_BYTES),
-    needs: z
-      .array(needSchema)
-      .max(NEED_AXES.length)
-      .refine((needs) => isUnique(needs.map((need) => need.axis))),
+    needs: boundedArray(needSchema, NEED_AXES.length).refine((needs) => isUnique(needs.map((need) => need.axis))),
   })
   .strict();
 export type StageRoute = z.infer<typeof stageRouteSchema>;
@@ -210,12 +208,9 @@ const questRouteSchema = z
     class_by: z.enum(["rules", "decision_model", "playbook"]),
     rules_class: taskClass,
     decision: decisionSchema.optional(),
-    stages: z
-      .array(stageRouteSchema)
-      .max(MAX_STAGES)
-      .refine((stages) => isUnique(stages.map((stage) => stage.stage))),
+    stages: boundedArray(stageRouteSchema, MAX_STAGES).refine((stages) => isUnique(stages.map((stage) => stage.stage))),
     tier,
-    tier_raises: z.array(tierRaiseSchema).max(MAX_TIER_RAISES),
+    tier_raises: boundedArray(tierRaiseSchema, MAX_TIER_RAISES),
   })
   .strict();
 export type QuestRoute = z.infer<typeof questRouteSchema>;
@@ -239,7 +234,7 @@ export function readDecisionModel(value: unknown): DecisionModel {
 
 export function readDecisions(value: unknown): readonly Decision[] {
   const reply = z
-    .object({ decisions: z.array(decisionSchema).max(MAX_DECISIONS) })
+    .object({ decisions: boundedArray(decisionSchema, MAX_DECISIONS) })
     .strict()
     .safeParse(value);
   if (!reply.success) throw new Error("The controller returned decisions this screen does not understand.");
@@ -248,7 +243,7 @@ export function readDecisions(value: unknown): readonly Decision[] {
 
 export function readCards(value: unknown): readonly ModelCard[] {
   const reply = z
-    .object({ cards: z.array(cardSchema).max(MAX_CARDS) })
+    .object({ cards: boundedArray(cardSchema, MAX_CARDS) })
     .strict()
     .refine(({ cards }) => isUnique(cards.map((card) => card.id)))
     .safeParse(value);

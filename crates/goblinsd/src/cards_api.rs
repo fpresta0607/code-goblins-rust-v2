@@ -10,7 +10,7 @@ use axum::{
 };
 use goblins_core::{
     agents::ElicitationAnswer,
-    owner_cards::{Card, MAX_CARDS, quest_cards},
+    owner_cards::{self, Card, MAX_CARDS, quest_cards},
     secrets::SecretValue,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -83,11 +83,7 @@ async fn cards(
             .map(Card::Key),
     );
     if !is_phone {
-        cards.extend(
-            quest_cards(&c.app.tasks.list().await?)
-                .into_iter()
-                .map(Card::Quest),
-        );
+        cards.extend(quest_cards(&c.app.tasks.list().await?));
     }
     cards.extend(
         c.app
@@ -97,6 +93,7 @@ async fn cards(
             .into_iter()
             .map(Card::SignIn),
     );
+    cards.extend(owner_cards::decisions(&c.sessions.store).await?);
     cards.truncate(MAX_CARDS);
     Ok(Json(json!({ "cards": cards })))
 }
@@ -107,6 +104,10 @@ async fn decline(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     body::<Nothing>(&bytes)?;
+    if id.starts_with("notice-") {
+        owner_cards::dismiss(&c.sessions.store, id).await?;
+        return Ok(Json(json!({"declined":true})));
+    }
     c.app.away.owners_step("Declining a key request").await?;
     c.app.key_requests.decline(&id).await?;
     Ok(Json(json!({ "declined": true })))

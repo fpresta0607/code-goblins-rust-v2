@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { isPlainLine } from "./overlap-api.ts";
 
@@ -45,7 +46,7 @@ export type SignInCard = z.infer<typeof signInCardSchema>;
 
 const keyNeedSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("provider_key"), provider: id, provider_name: shown(MAX_AGENT_NAME_BYTES) }).strict(),
-  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: z.array(id) }).strict(),
+  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: boundedArray(id, 65) }).strict(),
 ]);
 
 const keyCardSchema = z
@@ -103,7 +104,26 @@ const elicitationCardSchema = z
 export type ElicitationCard = z.infer<typeof elicitationCardSchema>;
 export type ElicitationAnswer = { action: "accept"; value?: string } | { action: "decline" } | { action: "cancel" };
 
-const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, budgetCardSchema]);
+const event = { id, created_at_ms: time };
+const quest = { ...event, title: line, task_id: id };
+const eventSchema = z.discriminatedUnion("kind", [
+  z.object({ ...quest, kind: z.literal("review"), project_id: id, entry_id: id, head: z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/), gate_id: id, sha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  z.object({ ...quest, kind: z.literal("shipped") }).strict(),
+  z.object({ ...event, kind: z.literal("update_ready"), name: line, version: line }).strict(),
+  z.object({ ...event, kind: z.literal("ceo_stopped"), state: z.enum(["failed", "cancelled", "uncertain"]) }).strict(),
+]);
+export type EventCard = z.infer<typeof eventSchema>;
+
+const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, budgetCardSchema, eventSchema]);
+const listedCardSchema = z.unknown().refine((value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return true;
+  let count = 0;
+  for (const key in value) {
+    if (Object.hasOwn(value, key) && ++count > 16) return false;
+  }
+  return true;
+});
+const cardIdentitySchema = z.object({ id: z.unknown(), kind: z.unknown(), created_at_ms: z.unknown() });
 
 export type UnreadableCard = {
   kind: "unreadable";
@@ -117,7 +137,7 @@ export type OwnerCard = z.infer<typeof cardSchema> | UnreadableCard;
 function readListed(value: unknown, index: number): OwnerCard {
   const read = cardSchema.safeParse(value);
   if (read.success) return read.data;
-  const raw = z.record(z.unknown()).safeParse(value).data ?? {};
+  const raw = cardIdentitySchema.safeParse(value).data ?? {};
   const named = id.safeParse(raw.id);
   const of = z.enum(["sign_in", "key", "elicitation", "budget_spent", "missing_acceptance_checks"]).safeParse(raw.kind).data ?? null;
   return {
@@ -131,7 +151,7 @@ function readListed(value: unknown, index: number): OwnerCard {
 
 export function readCards(value: unknown): readonly OwnerCard[] {
   const refusal = "The controller returned cards this screen does not understand.";
-  const reply = z.object({ cards: z.array(z.unknown()).max(MAX_CARDS) }).strict().safeParse(value);
+  const reply = z.object({ cards: boundedArray(listedCardSchema, MAX_CARDS) }).strict().safeParse(value);
   if (!reply.success) throw new Error(refusal);
   const cards = reply.data.cards.map(readListed);
   if (new Set(cards.map((card) => card.id)).size !== cards.length) throw new Error(refusal);
@@ -150,6 +170,8 @@ export function createOwnerCardsClient(token: string) {
   };
   return {
     cards: async (signal?: AbortSignal) => readCards(await request("/cards", undefined, signal)),
+    acknowledge: (card: Exclude<EventCard, { kind: "review" }>) => decline(card.id),
+    approveMerge: (card: Extract<EventCard, { kind: "review" }>) => request(`/projects/${segment(card.project_id)}/rules/decisions`, { sha256: card.sha256 }),
     declineKey: (card: KeyCard) => decline(card.id),
     answer: (card: ElicitationCard, given: ElicitationAnswer) => answer(card.id, given),
     dismiss: (card: UnreadableCard) => (card.of === "elicitation" ? answer(card.id, { action: "decline" }) : decline(card.id)),

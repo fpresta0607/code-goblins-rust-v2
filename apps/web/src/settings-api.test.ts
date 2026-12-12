@@ -429,6 +429,14 @@ const stagesOf = (stages: unknown) => ({ ...questFixtures.QUEST_CHECKS, stages }
 const [PLAN_STAGE, BUILD_STAGE] = questFixtures.QUEST_CHECKS.stages;
 const PASSED_CHECK = BUILD_STAGE.checks[0];
 
+test("the quest accepts the extra check that signals an oversized plan and refuses a longer list", () => {
+  const checks = Array.from({ length: 33 }, (_, index) => "Check " + index);
+  const report = { ...questFixtures.QUEST_CHECKS, acceptance_checks: checks };
+
+  assert.deepEqual(questChecksSchema.parse(report).acceptance_checks, checks);
+  assert.equal(questChecksSchema.safeParse({ ...report, acceptance_checks: [...checks, "Excess"] }).success, false);
+});
+
 const REFUSED_QUEST_CHECKS: readonly { name: string; report: unknown }[] = [
   { name: "a stage that waits for a stage listed after it", report: stagesOf([{ ...PLAN_STAGE, depends_on: ["build"] }, BUILD_STAGE]) },
   { name: "a stage that waits for a stage the quest does not have", report: stagesOf([PLAN_STAGE, { ...BUILD_STAGE, depends_on: ["design"] }]) },

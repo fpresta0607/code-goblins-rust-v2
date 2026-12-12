@@ -215,7 +215,7 @@ struct Captured {
 }
 
 pub struct SiteService {
-    store: StateStore,
+    pub(crate) store: StateStore,
     sessions: Arc<SessionService>,
     projects: Arc<ProjectService>,
     chromium: Arc<Chromium>,
@@ -479,9 +479,12 @@ impl SiteService {
             return;
         };
         let service = self.clone();
-        tokio::spawn(async move {
+        self.store.tasks.spawn(async move {
             let _turn = turn;
             for (id, address) in wanted {
+                if service.store.shutdown.is_cancelled() {
+                    break;
+                }
                 let captured = service.capture(&address).await;
                 service.remember(&id, captured).await;
             }

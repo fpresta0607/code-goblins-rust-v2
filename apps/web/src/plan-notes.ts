@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { ApiError } from "./client.ts";
 import { loadableFromError } from "./ui/loadable.ts";
 import { visualParts, type ProducedPart, type Widget } from "./visual-schema.ts";
@@ -40,20 +41,19 @@ export const reviseInputSchema = z
   .object({
     operation_id: z.string().min(1),
     revision: z.number().int().positive(),
-    notes: z
-      .array(
-        z
-          .object({
-            anchor: anchorSchema,
-            text: z.string().refine((text) => text.trim() !== "" && !isTooLong(text, NOTE_MAX_BYTES)),
-          })
-          .strict(),
-      )
-      .min(1)
-      .refine((notes) => {
-        const answered = notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.question_id] : []));
-        return notes.length - answered.length <= MAX_PLAN_NOTES && answered.length <= MAX_PLAN_QUESTIONS && new Set(answered).size === answered.length;
-      }),
+    notes: boundedArray(
+      z
+        .object({
+          anchor: anchorSchema,
+          text: z.string().refine((text) => text.trim() !== "" && !isTooLong(text, NOTE_MAX_BYTES)),
+        })
+        .strict(),
+      MAX_PLAN_NOTES + MAX_PLAN_QUESTIONS,
+      1,
+    ).refine((notes) => {
+      const answered = notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.question_id] : []));
+      return notes.length - answered.length <= MAX_PLAN_NOTES && answered.length <= MAX_PLAN_QUESTIONS && new Set(answered).size === answered.length;
+    }),
   })
   .strict();
 export type ReviseInput = z.infer<typeof reviseInputSchema>;
@@ -66,20 +66,13 @@ const questionSchema = z
   .object({
     id: partId,
     question: z.string().trim().min(1).max(300),
-    options: z
-      .array(z.object({ id: partId, label: z.string().trim().min(1).max(120) }).strict())
-      .min(2)
-      .max(8)
-      .refine((options) => new Set(options.map((option) => option.id)).size === options.length),
+    options: boundedArray(z.object({ id: partId, label: z.string().trim().min(1).max(120) }).strict(), 8, 2).refine((options) => new Set(options.map((option) => option.id)).size === options.length),
     recommended: partId.optional(),
     node_id: partId,
   })
   .strict()
   .refine((question) => question.recommended === undefined || question.options.some((option) => option.id === question.recommended));
-const questionsSchema = z
-  .array(questionSchema)
-  .max(MAX_PLAN_QUESTIONS)
-  .refine((questions) => new Set(questions.map((question) => question.id)).size === questions.length);
+const questionsSchema = boundedArray(questionSchema, MAX_PLAN_QUESTIONS).refine((questions) => new Set(questions.map((question) => question.id)).size === questions.length);
 
 export type PlanQuestion = z.infer<typeof questionSchema>;
 

@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::retention::DAY_MS;
 use goblins_core::{
     archive::{Archive, Step},
@@ -34,10 +36,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, OnceLock},
 };
 use tempfile::TempDir;
@@ -66,28 +67,11 @@ for line in sys.stdin:
  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
 "#;
 
-fn write_executable(path: &Path, contents: &str, mode: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", "cat > \"$0\" && chmod \"$1\" \"$0\""])
-        .arg(path)
-        .arg(mode)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writer
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
-    assert!(writer.wait().unwrap().success());
-}
-
 fn peer() -> PathBuf {
     static DIRECTORY: OnceLock<TempDir> = OnceLock::new();
     let directory = DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
-        write_executable(&directory.path().join("hc"), PEER, "500");
+        support::write_executable(&directory.path().join("hc"), PEER, "500");
         directory
     });
     directory.path().join("hc")
@@ -175,6 +159,37 @@ impl Fixture {
                 "fixture",
             ],
         );
+        Self::open(root, source, owner_home, executable).await
+    }
+
+    async fn restart(self) -> Self {
+        let closed = self.sessions.store.when_closed();
+        let Self {
+            root,
+            source,
+            sessions,
+            chats,
+            gates,
+            projects,
+            mcp,
+            bridge,
+            tasks,
+            ..
+        } = self;
+        drop((sessions, chats, gates, projects, mcp, bridge, tasks));
+        tokio::time::timeout(std::time::Duration::from_secs(10), closed)
+            .await
+            .unwrap();
+        let owner_home = root.path().join("owner-home");
+        Self::open(root, source, owner_home, peer()).await
+    }
+
+    async fn open(
+        root: TempDir,
+        source: PathBuf,
+        owner_home: PathBuf,
+        executable: PathBuf,
+    ) -> Self {
         let state_dir = root.path().join("state");
         let sessions = SessionService::open(
             &state_dir,
@@ -507,9 +522,9 @@ impl Fixture {
         let folder = self.root.path().join("stand-in");
         fs::create_dir_all(&folder).unwrap();
         let agent = folder.join("acp_agent.py");
-        write_executable(
+        support::write_executable(
             &agent,
-            &format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
+            format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
             "700",
         );
         let mut request = self.request();
@@ -594,8 +609,7 @@ impl Fixture {
         for (path, text) in output {
             let file = build.join(path);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(&file, text).unwrap();
-            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+            support::write_executable(&file, text, "755");
         }
         self.finish_gate(0).await;
     }
@@ -730,6 +744,102 @@ async fn real_service_graph_requires_independent_review_and_retains_the_isolated
         .query_row("SELECT COUNT(*) FROM ships_v1", [], |row| row.get(0))
         .unwrap();
     assert_eq!(ships, 0);
+}
+
+#[tokio::test]
+async fn stop_during_task_dispatch_keeps_the_stage_ready_for_one_launch() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
+    let prior = fixture.active().await;
+
+    {
+        let mut tick = Box::pin(fixture.tasks.tick());
+        assert!(futures_util::poll!(&mut tick).is_pending());
+        fixture.sessions.store.shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(10), tick)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let resumed = fixture.restart().await;
+
+    let ready = resumed.active().await;
+    assert_eq!(ready.state, prior.state);
+    assert_eq!(ready.steps[0].state, prior.steps[0].state);
+    resumed.tasks.tick().await.unwrap();
+    resumed.chats.tick().await.unwrap();
+    resumed.sessions.tick().await.unwrap();
+    resumed.tick().await;
+    assert_eq!(resumed.active().await.steps[0].id, prior.steps[0].id);
+    assert_eq!(resumed.calls("terminal.run"), 1);
+}
+
+#[tokio::test]
+async fn stop_refuses_a_new_gate_before_storing_dispatch_intent() {
+    let fixture = Fixture::new().await;
+    let request = fixture.request().gate;
+    fixture.sessions.store.shutdown.cancel();
+
+    let refused = fixture.gates.run("source", request).await;
+
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("engine is stopping")
+    );
+    assert!(fixture.gates.list("source").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn stop_mid_gate_tick_keeps_prior_dispatch_intent_for_one_launch() {
+    let fixture = Fixture::new().await;
+    let request = fixture.request().gate;
+    {
+        let db = Connection::open(&fixture.database).unwrap();
+        db.execute_batch("CREATE TRIGGER interrupt_gate BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'interrupted enqueue'); END;").unwrap();
+        assert!(
+            fixture
+                .gates
+                .run("source", request.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted enqueue")
+        );
+        db.execute_batch("DROP TRIGGER interrupt_gate").unwrap();
+    }
+    let gate = fixture.gates.get("source", &request.id).await.unwrap();
+    assert_eq!(gate.status, "dispatching");
+
+    {
+        let held = fixture.sessions.hold_admission().await;
+        let mut tick = Box::pin(fixture.gates.tick());
+        assert!(futures_util::poll!(&mut tick).is_pending());
+        fixture.sessions.store.shutdown.cancel();
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(10), tick)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let resumed = fixture.restart().await;
+
+    assert_eq!(
+        resumed.gates.get("source", &gate.id).await.unwrap().status,
+        "dispatching"
+    );
+    resumed.gates.tick().await.unwrap();
+    resumed.sessions.tick().await.unwrap();
+    resumed.gates.tick().await.unwrap();
+    resumed.sessions.tick().await.unwrap();
+    assert_eq!(
+        resumed.gates.get("source", &gate.id).await.unwrap().status,
+        "running"
+    );
+    assert_eq!(resumed.calls("terminal.run"), 1);
 }
 
 #[tokio::test]
@@ -1432,8 +1542,7 @@ async fn pending_tool_approval_stops_completed_worker_until_explicit_resolution_
 async fn relative_verification_script_is_resolved_in_the_isolated_worktree() {
     let fixture = Fixture::new().await;
     let script = fixture.source.join("verify.sh");
-    fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(&script, "#!/bin/sh\nexit 0\n", "755");
     git(&fixture.source, &["add", "verify.sh"]);
     git(
         &fixture.source,
@@ -4641,9 +4750,9 @@ async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_wh
         .join("agents/stand-in/1.0.0");
     fs::create_dir_all(&folder).unwrap();
     let agent = folder.join("acp_agent.py");
-    write_executable(
+    support::write_executable(
         &agent,
-        &format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
+        format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
         "700",
     );
     let held = json!({
@@ -5587,8 +5696,7 @@ async fn the_product_command_runs_outside_the_testers_sandbox() {
 
     let live = fixture.active().await.worktree.unwrap().path.join("dist");
     fs::create_dir_all(&live).unwrap();
-    fs::write(live.join("check"), "#!/bin/sh\nprintf 'stale\\n'\n").unwrap();
-    fs::set_permissions(live.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(&live.join("check"), "#!/bin/sh\nprintf 'stale\\n'\n", "755");
 
     let result = agent_tool(
         &fixture,
@@ -5613,7 +5721,7 @@ async fn the_product_command_runs_outside_the_testers_sandbox() {
         .join(&gate.session_id)
         .join("dist/check");
     fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(command, "#!/bin/sh\nprintf changed\n").unwrap();
+    support::write_executable(&command, "#!/bin/sh\nprintf changed\n", "700");
     let tampered = agent_tool(
         &fixture,
         &tester,

@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionSendRequest, SessionService, SessionStartRequest},
@@ -11,7 +13,6 @@ use goblins_core::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -64,8 +65,7 @@ fn peer_executable() -> PathBuf {
             .tempdir()
             .unwrap();
         let executable = directory.path().join("hc-fixture");
-        fs::write(&executable, PEER).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&executable, PEER, "500");
         directory
     });
     // Initialize before the first service probe or peer fork; never rewrite
@@ -350,6 +350,38 @@ async fn nonzero_and_unknown_exit_block_all_downstream_nodes() {
         assert_eq!(sessions.list().await.unwrap().len(), 1);
         assert_eq!(fixture.launches(), 1);
     }
+}
+
+#[tokio::test]
+async fn shutdown_refuses_new_workflows_and_preserves_pending_nodes() {
+    let fixture = Fixture::new();
+    let (sessions, workflows) = fixture.open().await;
+    let spec = graph(vec![fixture.node("task", &[])]);
+    workflows.submit("prior", spec.clone()).await.unwrap();
+
+    sessions.store.shutdown.cancel();
+    workflows.tick().await.unwrap();
+    let refused = workflows.submit("late", spec).await;
+
+    assert_eq!(
+        workflows.status("prior").await.unwrap().nodes[0].state,
+        WorkflowNodeState::Pending
+    );
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("engine is stopping")
+    );
+    assert!(workflows.status("late").await.is_err());
+    drop(workflows);
+    drop(sessions);
+    let (sessions, workflows) = fixture.open().await;
+    workflows.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    workflows.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    assert_eq!(fixture.launches(), 1);
 }
 
 #[tokio::test]

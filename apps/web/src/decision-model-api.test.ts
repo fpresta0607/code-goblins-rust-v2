@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiError } from "./client.ts";
-import { createDecisionModelClient, MAX_CARD_TEXT_BYTES, MAX_CARDS, MAX_DECISIONS, readCards, readDecisionModel, readDecisions, readQuestRoute } from "./decision-model-api.ts";
+import { createDecisionModelClient, MAX_CARD_TEXT_BYTES, MAX_DECISIONS, readCards, readDecisionModel, readDecisions, readQuestRoute } from "./decision-model-api.ts";
 import DECISIONS from "./gallery/decision-model-decisions.json" with { type: "json" };
 import SETTINGS from "./gallery/decision-model.json" with { type: "json" };
 import ROUTE from "./gallery/quest-route.json" with { type: "json" };
@@ -183,7 +183,7 @@ const REFUSED_CARDS: readonly (readonly [string, unknown])[] = [
   ["a project id that is a path", withCard({ changes: { ...CARD.changes, project_ids: ["../atlas"] } })],
   ["a project named twice", withCard({ changes: { ...CARD.changes, project_ids: ["atlas", "atlas"] } })],
   ["two cards with one id", { cards: [CARD, CARD] }],
-  ["more than 16 cards", { cards: Array.from({ length: MAX_CARDS + 1 }, (_, index) => ({ ...CARD, id: `card-${index}` })) }],
+  ["more than 8 cards", { cards: Array.from({ length: 9 }, (_, index) => ({ ...CARD, id: `card-${index}` })) }],
 ];
 
 for (const [name, value] of REFUSED_CARDS) {

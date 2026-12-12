@@ -293,6 +293,8 @@ pub struct McpServerDefinition {
     #[serde(default)]
     pub enabled: bool,
     pub transport: McpTransport,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_registry_import: bool,
     #[serde(default)]
     pub environment_id: Option<String>,
     #[serde(default)]

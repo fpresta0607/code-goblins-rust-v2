@@ -109,6 +109,7 @@ try {
   await expectTitle("Goblins", "nothing waits, so the title is plain");
 
   question.answer = null;
+  await expect(page.locator('[data-feature="alert"][data-frame] .dialogue-inner')).toContainText("Atlas");
   await expect(crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true })).toBeVisible();
   await expectTitle("(1) Goblins", "a waiting card puts its count on the title");
   approvals.push(searchApproval("approval-first", 1_000));
