@@ -36,6 +36,7 @@ pub mod portfolio;
 pub mod portfolio_queue;
 pub mod project_folders;
 pub mod projects;
+mod public_network;
 pub mod questions;
 mod redis_cache;
 pub mod repository_index;

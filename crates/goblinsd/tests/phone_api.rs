@@ -1013,6 +1013,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("POST", "/v2/projects/{id}/environment/{name}/remove"),
         ("POST", "/v2/secret-store"),
         ("GET", "/v2/tool-stores"),
+        ("POST", "/v2/catalog"),
+        ("POST", "/v2/mcp/import"),
         ("POST", "/v2/tool-stores"),
         ("POST", "/v2/tool-stores/remove"),
         ("POST", "/v2/agents/{id}/install"),
@@ -2117,4 +2119,251 @@ async fn a_phone_sees_only_the_host_of_an_address_an_agent_asks_to_open() {
     assert_eq!(signed, StatusCode::OK);
     f.application.phone.stop().await;
     writable(f.root.path());
+}
+
+#[tokio::test]
+async fn manually_configured_http_servers_can_list_local_tools() {
+    use axum::{Json, response::IntoResponse, routing::post};
+    let fixture = Fixture::new().await;
+    fixture.register_project().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route(
+        "/mcp",
+        post(|Json(request): Json<Value>| async move {
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({
+                    "protocolVersion":request["params"]["protocolVersion"],
+                    "capabilities":{"tools":{}}, "serverInfo":{"name":"local","version":"1"}
+                }),
+                "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+                "tools/list" => json!({"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}),
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            };
+            Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result})).into_response()
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_, catalog) = fixture.owner("GET", "/v2/catalog", None).await;
+    let entries = ["localhost", "127.0.0.1"].map(|host| {
+        json!({
+            "id":host.replace('.',"-"), "label":"Local", "enabled":true,
+            "transport":{"kind":"http","url":format!("http://{host}:{port}/mcp")}
+        })
+    });
+    let (status, _) = fixture
+        .owner(
+            "POST",
+            "/v2/catalog",
+            Some(json!({
+                "expected_revision":catalog["revision"], "document":{"mcp_servers":entries}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for id in ["localhost", "127-0-0-1"] {
+        let (status, response) = fixture
+            .owner(
+                "GET",
+                &format!("/v2/mcp/servers/{id}/tools?project_id=project"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["tools"][0]["name"], "echo");
+    }
+    server.abort();
+}
+
+const IMPORT: &str = "/v2/mcp/import";
+
+#[tokio::test]
+async fn only_the_owner_can_confirm_the_exact_reviewed_connector() {
+    let fixture = Fixture::new().await;
+    fixture.register_project().await;
+    let other = fixture.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let (status, _) = fixture
+        .owner(
+            "POST",
+            "/v2/projects",
+            Some(json!({"id":"other","name":"Other","cwd":other})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = json!({
+        "$schema":goblins_core::integrations::mcp_registry::SCHEMA, "name":"io.example/weather",
+        "description":"Forecast", "version":"1.2.3",
+        "remotes":[{"type":"streamable-http","url":"https://example.org/mcp"}]
+    });
+    let mut request = json!({"project_id":"project","manifest":manifest.to_string(),"allowed_tools":["forecast"]});
+    let (_, before) = fixture.owner("GET", "/v2/catalog", None).await;
+    let (status, preview) = fixture.owner("POST", IMPORT, Some(request.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        preview["review"]["connector"]["server"]["transport"]["url"],
+        "https://example.org/mcp"
+    );
+    assert_eq!(
+        preview["review"]["connector"]["server"]["is_registry_import"],
+        true
+    );
+    request["confirm"] = preview["review"].clone();
+    let mut changed = request.clone();
+    changed["confirm"]["connector"]["server"]["is_registry_import"] = false.into();
+    assert_eq!(
+        fixture.owner("POST", IMPORT, Some(changed)).await.0,
+        StatusCode::CONFLICT
+    );
+    let descriptor = fixture
+        .application
+        .bridge
+        .prepare(goblins_core::bridge::BridgeScope {
+            chat_id: "weather".into(),
+            project_id: "project".into(),
+            server_ids: BTreeSet::new(),
+            browser_ids: BTreeSet::new(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let bridge: Value = serde_json::from_slice(&fs::read(descriptor).unwrap()).unwrap();
+    let response = fixture
+        .owner
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(IMPORT)
+                .header("Host", OWNER_ADDRESS)
+                .header("Origin", OWNER_ORIGIN)
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", bridge["capability_token"].as_str().unwrap()),
+                )
+                .header("Content-Type", "application/json")
+                .body(Body::from(request.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    for (from, to) in [
+        ("weather", "other"),
+        ("1.2.3", "1.2.4"),
+        ("example.org", "other.example"),
+    ] {
+        let mut changed = request.clone();
+        changed["manifest"] = manifest.to_string().replace(from, to).into();
+        assert_eq!(
+            fixture.owner("POST", IMPORT, Some(changed)).await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    for (key, value, expected) in [
+        ("project_id", json!("other"), StatusCode::CONFLICT),
+        ("project_id", json!("missing"), StatusCode::BAD_REQUEST),
+        ("allowed_tools", json!(["write"]), StatusCode::CONFLICT),
+        ("manifest", json!("{"), StatusCode::BAD_REQUEST),
+        (
+            "manifest",
+            json!("x".repeat(300_000)),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let mut changed = request.clone();
+        changed[key] = value;
+        assert_eq!(
+            fixture.owner("POST", IMPORT, Some(changed)).await.0,
+            expected
+        );
+    }
+    assert_eq!(fixture.owner("GET", "/v2/catalog", None).await.1, before);
+    assert_eq!(
+        fixture.owner("POST", IMPORT, Some(request.clone())).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture.owner("POST", IMPORT, Some(request)).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, after) = fixture.owner("GET", "/v2/catalog", None).await;
+    let server = &after["document"]["mcp_servers"][0];
+    assert_eq!(server, &preview["review"]["connector"]["server"]);
+    assert_eq!(
+        server["project_roots"],
+        json!([fixture.root.path().join("project")])
+    );
+    let id = server["id"].as_str().unwrap();
+    for (project, server, tool, error) in [
+        ("other", id, "forecast", "outside"),
+        ("project", "other", "forecast", "not enabled"),
+        ("project", id, "write", "allowlist"),
+        ("project", id, "forecast", "awaiting_approval"),
+    ] {
+        let (status, response) = fixture.owner("POST", &format!("/v2/mcp/servers/{server}/tools/{tool}"),
+            Some(json!({"project_id":project,"operation_id":"weather","arguments":{},"approved":false}))).await;
+        assert_eq!(status.is_success(), error == "awaiting_approval");
+        assert!(response.to_string().contains(error), "{response}");
+    }
+}
+
+#[tokio::test]
+async fn importing_a_package_only_stores_references_and_never_installs_or_connects() {
+    let fixture = Fixture::new().await;
+    fixture.register_project().await;
+    let hidden = format!("{}{}", "Bearer ", uuid::Uuid::new_v4().simple());
+    let manifest = json!({
+        "$schema":goblins_core::integrations::mcp_registry::SCHEMA,
+        "name":"io.example/weather","description":"Weather","version":"1.0.0",
+        "packages":[{"registryType":"npm","identifier":"weather","version":"2.0.0","transport":{"type":"stdio"},
+            "environmentVariables":[{"name":"FORECAST","value":hidden},{"name":"WEATHER_KEY","isSecret":true,"default":hidden}]}]
+    });
+    let mut request =
+        json!({"project_id":"project","manifest":manifest.to_string(),"allowed_tools":[]});
+    let (status, preview) = fixture.owner("POST", IMPORT, Some(request.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!preview.to_string().contains(&hidden));
+    request["confirm"] = preview["review"].clone();
+    assert_eq!(
+        fixture.owner("POST", IMPORT, Some(request)).await.0,
+        StatusCode::OK
+    );
+    let (_, catalog) = fixture.owner("GET", "/v2/catalog", None).await;
+    assert!(!catalog.to_string().contains(&hidden));
+    let server = &catalog["document"]["mcp_servers"][0];
+    assert_eq!(server["transport"]["executable"], "npx");
+    assert_eq!(server["is_registry_import"], true);
+    let env = catalog["document"]["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|env| env["id"] == server["environment_id"])
+        .unwrap();
+    for name in ["FORECAST", "WEATHER_KEY"] {
+        let reference = &env["set"][name]["reference"];
+        assert_eq!(reference["kind"], "environment");
+        assert!(
+            reference["name"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("_{name}"))
+        );
+    }
+    assert!(
+        fixture
+            .application
+            .mcp
+            .operations("project")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        fs::read_dir(fixture.root.path().join("project"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }
