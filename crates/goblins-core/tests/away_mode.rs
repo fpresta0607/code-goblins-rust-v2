@@ -243,6 +243,10 @@ impl Fixture {
     }
 
     async fn running_acp_turn(&self) -> (PathBuf, String) {
+        self.running_acp_turn_in(SandboxMode::ProjectWrite).await
+    }
+
+    async fn running_acp_turn_in(&self, mode: SandboxMode) -> (PathBuf, String) {
         self.chats
             .create(ChatCreateRequest {
                 id: "acp-goblin".into(),
@@ -260,7 +264,7 @@ impl Fixture {
                 environment: Default::default(),
                 options: HarnessOptions {
                     sandbox: SandboxPolicy {
-                        mode: SandboxMode::ProjectWrite,
+                        mode,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1813,6 +1817,44 @@ async fn a_second_turn_off_at_the_same_time_reads_off_with_the_saved_report() {
     assert_eq!(first.unwrap(), Switch::Off);
     assert_eq!(second.unwrap(), Switch::Off);
     assert!(!f.away.report(None).await.unwrap().is_reset);
+}
+
+#[tokio::test]
+async fn plan_shows_an_unknown_read_and_only_accepts_a_decline() {
+    use goblins_core::{decided_by::Client, harness::DecisionScope};
+    let f = Fixture::new().await;
+    let (directory, turn_id) = f.running_acp_turn_in(SandboxMode::ProjectReadonly).await;
+    private_dir(&directory.join("permissions")).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    write_json(&directory.join("permissions").join(format!("{id}.request.json")), &json!({
+        "id":id,"turn_id":turn_id,"title":"Read","tool_kind":"read","command":null,
+        "raw_input":r#"{"target":"file:///etc/shadow"}"#,"folder":"/work",
+        "paths":[],"paths_unknown":true,"changes":[],"is_whole":false,
+        "has_hidden_characters":false,"is_outside_sandbox":false,"grant":null,
+        "options":[{"index":0,"kind":"allow_once","label":"Allow once"},{"index":1,"kind":"reject_once","label":"Decline"}],
+        "created_at_ms":now_ms()
+    })).unwrap();
+
+    let cards = f.chats.permissions().await.unwrap();
+    let decide = |index| {
+        f.chats.decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &id,
+            PermissionDecision {
+                option_index: Some(index),
+            },
+            DecisionScope::Once,
+            Client::Desktop,
+        )
+    };
+    let allowed = decide(0).await;
+    let declined = decide(1).await;
+
+    assert_eq!(cards.len(), 1);
+    assert!(allowed.is_err());
+    assert!(declined.is_ok());
+    assert!(f.chats.permissions().await.unwrap().is_empty());
 }
 
 #[tokio::test]

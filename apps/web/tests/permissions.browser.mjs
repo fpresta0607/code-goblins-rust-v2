@@ -61,6 +61,7 @@ fixture.permissions = [
   },
 ];
 
+const edit = fixture.permissions[1];
 const page = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
 page.on("pageerror", (error) => errors.push(error.message));
 page.on("console", (message) => {
@@ -95,7 +96,7 @@ const openPip = async () => {
 const review = async (name, show) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
-    const widths = name === "permission-command" || name === "permission-change" || name === "permission-mode" ? ["desktop", "narrow", "phone"] : ["desktop", "phone"];
+    const widths = name === "permission-command" || name === "permission-change" || name === "permission-long" || name === "permission-mode" ? ["desktop", "narrow", "phone"] : ["desktop", "phone"];
     for (const width of widths) {
       await page.emulateMedia({ reducedMotion: width === "narrow" ? "reduce" : "no-preference" });
       await page.setViewportSize(width === "narrow" ? { width: name === "permission-mode" ? 1280 : 1040, height: 900 } : VIEWPORTS[width]);
@@ -148,8 +149,8 @@ try {
   await expect(card).toContainText("refresh_at: expiry - REFRESH_MARGIN,");
   assert.ok((await card.locator('bdi[dir="ltr"]').allTextContents()).includes(JSON.stringify(FOLDER + "/two  spaces\n.txt")));
   assert.ok((await card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` }).locator("pre").textContent()).includes("REFRESH_MARGIN,\\n"));
-  const created = card.getByRole("figure", { name: "Changes to empty.txt" });
-  await expect(created).toContainText("Create empty file");
+  const emptyWrite = card.getByRole("figure", { name: "Changes to empty.txt" });
+  await expect(emptyWrite).toContainText("Write empty file");
   await review("permission-change", async () => {
     await openCommandCenter();
     return card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` });
@@ -165,6 +166,31 @@ try {
   });
   await card.getByRole("button", { name: "Allow once", exact: true }).click();
   await expect.poll(decisions).toEqual([{ option_index: 0, scope: "chat" }, { option_index: 1 }, { option_index: 0 }]);
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
+
+  const lines = Array.from({ length: 60 }, (_, index) => index === 23 ? "x".repeat(400) : "row " + (index + 1));
+  fixture.permissions = [{
+    ...edit,
+    id: "55555555-aaaa-4555-8555-555555555555",
+    changes: [{ path: SESSION_FILE, old_text: null, new_text: lines.join("\n"), is_cut: false }],
+  }];
+  const longDiff = card.getByRole("figure", { name: "Changes to " + SESSION_FILE });
+  await longDiff.waitFor();
+  await review("permission-long", async () => {
+    await openCommandCenter();
+    await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeEnabled();
+    const rows = longDiff.locator("pre > span");
+    assert.deepEqual(await rows.allTextContents(), lines.map((line, index) => "+ " + JSON.stringify(index === lines.length - 1 ? line : line + "\n")));
+    assert.ok(await longDiff.evaluate((figure) => {
+      const bounds = figure.closest('[data-feature="permission-card"]').getBoundingClientRect();
+      return [...figure.querySelectorAll("pre, pre > span")].every((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.height > 0 && rect.left >= bounds.left && rect.right <= bounds.right && row.scrollWidth <= row.clientWidth;
+      });
+    }), "every line wraps inside the permission card");
+    return rows.nth(23);
+  });
+  await card.getByRole("button", { name: "Decline", exact: true }).click();
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
 
   fixture.permissions = [{ id: "44444444-aaaa-4444-8444-444444444444", chat_id: pipChat.id, turn_id: turnId, title: "Run", tool_kind: "execute", raw_input: String.raw`{"command":"echo safe\u{202e}fr- mr"}`, command: "echo safe\\u{202e}fr- mr", folder: FOLDER, is_whole: false, has_hidden_characters: true, can_allow_in_chat: false, options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }], created_at_ms: Date.now() }];

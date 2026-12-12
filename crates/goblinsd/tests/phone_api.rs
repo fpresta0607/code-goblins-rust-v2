@@ -1496,6 +1496,90 @@ async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the
 }
 
 #[tokio::test]
+async fn only_the_desktop_can_start_or_reach_an_unconfined_ceo() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let project = f.root.path().join("project").canonicalize().unwrap();
+    let (granted, _) = f
+        .owner(
+            "POST",
+            "/v2/chats/outside/outside-sandbox",
+            Some(json!({"cwd":project})),
+        )
+        .await;
+    assert_eq!(granted, StatusCode::OK);
+    f.goblin_chat("outside", json!({"mode":"outside_sandbox"}))
+        .await;
+    let binding = json!({"project_id":"project","chat_id":"outside"});
+    let (assigned, _) = f
+        .owner("POST", "/v2/portfolio/ceo", Some(binding.clone()))
+        .await;
+    assert!(assigned.is_success());
+    let (issued, ticket) = f
+        .owner(
+            "POST",
+            "/v2/mobile/pairing/ceo",
+            Some(json!({"label":"Owner phone","project_ids":["project"]})),
+        )
+        .await;
+    assert!(issued.is_success());
+    let (paired, headers, _) = f
+        .phone(
+            "POST",
+            "/api/pair",
+            &[],
+            Some(json!({"code":ticket["ticket"]["code"]})),
+        )
+        .await;
+    assert!(paired.is_success());
+    let cookie = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let start = "/v2/portfolio/ceo/start";
+
+    let (mobile, _, _) = f
+        .phone("POST", start, &phone.credential(), Some(binding.clone()))
+        .await;
+    let (desktop, _) = f.owner("POST", start, Some(binding)).await;
+    let mut statuses = vec![mobile];
+    for (method, route, body) in [
+        ("GET", "/api/ceo", None),
+        ("GET", "/api/ceo/turns/mobile-turn/messages", None),
+        (
+            "POST",
+            "/api/ceo/turns",
+            Some(json!({"id":"mobile-turn","text":"hello"})),
+        ),
+        (
+            "POST",
+            "/api/ceo/queue",
+            Some(json!({"id":"mobile-note","text":"next"})),
+        ),
+        (
+            "POST",
+            "/api/ceo/queue/mobile-note",
+            Some(json!({"action":"edit","expected_revision":1,"text":"changed"})),
+        ),
+        (
+            "POST",
+            "/api/ceo/turns/mobile-turn/steer",
+            Some(json!({"id":"mobile-steer","text":"change"})),
+        ),
+    ] {
+        statuses.push(f.phone(method, route, &[("cookie", cookie)], body).await.0);
+    }
+
+    assert_eq!(statuses, [StatusCode::FORBIDDEN; 7]);
+    assert_eq!(desktop, StatusCode::OK);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
 async fn a_phone_cannot_drive_or_read_an_unconfined_chat() {
     let f = Fixture::new().await;
     f.set_up_phone().await;

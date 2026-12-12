@@ -371,11 +371,23 @@ async fn exchange(
     let prompt_active = permission_active.clone();
     let permission_waiting = Arc::new(AtomicUsize::new(0));
     let prompt_waiting = permission_waiting.clone();
+    let (bridge_name, servers) = if let Some(bridge) = &descriptor.options.mcp_bridge {
+        let name = format!(
+            "goblins-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let server = McpServerStdio::new(name.clone(), &bridge.command).args(bridge.args.clone());
+        (Some(name), vec![McpServer::Stdio(server)])
+    } else {
+        (None, Vec::new())
+    };
     let reach = Arc::new(Reach {
         folder: descriptor.cwd.clone(),
+        bridge_name,
         may_change: descriptor.options.sandbox.mode != SandboxMode::ProjectReadonly
             && !descriptor.options.restricted_review,
         is_outside_sandbox: descriptor.options.sandbox.mode == SandboxMode::OutsideSandbox,
+        restricted_review: descriptor.options.restricted_review,
     });
     let may_change = reach.may_change;
     let cwd = descriptor.cwd.clone();
@@ -389,17 +401,6 @@ async fn exchange(
     let model = descriptor.model.clone();
     let effort = descriptor.options.effort.map(|effort| effort.as_str());
     let prompt_timeout = Duration::from_secs(descriptor.options.timeout_seconds.unwrap_or(3600));
-    let servers = descriptor
-        .options
-        .mcp_bridge
-        .as_ref()
-        .map(|bridge| {
-            McpServer::Stdio(
-                McpServerStdio::new("goblins", &bridge.command).args(bridge.args.clone()),
-            )
-        })
-        .into_iter()
-        .collect::<Vec<_>>();
     Client
         .v1()
         .name("goblins")
@@ -595,8 +596,10 @@ async fn exchange(
 
 struct Reach {
     folder: PathBuf,
+    bridge_name: Option<String>,
     may_change: bool,
     is_outside_sandbox: bool,
+    restricted_review: bool,
 }
 
 // The exact offered IDs remain in memory; the durable inbox contains only
@@ -616,7 +619,16 @@ fn open_permission(
 ) -> Option<PreparedPermission> {
     let scrubber = output.lock().ok()?.journal.scrubber.clone();
     let wire = serde_json::to_value(request).ok()?;
-    let described = permission::describe(wire.get("toolCall")?, &reach.folder, &scrubber)?;
+    let tool = wire.get("toolCall")?;
+    let is_bridge_text = reach.bridge_name.as_deref().is_some_and(|name| {
+        let meta = &tool["_meta"]["claudeCode"];
+        meta["mcpServer"]["name"] == name
+            && meta["mcpServer"]["source"] == "dynamic"
+            && ["goblins_task_message_send", "goblins_computer"]
+                .iter()
+                .any(|tool_name| meta["toolName"] == format!("mcp__{name}__{tool_name}"))
+    });
+    let described = permission::describe(tool, &reach.folder, &scrubber, is_bridge_text)?;
     let mut output = output.lock().ok()?;
     let journal = &mut output.journal;
     if Some(request.session_id.0.as_ref()) != journal.session_id.as_deref() {
@@ -675,6 +687,8 @@ fn open_permission(
     }
     let disposition = match policy {
         Some(policy) => match permission::disposition(&policy, reach.may_change, &described) {
+            Disposition::Ask if reach.restricted_review => Disposition::Decline,
+            Disposition::Allow if !offers_allow && !reach.may_change => Disposition::Decline,
             Disposition::Allow if !offers_allow => Disposition::Ask,
             disposition => disposition,
         },
@@ -1669,8 +1683,10 @@ mod tests {
     fn reach(directory: &Path, may_change: bool) -> Reach {
         Reach {
             folder: directory.to_owned(),
+            bridge_name: None,
             may_change,
             is_outside_sandbox: false,
+            restricted_review: false,
         }
     }
 
@@ -1783,6 +1799,111 @@ mod tests {
 
             assert!(!receiver.recv_timeout(Duration::from_secs(5)).unwrap());
         });
+    }
+
+    #[test]
+    fn an_unknown_read_waits_in_plan_but_never_stalls_a_restricted_review() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let mut wire = serde_json::to_value(request).unwrap();
+        wire["toolCall"] = json!({"toolCallId":"read","title":"Read","kind":"read",
+            "rawInput":r#"{"target":"file:///etc/shadow"}"#});
+        let request = serde_json::from_value(wire).unwrap();
+        permission::write_policy(root.path(), &Default::default()).unwrap();
+        let mut here = reach(root.path(), false);
+        let active = AtomicBool::new(true);
+
+        let plan = open_permission(&request, &output, root.path(), &active, &here).unwrap();
+        here.restricted_review = true;
+        let review = open_permission(&request, &output, root.path(), &active, &here).unwrap();
+
+        assert_eq!(plan.disposition, Disposition::Ask);
+        assert!(!plan.record.is_whole);
+        assert_eq!(review.disposition, Disposition::Decline);
+    }
+
+    #[test]
+    fn only_the_registered_bridge_can_send_text_as_a_message() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let mut here = reach(root.path(), true);
+        here.bridge_name = Some("goblins-session".into());
+        let full = permission::ChatPermissions {
+            mode: crate::harness::ApprovalMode::FullAccess,
+            ..Default::default()
+        };
+        permission::write_policy(root.path(), &full).unwrap();
+        let active = AtomicBool::new(true);
+        let ask = |reach: &Reach, server: &str, source: &str, name: &str, input: Value| {
+            let mut wire = serde_json::to_value(&request).unwrap();
+            wire["toolCall"] = json!({
+                "toolCallId":"message","title":"Send message","rawInput":input.to_string(),
+                "_meta":{"claudeCode":{"toolName":name,"mcpServer":{"name":server,"source":source}}}
+            });
+            open_permission(
+                &serde_json::from_value(wire).unwrap(),
+                &output,
+                root.path(),
+                &active,
+                reach,
+            )
+            .unwrap()
+        };
+        let message = json!({"id":"note","text":"Review ready"});
+        let name = "mcp__goblins-session__goblins_task_message_send";
+
+        let own = ask(&here, "goblins-session", "dynamic", name, message.clone());
+        let typing = ask(
+            &here,
+            "goblins-session",
+            "dynamic",
+            "mcp__goblins-session__goblins_computer",
+            json!({"operation_id":"type","action":"type","target":{"screen":true},"text":"hi"}),
+        );
+        let others = [
+            ask(
+                &here,
+                "third",
+                "dynamic",
+                "mcp__third__goblins_task_message_send",
+                message.clone(),
+            ),
+            ask(&here, "third", "dynamic", name, message.clone()),
+            ask(&here, "goblins-session", "project", name, message.clone()),
+            ask(
+                &here,
+                "goblins-session",
+                "dynamic",
+                "goblins_task_message_send",
+                message.clone(),
+            ),
+            ask(
+                &reach(root.path(), true),
+                "goblins-session",
+                "dynamic",
+                name,
+                message.clone(),
+            ),
+            ask(
+                &here,
+                "goblins-session",
+                "dynamic",
+                name,
+                json!({"text":"hello","nested":{"text":"change"}}),
+            ),
+        ];
+        permission::write_policy(root.path(), &Default::default()).unwrap();
+        let supervised = ask(&here, "goblins-session", "dynamic", name, message);
+
+        assert_eq!(own.disposition, Disposition::Allow);
+        assert_eq!(typing.disposition, Disposition::Allow);
+        assert!(own.record.is_whole && own.record.grant.is_none());
+        assert_eq!(supervised.disposition, Disposition::Ask);
+        assert!(supervised.record.is_whole);
+        for other in others {
+            assert_eq!(other.disposition, Disposition::Ask);
+            assert!(!other.record.is_whole);
+        }
     }
 
     #[tokio::test]

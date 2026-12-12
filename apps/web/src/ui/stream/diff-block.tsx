@@ -11,16 +11,17 @@ type DiffBlockProps = {
   path: string;
   rows: readonly DiffRow[];
   label?: string;
+  isPermission?: boolean;
 };
 
-export function DiffBlock({ path, rows, label }: DiffBlockProps) {
+export function DiffBlock({ path, rows, label, isPermission = false }: DiffBlockProps) {
   const [isAllShown, setIsAllShown] = useState(false);
-  const shown = isAllShown ? rows : rows.slice(0, DIFF_PREVIEW_ROWS);
+  const shown = isPermission || isAllShown ? rows : rows.slice(0, DIFF_PREVIEW_ROWS);
   const hiddenCount = rows.length - shown.length;
   return (
     <figure aria-label={label ?? `Changes to ${path}`} className="m-0 grid max-w-full grid-cols-1 gap-1">
       {path && <figcaption className="font-mono text-xs leading-relaxed whitespace-break-spaces wrap-anywhere text-muted"><bdi dir="ltr">{path}</bdi></figcaption>}
-      <pre dir="ltr" className="m-0 overflow-auto rounded-control bg-sunk py-2 font-mono text-xs leading-relaxed">
+      <pre dir="ltr" className={joinClasses("m-0 rounded-control bg-sunk py-2 font-mono text-xs leading-relaxed", isPermission ? "min-w-0 whitespace-break-spaces wrap-anywhere" : "overflow-auto")}>
         {shown.map((row, index) => (
           <span key={index} className={joinClasses("block px-3", ROW_CLASSES[row.tone])}>
             {row.tone === "skip" ? `${row.count} unchanged ${row.count === 1 ? "line" : "lines"}` : `${ROW_MARKS[row.tone]} ${row.text}`}

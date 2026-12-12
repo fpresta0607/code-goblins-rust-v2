@@ -169,6 +169,9 @@ pub(super) fn disposition(
     if described.is_whole && READ_KINDS.contains(&kind) && described.stays_in_folder {
         return Disposition::Allow;
     }
+    if described.paths_unknown && READ_KINDS.contains(&kind) {
+        return Disposition::Ask;
+    }
     if !may_change {
         return Disposition::Decline;
     }
@@ -293,6 +296,7 @@ impl Actions {
         fields: &BTreeMap<String, Input<'_>>,
         base: &Path,
         reader: &mut Reader<'_>,
+        is_bridge_text: bool,
     ) {
         let mut folder = base.to_owned();
         if let Some(cwd) = fields.get("cwd") {
@@ -315,6 +319,7 @@ impl Actions {
         }
         for (key, value) in fields {
             reader.inspect(key);
+            self.paths_unknown |= looks_like_path(key);
             let mut is_known = true;
             match key.as_str() {
                 "path" | "file_path" | "filePath" | "source" | "oldPath" | "old_path" => {
@@ -332,6 +337,7 @@ impl Actions {
                     }
                     _ => self.paths_unknown = true,
                 },
+                "text" if is_bridge_text && value.text().is_some() => {}
                 "edit" | "edits" | "content" | "text" | "diff" | "patch" | "changes"
                 | "new_string" | "newString" | "newText" | "new_text" | "replace"
                 | "replacement" | "replacements" | "replaceAll" | "replace_all" => {
@@ -347,7 +353,7 @@ impl Actions {
 
     fn visit(&mut self, value: &Input<'_>, folder: &Path, reader: &mut Reader<'_>, is_known: bool) {
         match value {
-            Input::Object(fields) => self.inspect(fields, folder, reader),
+            Input::Object(fields) => self.inspect(fields, folder, reader, false),
             Input::Array(items) => {
                 for item in items {
                     self.visit(item, folder, reader, is_known);
@@ -355,17 +361,20 @@ impl Actions {
             }
             Input::Text(text) => {
                 reader.inspect(text);
-                if !is_known
-                    && (text.starts_with(['/', '~'])
-                        || text.contains("..")
-                        || matches!(text.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()))
-                {
-                    self.paths_unknown = true;
-                }
+                self.paths_unknown |= !is_known && looks_like_path(text);
             }
             Input::Literal(_) => {}
         }
     }
+}
+
+fn looks_like_path(text: &str) -> bool {
+    text.starts_with(['/', '~', '\\'])
+        || text
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+        || text.contains("..")
+        || matches!(text.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
 }
 
 fn checkable(path: &str, folder: &Path) -> Option<PathBuf> {
@@ -421,8 +430,7 @@ fn resolve_inside(path: &Path, folder: &Path, may_enter_git: bool) -> Option<Pat
     let relative = resolved.strip_prefix(&folder).ok()?;
     let is_git = relative
         .components()
-        .next()
-        .is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
     (may_enter_git || !is_git).then_some(resolved)
 }
 
@@ -458,7 +466,12 @@ impl Reader<'_> {
     }
 }
 
-pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) -> Option<Described> {
+pub(super) fn describe(
+    tool: &Value,
+    chat_folder: &Path,
+    scrubber: &Scrubber,
+    is_bridge_text: bool,
+) -> Option<Described> {
     let title: String =
         crate::owner_cards::card_words(&scrubber.scrub(tool.get("title")?.as_str()?))
             .chars()
@@ -483,7 +496,12 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
     };
     let mut actions = Actions::default();
     if let Some(fields) = &input {
-        actions.inspect(fields, chat_folder, &mut reader);
+        actions.inspect(
+            fields,
+            chat_folder,
+            &mut reader,
+            is_bridge_text && declared == "other",
+        );
     }
     let raw_input = input
         .as_ref()
@@ -873,7 +891,7 @@ mod tests {
             json!({"method":"session/request_permission","params":{"toolCall":tool}}).to_string();
         preserve_raw_input(&mut line);
         let message: Value = serde_json::from_str(&line).unwrap();
-        describe(&message["params"]["toolCall"], folder, scrubber)
+        describe(&message["params"]["toolCall"], folder, scrubber, false)
     }
 
     fn record(id: &str, is_whole: bool) -> PermissionRequest {
@@ -1707,9 +1725,68 @@ mod tests {
         );
         let tool = json!({"title":"Read","kind":"read","rawInput": input});
 
-        let request = describe(&tool, root.path(), &Scrubber::default()).unwrap();
+        let request = describe(&tool, root.path(), &Scrubber::default(), false).unwrap();
 
         assert!(request.paths_unknown && !request.is_whole && !request.stays_in_folder);
+    }
+
+    #[test]
+    fn edits_inside_nested_git_folders_always_ask_before_auto_accepting() {
+        let root = tempfile::tempdir().unwrap();
+        let edits = ChatPermissions {
+            mode: ApprovalMode::AutoAcceptEdits,
+            ..Default::default()
+        };
+        for path in ["vendor/x/.git/hooks/pre-commit", "vendor/x/.GiT/config"] {
+            let request = described(
+                json!({"title":"Edit","kind":"edit",
+                "content":[{"type":"diff","path":path,"newText":"change"}]}),
+                root.path(),
+            );
+
+            assert_eq!(
+                disposition(&edits, true, &request),
+                Disposition::Ask,
+                "{path}"
+            );
+            assert!(request.grant.is_none());
+        }
+    }
+
+    #[test]
+    fn unknown_path_values_and_keys_ask_even_in_plan() {
+        let root = tempfile::tempdir().unwrap();
+        for input in [
+            json!({"target":"file:///etc/shadow"}),
+            json!({"target":"FILE:relative"}),
+            json!({"target":r"\\server\share"}),
+            json!({"target":r"\root"}),
+            json!({"files":[{"/etc/shadow":true}]}),
+            json!({"file:///outside":{}}),
+            json!({r"\\server\share":"read"}),
+        ] {
+            let request = described(
+                json!({"title":"Read","kind":"read","rawInput":input}),
+                root.path(),
+            );
+            for (mode, may_change) in [
+                (ApprovalMode::Supervised, false),
+                (ApprovalMode::Supervised, true),
+                (ApprovalMode::AutoAcceptEdits, true),
+                (ApprovalMode::FullAccess, true),
+            ] {
+                let policy = ChatPermissions {
+                    mode,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    disposition(&policy, may_change, &request),
+                    Disposition::Ask,
+                    "{input}"
+                );
+            }
+            assert!(request.paths_unknown && !request.is_whole);
+        }
     }
 
     #[test]

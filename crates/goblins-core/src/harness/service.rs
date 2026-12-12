@@ -1177,7 +1177,6 @@ impl ChatService {
                      WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled'))
                  AND json_extract(t.stored,'$.record.state')='running'
                  AND json_extract(c.stored,'$.spec.kind')='acp'
-                 AND json_extract(c.stored,'$.spec.options.sandbox.mode')<>'project_readonly'
                  AND COALESCE(json_extract(c.stored,'$.spec.options.restricted_review'),0)=0
                  ORDER BY t.chat_id,t.ordinal",
             )?;
@@ -1317,10 +1316,7 @@ impl ChatService {
         let chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
-        if chat.spec.kind != HarnessKind::Acp
-            || chat.spec.options.restricted_review
-            || chat.spec.options.sandbox.mode == SandboxMode::ProjectReadonly
-        {
+        if chat.spec.kind != HarnessKind::Acp || chat.spec.options.restricted_review {
             return Err(HarnessError::Invalid(
                 "this chat does not allow owner-selected ACP permissions".into(),
             ));
@@ -1341,14 +1337,19 @@ impl ChatService {
             && turn.cancel_operation.is_none()
             && !turn.interactive;
         let request = super::permission::request(&turn.directory, turn_id, request_id)?;
+        let allows = decision.option_index.is_some_and(|index| {
+            request.options.iter().any(|option| {
+                option.index == index && option.kind == super::PermissionKind::AllowOnce
+            })
+        });
+        if chat.spec.options.sandbox.mode == SandboxMode::ProjectReadonly && allows {
+            return Err(HarnessError::Invalid(
+                "Plan cannot approve a permission request".into(),
+            ));
+        }
         let operation = match scope {
             super::DecisionScope::Once => None,
             super::DecisionScope::Chat => {
-                let allows = decision.option_index.is_some_and(|index| {
-                    request.options.iter().any(|option| {
-                        option.index == index && option.kind == super::PermissionKind::AllowOnce
-                    })
-                });
                 Some(request.grant.filter(|_| allows && request.is_whole).ok_or_else(|| HarnessError::Invalid(
                     "only a command or file change shown whole can be allowed for the rest of the chat".into(),
                 ))?)

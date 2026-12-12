@@ -31,9 +31,10 @@ This describes the implemented standalone workspace, not every possible feature 
 - One CEO wake lists the tasks that finished or stopped grouped by project, each project's name once, in a stable order. A goblin's open question to the owner holds its task in the plan: the slot goes to the next eligible task and the held one shows that reason until the question is answered, the stage that asked is over or the task is cancelled. The engine does not pause or resume the goblin's session for this, and whether a live CEO reports to the owner in one message grouped by project is its own conduct under its guidance, not something the engine enforces.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
-  A paired phone can start any command and type in any terminal, and a terminal is the owner's shell.
-  The routes it is denied keep the owner token and pairing off the phone; they are not what limits a stolen phone.
-  What limits a stolen phone is its expiry, revocation and the tailnet.
+  A paired phone can run commands in a sandboxed chat and read, attach to and type in its sandboxed terminals.
+  It cannot start a standalone process, drive a chat outside the sandbox (including the CEO), or read or control a terminal outside the sandbox.
+  The desktop controls pairing and keeps the owner token.
+  Expiry, revocation and the tailnet also limit access from a lost phone.
   Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 - Sign-in cards: an installed agent whose version is not signed in, or whose session was refused for want of sign-in, is listed on `GET /v2/cards` as one sign-in card for that agent and its one account, with the reason the agent gave, cleaned and clipped.

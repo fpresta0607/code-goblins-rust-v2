@@ -65,26 +65,26 @@ function foldUnchanged(lines: readonly Line[]): DiffRow[] {
 }
 
 export function diffRows(oldText: string | null, newText: string): DiffRow[] {
-  return alignLines(splitLines(oldText ?? ""), splitLines(newText));
+  return foldUnchanged(alignLines(splitLines(oldText ?? ""), splitLines(newText)));
 }
 
 export function permissionDiffRows(oldText: string | null, newText: string | null): DiffRow[] {
-  if (oldText === null && newText === "") return [{ tone: "add", text: "Create empty file" }];
+  if (oldText === null && newText === "") return [{ tone: "add", text: "Write empty file" }];
   const literalLines = (text: string) => (text.match(/[^\n]*\n|[^\n]+$/g) ?? []).map((line) => JSON.stringify(line));
   return alignLines(literalLines(oldText ?? ""), literalLines(newText ?? ""));
 }
 
-function alignLines(before: string[], after: string[]): DiffRow[] {
+function alignLines(before: string[], after: string[]): Line[] {
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start++;
   let end = 0;
   while (end < before.length - start && end < after.length - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
   const context = (text: string): Line => ({ tone: "context", text });
-  return foldUnchanged([
+  return [
     ...before.slice(0, start).map(context),
     ...alignMiddle(before.slice(start, before.length - end), after.slice(start, after.length - end)),
     ...before.slice(before.length - end).map(context),
-  ]);
+  ];
 }
 
 export function diffCounts(rows: readonly DiffRow[]): { added: number; removed: number } {

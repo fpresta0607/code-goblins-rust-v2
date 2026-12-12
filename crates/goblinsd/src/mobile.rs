@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use goblins_core::{
-    harness::{ChatRecord, HarnessError, QueueAction, TurnRequest},
+    harness::{ChatRecord, HarnessError, QueueAction, SandboxMode, TurnRequest},
     mobile::Device,
     questions::Answer,
 };
@@ -218,7 +218,7 @@ async fn authorized_ceo(
         .status(&binding.chat_id)
         .await
         .map_err(|_| internal())?;
-    if chat.cwd != project.cwd {
+    if chat.sandbox == SandboxMode::OutsideSandbox || chat.cwd != project.cwd {
         return Err(forbidden());
     }
     Ok(chat)

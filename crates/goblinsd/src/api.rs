@@ -649,12 +649,14 @@ const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordin
 
 async fn start_ceo(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Json(binding): Json<goblins_core::portfolio::CeoBinding>,
 ) -> ApiResult<Json<Value>> {
     let existing = c.app.portfolio.ceo().await?.context("assign a CEO first")?;
     if existing != binding {
         return Err(anyhow::anyhow!("CEO assignment changed; refresh Home").into());
     }
+    c.check_chat_access(&existing.chat_id, &client).await?;
     c.app.projects.get(&existing.project_id).await?;
     let turn = c
         .app
