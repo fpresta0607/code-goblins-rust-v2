@@ -8,7 +8,7 @@ import { DECISIONS, OWNER_FEATURES, STEPS, TILES } from "../src/design-review.ts
 import { FEATURES, THEMES, WIDTHS } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
-import { elicitationCard, keyCard, origin, signInCard } from "./fixture-controller.mjs";
+import { budgetCard, elicitationCard, keyCard, origin, signInCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const OUTPUT = path.join(process.env.GOBLINS_SCREENSHOT_DIR ?? os.tmpdir(), "design-review");
@@ -24,7 +24,9 @@ const PATTERNS = {
   decision: ["Productboard", "One contained decision and a clear next action in Command Center", "Productboard keeps choices and submit together above chat. Command Center groups them in its own pane so chat stays clear."],
   parallel: ["Cloudflare AI Playground", "Equal treatment for work shown side by side", "Cloudflare uses peer columns. Crew gives each agent the same square and wraps the grid on phones."],
 };
+const TIER_POLICY = JSON.parse(await readFile(new URL("../../../crates/goblins-core/policy/tiers.json", import.meta.url), "utf8"));
 const EXTRA = {
+  "unreadable-budget": () => ({ kind: "budget_spent", id: "incomplete" }),
   "unreadable-key": () => ({ kind: "key", id: "incomplete" }),
   "unreadable-sign-in": () => ({ kind: "sign_in", id: "incomplete" }),
   "unreadable-unknown": () => ({ kind: "unknown" }),
@@ -38,6 +40,7 @@ const CONTROL_FIX = "1f35bfb10a2deb13b32ce5514824ff06e78ab1ad";
 const LAYOUT_FIX = "a7d42c8ba21a2df90955e7cb04256905de722ca1";
 const EMPTY_FIX = "a647e4a78722339c50b8b2dbbb08480c5a35084e";
 const MOTION_FIX = "683bd268c4e26f67ba42eb1b1aceda144055298a";
+const BUDGET_FIX = "c8797542ac65ca4b75bf849abb3a00e37542aff2";
 const EMPTY_ACTIONS = {
   "Decisions wait here": "Open crew",
   "Files open here": "Find file",
@@ -100,6 +103,9 @@ function record(surface, route, theme, width, state, image, issues, actions, con
   assert.ok(REFERENCES[reference], reference);
   const row = { surface, route, theme, width: VIEWPORTS[width].width, state, reference, url: REFERENCES[reference], pattern, comparisonNote, expected, retestImage: image };
   const fixes = [];
+  if (feature === OWNER_FEATURES.budget_spent && !issues.includes("Open quest must be the only primary action")) {
+    fixes.push(["Open quest lacked the primary keycap on the spent-budget card", BUDGET_FIX]);
+  }
   if (/^scenes \/ (Command Center|Review a plan|The CEO proposes)/.test(surface)) fixes.push(["The CEO chat repeated the sidebar's Command Center button", "4cae6bfcd5bcb6373b938deddfb361b12f99095a"]);
   if (width === "phone" && surface.startsWith("plans / Stages")) fixes.push(["The model name reached the next stage portrait", "b17cae94652f69e328df36ea7a51e68fff0658bf"]);
   if (width === "phone" && surface.startsWith("scenes /")) fixes.push(["Desktop navigation crowded the active pane out of the phone example", "462e9079a9cf33be0e2e17db1c755fa10c71214d"]);
@@ -158,6 +164,11 @@ function reviewChecks(root) {
   const composer = root.querySelector('[data-feature="home"] [data-feature="composer"]');
   if (faces && composer && faces.getBoundingClientRect().bottom > composer.getBoundingClientRect().top) issues.push("Crew follows the home composer");
   if (root.querySelector('[data-feature="alert"] [data-keycap]')) issues.push("Alert competes with Send");
+  const budget = root.querySelector('[data-feature="budget-card"]');
+  if (budget) {
+    const actions = budget.querySelectorAll("button:not([data-pager])");
+    if (actions.length !== 1 || !actions[0].hasAttribute("data-keycap") || actions[0].textContent.trim() !== "Open quest") issues.push("Open quest must be the only primary action");
+  }
   const permission = root.querySelector('[data-feature="permission-card"]');
   if (permission && !permission.textContent.includes("Allow in this chat")) issues.push("Run and Skip omit the working folder and chat grant");
   const review = root.querySelector('[data-feature="review-card"]');
@@ -238,8 +249,16 @@ for (const id of Object.keys(FEATURES)) {
 for (const [variant, kind] of Object.entries(STEPS)) {
   const id = OWNER_FEATURES[kind];
   const card = fixtureFor(FEATURES[id].state).ownerCards.cards[0];
-  const shown = card.cause ?? card.need?.kind ?? card.ask?.kind ?? card.state;
+  const shown = card.cause ?? card.need?.kind ?? card.ask?.kind ?? card.state ?? card.tier;
   if (variant !== shown) {
+    if (kind === "budget_spent") {
+      const { repairs } = TIER_POLICY[variant];
+      EXTRA[variant] = () => budgetCard(`budget-${variant}`, {
+        tier: variant,
+        repairs,
+        why: `Its ${variant} checking allows ${repairs} automatic repair${repairs === 1 ? "" : "s"} and all of them are used, yet the last check still failed. Nothing more changes until you look at it.`,
+      });
+    }
     assert.ok(EXTRA[variant], `No fixture for ${kind} / ${variant}`);
     routes.set(variant, id);
   }
@@ -250,15 +269,26 @@ for (const variant of Object.keys(EXTRA)) {
 }
 routes.set("offline", "terminal-screen");
 routes.set("goblin-empty", "goblin");
+routes.set("budget-no-tier", OWNER_FEATURES.budget_spent);
+routes.set("budget-paged", OWNER_FEATURES.budget_spent);
 
 async function reviewRoute(browser, surface, id, width, theme) {
   const { mark, state, reach: steps } = FEATURES[id];
   const fixture = fixtureFor(state);
   if (surface === "goblin-empty") fixture.chats.find((chat) => chat.id === "pip-chat").turns = [];
   if (EXTRA[surface]) fixture.ownerCards.cards = [EXTRA[surface]()];
+  if (surface === "budget-no-tier") {
+    const card = fixture.ownerCards.cards[0];
+    delete card.tier;
+    card.why = card.why.replace("standard checking", "checking");
+  }
+  if (surface === "budget-paged") {
+    fixture.ownerCards.cards.push(budgetCard("budget-next", { task_id: "export", title: "Export results", created_at_ms: Date.now() }));
+  }
   const page = await openPage(browser, fixture, width, theme);
   try {
-    await reach(page, steps[width], width);
+    const pathSteps = surface === "budget-paged" ? [{ ...steps[width][0], name: "Command Center, 2 waiting" }] : steps[width];
+    await reach(page, pathSteps, width);
     const target = page.locator(`[data-feature="${mark}"]`).first();
     await target.waitFor();
     if (id === OWNER_FEATURES.unreadable) {
@@ -276,10 +306,17 @@ async function reviewRoute(browser, surface, id, width, theme) {
     await page.waitForFunction(() => ![...document.querySelectorAll(".ui [role=status]")].some((line) => /^(Loading|Opening|Checking|Looking)\b/.test(line.textContent.trim())));
     await settle(page, theme);
     await target.scrollIntoViewIfNeeded();
-    const route = ["/", ...steps[width].map((step) => step.name ?? `${step.field} (${step.text})`)].join(" > ");
+    const route = ["/", ...pathSteps.map((step) => step.name ?? `${step.field} (${step.text})`)].join(" > ");
     const root = page.locator(".ui").first();
     const card = fixture.ownerCards?.cards?.[0];
-    const detail = card?.cause ?? card?.need?.kind ?? card?.ask?.kind ?? card?.state;
+    if (id === OWNER_FEATURES.budget_spent) {
+      await target.getByText(card.title, { exact: true }).waitFor();
+      await target.getByText(card.why, { exact: true }).waitFor();
+      const repairs = `${card.repairs} ${card.repairs === 1 ? "repair" : "repairs"} used`;
+      await target.getByText(card.tier ? `${repairs}, ${card.tier} checking` : repairs, { exact: true }).waitFor();
+      assert.equal(await target.locator("[data-pager]").count(), surface === "budget-paged" ? 2 : 0);
+    }
+    const detail = card?.cause ?? card?.need?.kind ?? card?.ask?.kind ?? card?.state ?? card?.tier;
     const variant = surface !== id ? surface : [state, detail].filter(Boolean).join(" / ");
     await capture(page, root, surface, route, theme, width, variant);
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -297,6 +334,10 @@ async function reviewRoute(browser, surface, id, width, theme) {
     await root.locator(":focus-visible").first().waitFor({ state: "attached" });
     await settle(page, theme);
     await capture(page, root, surface, route, theme, width, variant + " / keyboard focus / reduced motion");
+    if (id === OWNER_FEATURES.budget_spent) {
+      await target.getByRole("button", { name: "Open quest", exact: true }).press("Enter");
+      await page.locator('[data-feature="quests"] [aria-expanded="true"]').filter({ hasText: card.title }).waitFor();
+    }
     if (surface === "goblin-empty") {
       await target.getByRole("button", { name: "Message goblin", exact: true }).press("Enter");
       assert.equal(await page.locator("textarea:focus").getAttribute("aria-label"), "Message Pip");

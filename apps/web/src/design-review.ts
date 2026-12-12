@@ -1,6 +1,6 @@
 import type { Decision } from "./decision-queue.ts";
 import type { FeatureId } from "./feature-map.ts";
-import type { ElicitationCard, EventCard, KeyCard, OwnerCard, SignInCard } from "./owner-cards-api.ts";
+import type { BudgetCard, ElicitationCard, EventCard, KeyCard, OwnerCard, SignInCard } from "./owner-cards-api.ts";
 import type { TileContent } from "./shell/tile-layout.ts";
 
 export const TILES = {
@@ -29,6 +29,7 @@ export const DECISIONS = {
   "sign-in": "Agent identity and the next sign-in step",
   key: "Recipient, reason and one masked field",
   elicitation: "Agent request and a field or an address",
+  budget: "DESIGN.md:29,44,46,87: Command Center shows the stopped quest, reason, repair count and reported checking tier with Open quest as its one primary action",
   unreadable: "Plain failure without exposing the rejected payload",
   landing: "Landing evidence and only the actions still available",
   event: "One notice or review with a single next action",
@@ -38,6 +39,7 @@ export const OWNER_FEATURES = {
   sign_in: "sign-in-card",
   key: "key-card",
   elicitation: "elicitation-card",
+  budget_spent: "budget-card",
   unreadable: "unreadable-card",
   review: "review-card",
   shipped: "notice-shipped",
@@ -52,10 +54,15 @@ export const STEPS = {
   project_secret: "key",
   field: "elicitation",
   address: "elicitation",
+  mechanical: "budget_spent",
+  standard: "budget_spent",
+  deep: "budget_spent",
+  critical: "budget_spent",
   failed: "ceo_stopped",
   cancelled: "ceo_stopped",
   uncertain: "ceo_stopped",
 } satisfies Record<SignInCard["cause"], "sign_in"> &
   Record<KeyCard["need"]["kind"], "key"> &
   Record<ElicitationCard["ask"]["kind"], "elicitation"> &
+  Record<NonNullable<BudgetCard["tier"]>, "budget_spent"> &
   Record<Extract<EventCard, { kind: "ceo_stopped" }>["state"], "ceo_stopped">;
