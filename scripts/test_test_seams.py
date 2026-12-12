@@ -15,6 +15,12 @@ def manifest(crate):
 
 
 class TestSeams(unittest.TestCase):
+    def test_only_linux_compiles_the_browser_sandbox_and_relay(self):
+        source = (ROOT / "crates/goblins-core/src/browser.rs").read_text(encoding="utf-8")
+        for module in ("relay", "sandbox", "seccomp"):
+            with self.subTest(module=module):
+                self.assertIn(f'#[cfg(target_os = "linux")]\nmod {module};', source, module)
+
     def test_each_test_seam_is_compiled_only_with_the_test_support_feature(self):
         for path, signature in SEAMS:
             lines = (ROOT / path).read_text(encoding="utf-8").splitlines()

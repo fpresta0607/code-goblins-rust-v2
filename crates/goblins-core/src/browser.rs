@@ -1,20 +1,30 @@
 pub mod cdp;
 mod install;
 mod proxy;
+#[cfg(target_os = "linux")]
 mod relay;
+#[cfg(target_os = "linux")]
 mod sandbox;
+#[cfg(target_os = "linux")]
 mod seccomp;
+#[cfg(not(target_os = "linux"))]
+mod unavailable;
 
 pub use cdp::{Cdp, Event};
 pub use install::{ChromiumRelease, InstallStatus, PINNED_CHROMIUM};
 pub use proxy::Permit;
-pub use relay::{INTERNAL_COMMAND, Relay, run as run_relay};
+#[cfg(target_os = "linux")]
+pub use relay::{Relay, run as run_relay};
+#[cfg(not(target_os = "linux"))]
+pub use unavailable::{Relay, run_relay};
 
 use crate::agents::{Fetch, HttpsFetch};
 use install::{Install, PROGRAM, Problem};
 use proxy::{IDLE_LIMIT, Proxy};
-use relay::RELAY_PORT;
+#[cfg(target_os = "linux")]
 use sandbox::BrowserSandbox;
+#[cfg(not(target_os = "linux"))]
+use unavailable::BrowserSandbox;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -28,6 +38,8 @@ use std::{
 };
 use tokio::net::unix::pipe;
 
+pub const INTERNAL_COMMAND: &str = "internal-browser-relay";
+const RELAY_PORT: u16 = 1080;
 const MAX_PROJECTS: usize = 4;
 const START_LIMIT: Duration = Duration::from_secs(20);
 
@@ -103,7 +115,9 @@ impl Chromium {
         fetch: Arc<dyn Fetch>,
         relay: Relay,
     ) -> Arc<Self> {
-        if let Err(error) = proxy::remove_abandoned() {
+        if cfg!(target_os = "linux")
+            && let Err(error) = proxy::remove_abandoned()
+        {
             eprintln!("clean up browser proxy folders: {error}");
         }
         Arc::new(Self {
@@ -203,15 +217,15 @@ impl Chromium {
             .install_gate
             .try_read()
             .map_err(|_| anyhow::anyhow!(InstallStatus::Installing.detail()))?;
-        let status = self.installed_status().await;
-        if status != InstallStatus::Ready {
-            bail!(status.detail().to_owned());
-        }
         let sandbox = self
             .sandbox
             .ready()
             .await
             .context(InstallStatus::SandboxUnavailable.detail())?;
+        let status = self.installed_status().await;
+        if status != InstallStatus::Ready {
+            bail!(status.detail().to_owned());
+        }
         let proxy = Proxy::new(IDLE_LIMIT)?;
         let (browser_reads, engine_writes) = std::io::pipe()?;
         let (engine_reads, browser_writes) = std::io::pipe()?;
@@ -259,18 +273,30 @@ impl Chromium {
                 _ = released => {}
                 _ = cdp.closed() => {}
             }
-            match child.kill().await {
-                Ok(()) => {
-                    finished.send_replace(true);
-                }
-                Err(error) => eprintln!("stop browser sandbox: {error}"),
-            }
+            let signal = child.start_kill();
+            wait_for_exit(&mut child, signal, finished).await;
         });
         let browser = ProjectBrowser {
             running: Arc::downgrade(&running),
             stopped,
         };
         Ok((running, browser))
+    }
+}
+
+async fn wait_for_exit(
+    child: &mut tokio::process::Child,
+    signal: std::io::Result<()>,
+    finished: tokio::sync::watch::Sender<bool>,
+) {
+    if let Err(error) = signal {
+        eprintln!("stop browser sandbox: {error}");
+    }
+    match child.wait().await {
+        Ok(_) => {
+            finished.send_replace(true);
+        }
+        Err(error) => eprintln!("wait for browser sandbox: {error}"),
     }
 }
 
@@ -287,6 +313,24 @@ fn failed(error: anyhow::Error) -> InstallStatus {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[tokio::test]
+    async fn a_missing_sandbox_refuses_a_lease_even_before_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut chromium = Chromium::new(directory.path());
+        Arc::get_mut(&mut chromium).unwrap().sandbox.bwrap = directory.path().join("missing");
+
+        let Err(error) = chromium.lease("atlas").await else {
+            panic!("a preview started without a sandbox");
+        };
+
+        assert_eq!(
+            error.to_string(),
+            InstallStatus::SandboxUnavailable.detail()
+        );
+        assert_eq!(chromium.status().await, InstallStatus::SandboxUnavailable);
+        assert_eq!(chromium.install().await, InstallStatus::SandboxUnavailable);
+    }
 
     #[tokio::test]
     async fn a_verified_install_never_runs_without_bubblewrap() {

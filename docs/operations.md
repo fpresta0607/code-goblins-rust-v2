@@ -167,7 +167,8 @@ Only that project's socket is mounted in the sandbox.
 The engine creates the socket with mode 0600 in an owner-only directory with mode 0700.
 The proxy resolves no host names and forwards only to the loopback addresses of the running local sites of the project whose view made the request.
 The proxy handles up to 32 connections per project.
-It groups new connections for 100 milliseconds and checks their listener socket identities together before forwarding data.
+It checks listener socket identities immediately after an idle period and at most once every 100 milliseconds during a burst.
+Connections share a check only if it started after they connected, and the proxy waits for that check before forwarding data.
 Closing a tab or detecting a stopped site releases its grants.
 The last grant closes open and pending connections, and an idle connection closes after five minutes.
 The browser can create only Unix, IPv4 and IPv6 sockets.

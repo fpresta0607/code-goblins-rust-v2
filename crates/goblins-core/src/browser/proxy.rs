@@ -336,7 +336,7 @@ impl ListenerTable {
         } else {
             "/proc/net/tcp"
         };
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         tests::TABLE_READS.set(tests::TABLE_READS.get() + 1);
         let checked = Instant::now();
         let table = tokio::fs::read_to_string(path).await?;
@@ -399,6 +399,24 @@ async fn serve(
     }
 }
 
+async fn refresh_table(
+    table: &mut Option<ListenerTable>,
+    is_ipv6: bool,
+    connected: Instant,
+) -> io::Result<()> {
+    if let Some(previous) = table {
+        if previous.checked >= connected {
+            return Ok(());
+        }
+        let deadline = previous.checked + LISTENER_WINDOW;
+        if deadline > Instant::now() {
+            tokio::time::sleep_until(deadline).await;
+        }
+    }
+    *table = Some(ListenerTable::read(is_ipv6).await?);
+    Ok(())
+}
+
 async fn connect(
     client: &mut tokio::net::UnixStream,
     address: SocketAddr,
@@ -412,10 +430,7 @@ async fn connect(
     let connected = Instant::now();
     let is_ipv6 = address.is_ipv6();
     let mut table = grants.tables[usize::from(is_ipv6)].lock().await;
-    if table.as_ref().is_none_or(|table| table.checked < connected) {
-        tokio::time::sleep_until(connected + LISTENER_WINDOW).await;
-        *table = Some(ListenerTable::read(is_ipv6).await?);
-    }
+    refresh_table(&mut table, is_ipv6, connected).await?;
     let is_match = table
         .as_ref()
         .is_some_and(|table| table.at(address) == expected);
@@ -428,7 +443,7 @@ async fn connect(
     Ok(Some(site))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use tokio::net::{TcpListener, UnixStream};
@@ -505,6 +520,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_idle_proxy_starts_the_listener_check_immediately() {
+        use futures_util::FutureExt;
+
+        for previous in [None, Some(Instant::now() - LISTENER_WINDOW * 2)] {
+            let mut table = previous.map(|checked| ListenerTable {
+                checked,
+                listeners: BTreeMap::new(),
+            });
+            TABLE_READS.set(0);
+
+            let _ = refresh_table(&mut table, false, Instant::now()).now_or_never();
+
+            assert_eq!(TABLE_READS.get(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn concurrent_connections_share_a_single_listener_read() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
@@ -512,12 +544,14 @@ mod tests {
         let _permit = proxy
             .allow(address, &listeners(address).await.unwrap())
             .unwrap();
+        let (status, _first) = request(&proxy, [127, 0, 0, 1], address.port()).await;
+        assert_eq!(status, 0);
         TABLE_READS.set(0);
 
         let connections = tokio::time::timeout(
             DEADLINE,
             futures_util::future::join_all(
-                (0..4).map(|_| request(&proxy, [127, 0, 0, 1], address.port())),
+                (0..2).map(|_| request(&proxy, [127, 0, 0, 1], address.port())),
             ),
         )
         .await

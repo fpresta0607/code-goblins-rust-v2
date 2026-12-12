@@ -136,7 +136,13 @@ impl BrowserSandbox {
                 if libc::dup2(copies[pipes], SECCOMP_DESCRIPTOR) < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::syscall(libc::SYS_close_range, SECCOMP_DESCRIPTOR + 1, u32::MAX, 0) != 0 {
+                if libc::syscall(
+                    libc::SYS_close_range,
+                    SECCOMP_DESCRIPTOR + 1,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) != 0
+                {
                     return Err(io::Error::last_os_error());
                 }
                 if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
@@ -222,4 +228,46 @@ fn arguments() -> Vec<String> {
         }
     }
     arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_sandbox_exec_reports_the_operating_system_error() {
+        let mut sandbox = BrowserSandbox::default().ready().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        sandbox.bwrap = directory.path().join("missing");
+
+        let result = sandbox.spawn(arguments(), &[], Stdio::null());
+
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOENT));
+    }
+
+    #[tokio::test]
+    async fn a_failed_kill_still_reaps_the_sandbox_and_releases_its_slot() {
+        let sandbox = BrowserSandbox::default().ready().await.unwrap();
+        let mut args = arguments();
+        bind(
+            &mut args,
+            Path::new("/usr/bin/true"),
+            Path::new("/probe"),
+            false,
+        );
+        args.extend(["--".into(), "/probe".into()]);
+        let mut child = sandbox.spawn(args, &[], Stdio::null()).unwrap();
+        let (finished, stopped) = tokio::sync::watch::channel(false);
+        let signal = Err(io::Error::from_raw_os_error(libc::ESRCH));
+
+        tokio::time::timeout(
+            START_TIMEOUT,
+            super::super::wait_for_exit(&mut child, signal, finished),
+        )
+        .await
+        .unwrap();
+
+        assert!(child.id().is_none());
+        assert!(*stopped.borrow());
+    }
 }
