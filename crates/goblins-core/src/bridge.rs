@@ -435,17 +435,25 @@ impl BridgeService {
         &self,
         scope: &BridgeScope,
         question_id: String,
-    ) -> Result<Option<crate::questions::Answer>> {
-        let answer = self
+        request_id: &str,
+    ) -> Result<Value> {
+        let decision = self
             .questions
-            .decision(scope.project_id.clone(), question_id.clone())
+            .decision_details(scope.project_id.clone(), question_id.clone())
             .await?;
-        if answer.is_some() {
+        if decision.answer.is_some() {
             self.ceo_wake
                 .settle_question(&scope.project_id, &question_id)
                 .await?;
         }
-        Ok(answer)
+        let mut reply = json!({"id":request_id, "answer":decision.answer});
+        if let Some((revision, text)) = decision.latest_correction {
+            reply["latest_correction"] = json!({"revision":revision, "text":text});
+        }
+        if decision.has_attachments {
+            reply["attachment_delivery"] = json!("queued_message");
+        }
+        Ok(reply)
     }
 
     async fn propose_plan(
@@ -696,8 +704,7 @@ impl BridgeService {
                         },
                     )
                     .await?;
-                let answer = self.owner_decision(scope, id).await?;
-                Ok(json!({"id":a.id, "answer":answer}))
+                self.owner_decision(scope, id, &a.id).await
             }
             "goblins_ask_for_key" => {
                 ensure!(
@@ -746,7 +753,7 @@ impl BridgeService {
                         .question_id(&scope.project_id, &a.id, id)
                         .await?;
                 }
-                Ok(json!({"id":a.id,"answer":self.owner_decision(scope, id).await?}))
+                self.owner_decision(scope, id, &a.id).await
             }
             "goblins_away" => {
                 empty(args)?;
@@ -1213,7 +1220,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_ask_owner",
-            "Ask the owner only when a human decision is necessary and existing policy cannot resolve it. Never send routine progress, completed work or resolved errors as questions. Include a specific decision, evidence, tradeoffs and a recommendation. Prompt supports Markdown and bounded fenced goblin-ui visual blocks. Keep id stable across retries. A null answer is pending.",
+            "Ask the owner only when a human decision is necessary and existing policy cannot resolve it. Never send routine progress, completed work or resolved errors as questions. Include a specific decision, evidence, tradeoffs and a recommendation. Prompt supports Markdown and bounded fenced goblin-ui visual blocks. Keep id stable across retries. A null answer is pending. When present, latest_correction updates the original answer and attachment_delivery indicates that files arrive in a queued message.",
             json!({"id":string(),"prompt":string(),"choices":{"type":"array","items":string()},"recommended":{"type":"integer","minimum":0}}),
             vec!["id", "prompt", "choices"],
         ),
@@ -1225,7 +1232,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_owner_decision",
-            "Read the owner's response to this chat's question. An annotated answer contains the underlying decision and component feedback. Skip (including annotated Skip) and feedback do not authorize a tool action.",
+            "Read the owner's response to this chat's question. An annotated answer contains the underlying decision and component feedback. When present, latest_correction updates the original answer and attachment_delivery indicates that files arrive in a queued message. Skip (including annotated Skip) and feedback do not authorize a tool action.",
             json!({"id":string()}),
             vec!["id"],
         ),

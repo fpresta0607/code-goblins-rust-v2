@@ -67,10 +67,18 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
   const keys = sources.keys.map((card): TimedDecision => ({ kind: "key", id: `key:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const elicitations = sources.elicitations.map((card): TimedDecision => ({ kind: "elicitation", id: `elicitation:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const unreadables = sources.unreadables.map((card): TimedDecision => ({ kind: "unreadable", id: `unreadable:${card.id}`, createdAtMs: card.created_at_ms, card }));
-  const events = sources.events.map((card): TimedDecision => ({ kind: "event", id: card.kind === "review" ? `landing:${card.entry_id}` : card.id, createdAtMs: card.created_at_ms, card }));
+  const events = sources.events
+    .map((card): Extract<Decision, { kind: "event" }> => ({ kind: "event", id: card.kind === "review" ? `landing:${card.entry_id}` : card.id, createdAtMs: card.created_at_ms, card }))
+    .sort(byAge);
   const reviews = new Set(sources.events.flatMap((card) => card.kind === "review" ? [card.entry_id] : []));
   const landings = sources.landings.filter((landing) => !reviews.has(landing.entry.id)).map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
-  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards, ...signIns, ...keys, ...elicitations, ...unreadables].sort(byAge), ...events.sort(byAge), ...landings];
+  return [
+    ...permissions,
+    ...[...questions, ...approvals, ...plans, ...modelCards, ...signIns, ...keys, ...elicitations, ...unreadables].sort(byAge),
+    ...events.filter(({ card }) => card.kind !== "shipped"),
+    ...landings,
+    ...events.filter(({ card }) => card.kind === "shipped"),
+  ];
 }
 
 function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {

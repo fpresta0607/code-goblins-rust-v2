@@ -107,6 +107,17 @@ test("a parked landing and its review are one decision with the same navigation 
   assert.deepEqual(queue, [{ kind: "event", card: review, id: "landing:land-search", createdAtMs: NOW }]);
 });
 
+test("an old shipped quest waits behind a new critical review and a failed landing", () => {
+  const queue = ids({
+    events: [
+      { kind: "shipped", id: "notice-landed-old", task_id: "old", title: "Done", created_at_ms: 1 },
+      { kind: "review", id: "review-new", entry_id: "new", project_id: "atlas", task_id: "search", title: "Search", head: "a".repeat(40), gate_id: "checks", sha256: "b".repeat(64), created_at_ms: NOW },
+    ],
+    landings: [landing("failed", "failed")],
+  });
+  assert.deepEqual(queue, ["landing:new", "landing:failed", "notice-landed-old"]);
+});
+
 test("a landing keeps its card id when its need changes", () => {
   assert.deepEqual(ids({ landings: [landing("land-search", "uncertain")] }), ids({ landings: [landing("land-search", "possible_merge")] }));
 });

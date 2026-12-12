@@ -67,6 +67,9 @@ const review = async (page, name, shown) => {
       await expect(crew).toHaveCount(width === "phone" ? 0 : 1);
       await openCommandCenter(page);
       await shown.waitFor();
+      if (["update", "stopped", "shipped"].includes(name)) {
+        await expect(shown.getByRole("button", { name: "Dismiss", exact: true })).toHaveCount(width === "phone" ? 0 : 1);
+      }
       await shown.scrollIntoViewIfNeeded();
       await page.mouse.move(0, 0);
       await page.evaluate(async () => {
@@ -103,7 +106,7 @@ try {
   await review(eventPage, "review", reviewCard);
   await reviewCard.getByRole("button", { name: "Merge" }).focus();
   await eventPage.keyboard.press("3");
-  for (const [kind, text] of [["update", "1.2.0"], ["shipped", "Search ranking"], ["stopped", "Turn failed"]]) {
+  for (const [kind, text] of [["update", "1.2.0"], ["stopped", "Turn failed"], ["shipped", "Search ranking"]]) {
     const card = eventCenter.locator(`[data-frame][data-feature="notice-${kind}"]`);
     await expect(card).toContainText(text);
     await review(eventPage, kind, card);

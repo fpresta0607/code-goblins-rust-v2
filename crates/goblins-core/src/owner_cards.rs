@@ -31,6 +31,8 @@ pub(crate) const SCHEMA: Schema = Schema {
             created_at_ms INTEGER NOT NULL,
             UNIQUE(chat_id,request_id));",
         "CREATE TABLE dismissed_notices_v1(id TEXT PRIMARY KEY);
+         INSERT INTO dismissed_notices_v1(id)
+            SELECT 'notice-landed-' || id FROM merge_train_v1 WHERE state='landed';
          CREATE TABLE ready_updates_v1(id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, created_at_ms INTEGER NOT NULL);",
     ],
 };

@@ -2371,7 +2371,7 @@ async fn attached_answer_survives_restart_and_a_correction_is_a_new_turn() {
     let f = Fixture::new().await;
     f.start_ceo().await;
     let request = json!({"id":"layout","prompt":"Which layout?","choices":[]});
-    let (status, _) = f.ceo_tool("goblins_ask_owner", request).await;
+    let (status, _) = f.ceo_tool("goblins_ask_owner", request.clone()).await;
     assert_eq!(status, StatusCode::OK);
     let (_, listed) = f.call("GET", "/v2/questions", None).await;
     let id = listed["questions"][0]["id"].as_str().unwrap();
@@ -2410,10 +2410,27 @@ async fn attached_answer_survives_restart_and_a_correction_is_a_new_turn() {
     assert!(messages[0].text.contains("The first layout"));
     assert!(messages[1].text.contains("The second layout"));
     assert!(f.wakes().await.is_empty());
-    let (_, original) = f
-        .ceo_tool("goblins_owner_decision", json!({"id":"layout"}))
-        .await;
-    assert_eq!(original["answer"], answer);
+    f.ok(
+        "POST",
+        &path,
+        json!({"expected_revision":2,"correction":"Use both layouts"}),
+    )
+    .await;
+    for (tool, arguments) in [
+        ("goblins_ask_owner", request),
+        ("goblins_owner_decision", json!({"id":"layout"})),
+    ] {
+        let (status, reply) = f.ceo_tool(tool, arguments).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            reply,
+            json!({
+                "id":"layout", "answer":answer,
+                "latest_correction":{"revision":3, "text":"Use both layouts"},
+                "attachment_delivery":"queued_message"
+            })
+        );
+    }
 }
 
 #[tokio::test]

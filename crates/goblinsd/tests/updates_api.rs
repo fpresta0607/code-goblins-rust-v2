@@ -486,6 +486,27 @@ async fn an_update_the_automatic_pass_refused_shows_on_its_row_with_the_reason()
 }
 
 #[tokio::test]
+async fn a_failed_card_refresh_does_not_undo_a_successful_update() {
+    let fixture = Fixture::installed("agent-ready").await;
+    fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+    fixture
+        .state_database()
+        .execute("DROP TABLE ready_updates_v1", [])
+        .unwrap();
+
+    let (status, reply) = fixture
+        .post(
+            "/v2/updates/agent/fixture-agent/apply",
+            json!({"operation_id":"press-2"}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["is_adapter_current"], true);
+    assert_eq!(reply["update"]["installed_version"], "1.1.0");
+}
+
+#[tokio::test]
 async fn one_press_switches_an_agent_or_reports_its_rollback_with_the_reason() {
     let fixture = Fixture::installed("agent-ready").await;
     let apply = |operation: &'static str| {

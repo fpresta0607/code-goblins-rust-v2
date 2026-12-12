@@ -18,7 +18,7 @@ type EventDecisionProps = {
 };
 
 export function EventDecisionCard({ decision, pager, tileId }: EventDecisionProps) {
-  const { crewSources, decisions, mergeTrains, tiles, openSettings, showCeo } = useShell();
+  const { crewSources, decisions, mergeTrains, tiles, openSettings, showCeo, isPhone } = useShell();
   const { card } = decision;
   const summary = summarizeDecision(decision, crewSources);
   const isBusy = decisions.busyId !== null;
@@ -57,7 +57,7 @@ export function EventDecisionCard({ decision, pager, tileId }: EventDecisionProp
       <p className="wrap-anywhere">{isUpdate && `${card.name} `}{detail}</p>
       <CardFoot>
         {pager.total > 1 && <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />}
-        <TextButton disabled={isBusy} onClick={() => void decisions.acknowledge(decision.id, card)}>Dismiss</TextButton>
+        {!isPhone && <TextButton disabled={isBusy} onClick={() => void decisions.acknowledge(decision.id, card)}>Dismiss</TextButton>}
         <span className="flex-1" />
         <Keycap onClick={open}>{isUpdate ? "About" : isStopped ? "Open CEO" : "Open quest"}</Keycap>
       </CardFoot>

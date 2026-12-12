@@ -38,7 +38,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey || !/^[1-9]$/.test(event.key)) return;
       const target = event.target;
       const root = center.current;
-      if (!root || !(target instanceof HTMLElement) || document.querySelector('[aria-modal="true"]')) return;
+      if (!root || !(target instanceof HTMLElement) || document.querySelector('dialog:modal, [aria-modal="true"]')) return;
       if (target !== document.body && !root.closest('[data-feature="command-center"]')?.contains(target)) return;
       if (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], [role="application"], .xterm, .monaco-editor, .cm-editor')) return;
       const group = target.closest('[role="radiogroup"]') ?? root.querySelector('[role="radiogroup"]');

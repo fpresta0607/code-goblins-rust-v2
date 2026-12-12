@@ -212,6 +212,11 @@ async fn apply(
             async move { updates::apply_agent(&agents, &id, &request.operation_id).await },
         )
         .await??;
-    record_updates(&c.sessions.store, &check(&c).await?).await?;
+    if let Err(error) = report(State(c)).await {
+        eprintln!(
+            "updates: could not refresh cards after applying the update: {:#}",
+            error.0
+        );
+    }
     Ok(Json(applied).into_response())
 }

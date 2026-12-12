@@ -9,6 +9,7 @@ use goblins_core::{
     bridge::{AgentToolCall, BridgeScope},
     resources::ResourcePolicy,
     session::SessionService,
+    state::StateStore,
     workflow::WorkflowService,
 };
 use goblinsd::control::{ConnectionInfo, Control, router};
@@ -453,6 +454,57 @@ async fn a_reason_with_marks_stacked_over_one_letter_raises_no_card() {
     );
     assert!(accented.is_ok(), "{accented:?}");
     assert_eq!(f.cards().await.len(), 1);
+}
+
+#[tokio::test]
+async fn upgrading_skips_already_landed_quests_but_reports_new_landings() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("state.sqlite3");
+    let store = StateStore::open(&path).unwrap();
+    let closed = store.when_closed();
+    drop(store);
+    closed.await;
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DROP TABLE dismissed_notices_v1;
+         DROP TABLE ready_updates_v1;
+         UPDATE owner_cards_schema SET version=1;",
+    )
+    .unwrap();
+    for position in 1..=66 {
+        let state = if position == 66 {
+            "requested"
+        } else {
+            "landed"
+        };
+        db.execute(
+            "INSERT INTO merge_train_v1 VALUES(?1,'project',?2,?1,?3,?4)",
+            params![
+                format!("quest-{position}"),
+                position,
+                state,
+                json!({"title":"Search"}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+
+    let store = StateStore::open(&path).unwrap();
+    assert!(
+        goblins_core::owner_cards::decisions(&store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.execute(
+        "UPDATE merge_train_v1 SET state='landed' WHERE position=66",
+        [],
+    )
+    .unwrap();
+    let cards = goblins_core::owner_cards::decisions(&store).await.unwrap();
+    assert!(
+        matches!(&cards[..], [goblins_core::owner_cards::Card::Shipped { task_id, .. }] if task_id == "quest-66")
+    );
 }
 
 #[tokio::test]

@@ -86,6 +86,12 @@ pub struct Card {
     pub decided_by: Option<Client>,
 }
 
+pub(crate) struct DecisionDetails {
+    pub answer: Option<Answer>,
+    pub latest_correction: Option<(u32, String)>,
+    pub has_attachments: bool,
+}
+
 pub struct QuestionInbox(StateStore);
 
 fn invalid(message: &str) -> StateError {
@@ -418,17 +424,40 @@ impl QuestionInbox {
     }
 
     pub async fn decision(&self, project: String, id: String) -> Result<Option<Answer>> {
+        Ok(self.decision_details(project, id).await?.answer)
+    }
+
+    pub(crate) async fn decision_details(
+        &self,
+        project: String,
+        id: String,
+    ) -> Result<DecisionDetails> {
         self.0
             .call(move |db, _| {
-                let answer: Option<String> = db
+                let (answer, has_attachments, revision, text) = db
                     .query_row(
-                        "SELECT answer FROM owner_questions WHERE project_id=?1 AND id=?2",
+                        "SELECT q.answer, s.attachments IS NOT NULL, c.revision, c.text
+                         FROM owner_questions q
+                         LEFT JOIN question_sessions_v1 s ON s.project_id=q.project_id AND s.question_id=q.id
+                         LEFT JOIN question_corrections_v1 c ON c.project_id=q.project_id AND c.question_id=q.id
+                         WHERE q.project_id=?1 AND q.id=?2 ORDER BY c.revision DESC LIMIT 1",
                         params![project, id],
-                        |r| r.get(0),
+                        |row| {
+                            Ok((
+                                row.get::<_, Option<String>>(0)?,
+                                row.get(1)?,
+                                row.get::<_, Option<u32>>(2)?,
+                                row.get::<_, Option<String>>(3)?,
+                            ))
+                        },
                     )
                     .optional()?
                     .ok_or_else(|| invalid("unknown project question"))?;
-                Ok(answer.as_deref().map(serde_json::from_str).transpose()?)
+                Ok(DecisionDetails {
+                    answer: answer.as_deref().map(serde_json::from_str).transpose()?,
+                    latest_correction: revision.zip(text),
+                    has_attachments,
+                })
             })
             .await
     }

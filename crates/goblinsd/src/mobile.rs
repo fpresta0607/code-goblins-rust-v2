@@ -480,12 +480,13 @@ async fn answer(
     let client = goblins_core::decided_by::Client::Phone {
         device_id: device.id.clone(),
     };
-    match c
-        .app
-        .questions
-        .respond(&c.app.chats, project, id, answer, client)
-        .await
-    {
+    let QuestionResponse::Plain(answer) = answer else {
+        return error(
+            StatusCode::FORBIDDEN,
+            "this device can only answer a question",
+        );
+    };
+    match c.app.questions.answer(project, id, answer, client).await {
         Ok(_) => Json(json!({"recorded":true})).into_response(),
         Err(_) => error(
             StatusCode::CONFLICT,
