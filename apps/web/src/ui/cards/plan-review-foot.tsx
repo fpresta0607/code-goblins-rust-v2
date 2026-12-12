@@ -29,7 +29,7 @@ export function PlanReviewFoot({ proposer, isBusy, send, onApprove, onDecline }:
   });
   return (
     <div className="grid gap-2">
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div data-card-actions="" className="flex flex-wrap items-center justify-end gap-2">
         {send ? (
           <Keycap icon="send" disabled={isBusy || send.isDisabled} onClick={send.onSend} {...explain("send")}>
             Send
