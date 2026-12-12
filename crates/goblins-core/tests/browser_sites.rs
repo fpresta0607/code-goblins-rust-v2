@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
