@@ -20,7 +20,7 @@ export function PhoneFaces({ ceoState, hasCeoConversation, onOpenCeo }: PhoneFac
   return (
     <div data-feature="crew-faces" className="flex flex-wrap justify-center gap-2">
       {hasCeoConversation && (
-        <button type="button" aria-label="CEO, conversation" onClick={onOpenCeo} className={FACE_CLASSES}>
+        <button type="button" aria-label="CEO, conversation" title="CEO, conversation" onClick={onOpenCeo} className={FACE_CLASSES}>
           <Goblin persona="ceo" state={ceoState} size="md" />
           <span className="absolute right-1 bottom-1">
             <StateMark state={ceoState} />
@@ -28,7 +28,7 @@ export function PhoneFaces({ ceoState, hasCeoConversation, onOpenCeo }: PhoneFac
         </button>
       )}
       {goblins.map((member) => (
-        <button key={member.id} type="button" aria-label={crewLabel(member)} onClick={() => openGoblin(member.chatId)} className={FACE_CLASSES}>
+        <button key={member.id} type="button" aria-label={crewLabel(member)} title={crewLabel(member)} onClick={() => openGoblin(member.chatId)} className={FACE_CLASSES}>
           <Goblin persona={member.persona} state={member.state} size="md" />
           <span className="absolute right-1 bottom-1">
             <StateMark state={member.state} />

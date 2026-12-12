@@ -30,8 +30,8 @@ export function PhoneHome({ session, slash, mention, voice, ceoState, blocker, c
         <PixelHeading as="h1" size="xl" className="text-center">
           {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}
         </PixelHeading>
-        <HomeComposer session={session} slash={slash} mention={mention} voice={voice} blocker={blocker} connectionError={connectionError} focusRevision={0} />
         <PhoneFaces ceoState={ceoState} hasCeoConversation={hasCeoConversation} onOpenCeo={onOpenCeo} />
+        <HomeComposer session={session} slash={slash} mention={mention} voice={voice} blocker={blocker} connectionError={connectionError} focusRevision={0} />
       </div>
     </>
   );

@@ -94,12 +94,15 @@ function reviewChecks(root) {
     if (style.transitionDuration !== "0s" && style.transitionProperty.split(", ").some((property) => property === "all" || property.endsWith("color"))) issues.push("Button transitions color");
   }
   for (const button of root.querySelectorAll("button")) {
-    if (!button.textContent.trim() && button.querySelector("svg") && !button.title) issues.push(`Missing tooltip: ${button.getAttribute("aria-label")}`);
+    if (!button.textContent.trim() && (button.querySelector("svg") || button.closest('[data-feature="crew-faces"]')) && !button.title) issues.push(`Missing tooltip: ${button.getAttribute("aria-label")}`);
   }
   for (const element of root.querySelectorAll(".glyph-key, .stage-line, .stage-rail, .tile-divider, [data-feature=sign-in-link] a")) {
     const style = getComputedStyle(element);
     if (style.transitionDuration !== "0s" && /color|shadow/.test(style.transitionProperty)) issues.push(`Motion: ${element.matches("a") ? "sign-in link" : element.classList[0]} transitions color or shadow`);
   }
+  const faces = root.querySelector('[data-feature="crew-faces"]');
+  const composer = root.querySelector('[data-feature="home"] [data-feature="composer"]');
+  if (faces && composer && faces.getBoundingClientRect().bottom > composer.getBoundingClientRect().top) issues.push("Crew follows the home composer");
   if (root.querySelector('[data-feature="alert"] [data-keycap]')) issues.push("Alert competes with Send");
   const permission = root.querySelector('[data-feature="permission-card"]');
   if (permission && !permission.textContent.includes("Allow in this chat")) issues.push("Run and Skip omit the working folder and chat grant");
@@ -121,7 +124,7 @@ async function capture(page, target, surface, route, theme, width, state, galler
     findings.push(`Gallery group reaches ${Math.round(gallery.clip.width)}px and overflows the viewport`);
   }
   for (const issue of findings) {
-    if (/^(Button transitions|Alert competes|Missing tooltip|Motion under)/.test(issue) || (issue.startsWith("Gallery group") && !surface.startsWith("cards /"))) issues.push(issue);
+    if (/^(Button transitions|Crew follows|Alert competes|Missing tooltip|Motion under)/.test(issue) || (issue.startsWith("Gallery group") && !surface.startsWith("cards /"))) issues.push(issue);
   }
   failures.push(...issues.map((issue) => `${surface} ${width} ${theme} ${issue}`));
   if (!gallery) await page.screenshot({ path: path.join(OUTPUT, image), animations: "disabled" });
