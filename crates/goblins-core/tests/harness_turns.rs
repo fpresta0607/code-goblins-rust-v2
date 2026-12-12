@@ -289,21 +289,6 @@ async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord
     .unwrap();
     chats.create(request).await.unwrap()
 }
-fn newest_descriptor(root: &Path) -> Value {
-    let terminals: Value =
-        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
-    let newest = terminals
-        .as_object()
-        .unwrap()
-        .values()
-        .max_by_key(|terminal| {
-            terminal["address"].as_str().unwrap()[1..]
-                .parse::<u32>()
-                .unwrap()
-        })
-        .unwrap();
-    serde_json::from_slice(&fs::read(newest["argv"][2].as_str().unwrap()).unwrap()).unwrap()
-}
 fn finish(root: &Path) {
     let path = root.join("terminals.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -349,6 +334,77 @@ async fn completed_chat(
 }
 
 #[tokio::test]
+async fn takeover_waiting_on_the_idle_check_cannot_start_after_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = completed_chat(root.path()).await;
+    let mut takeover = Box::pin(chats.takeover(
+        "chat-one",
+        TakeoverRequest {
+            operation_id: "late".into(),
+        },
+    ));
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        chats
+            .when_quiet(Path::new("/"), |_| async {
+                assert!(futures_util::poll!(&mut takeover).is_pending());
+                sessions.store.shutdown.cancel();
+                Ok::<_, goblins_core::harness::HarnessError>(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            takeover
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("engine is stopping")
+        );
+        assert!(chats.takeovers("chat-one").await.unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_refused_before_session_admission_stays_queued_for_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    let request = TurnRequest {
+        id: "waiting".into(),
+        text: "Work".into(),
+    };
+    let queued = chats.turn("chat-one", request).await.unwrap();
+
+    sessions.store.shutdown.cancel();
+    chats.tick().await.unwrap();
+    drop(chats);
+    drop(sessions);
+    let (sessions, chats) = services(root.path()).await;
+
+    assert_eq!(
+        chats.status("chat-one").await.unwrap().turns[0].state,
+        TurnState::Queued
+    );
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    assert_eq!(
+        sessions
+            .status(&queued.session_id)
+            .await
+            .unwrap()
+            .launch_state,
+        "running"
+    );
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    assert_eq!(terminals.as_object().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn takeover_intent_survives_restart_blocks_turns_and_cancels_without_launch() {
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = completed_chat(root.path()).await;
@@ -357,6 +413,14 @@ async fn takeover_intent_survives_restart_blocks_turns_and_cancels_without_launc
     };
     let takeover = chats.takeover("chat-one", request.clone()).await.unwrap();
     assert_eq!(takeover.state, TurnState::Queued);
+    let active = chats
+        .when_quiet(Path::new("/"), |active| async {
+            Ok::<_, goblins_core::harness::HarnessError>(active)
+        })
+        .await
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    assert!(active[0].contains("manual-1"));
     assert_eq!(takeover.provider_session_id, "stable-thread");
     assert!(sessions.status(&takeover.session_id).await.is_err());
     assert!(
@@ -784,6 +848,13 @@ async fn second_turn_ends(
     sessions.tick().await.unwrap();
     chats.tick().await.unwrap();
     (sessions, chats)
+}
+
+fn terminal_descriptor(root: &Path, address: &str) -> Value {
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    let path = terminals[address]["argv"][2].as_str().unwrap();
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
 fn newest_descriptor_path(root: &Path) -> String {
@@ -1378,7 +1449,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         .unwrap();
         chats.create(request).await.unwrap();
 
-        chats
+        let turn = chats
             .turn(
                 id,
                 TurnRequest {
@@ -1392,7 +1463,13 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         sessions.tick().await.unwrap();
 
         assert_eq!(launched_terminals(root.path()), index + 1, "{id}");
-        let launched = newest_descriptor(root.path());
+        let session = sessions.status(&turn.session_id).await.unwrap();
+        assert_eq!(
+            session.launch_state, "running",
+            "{id}: {:?}",
+            session.queue_reasons
+        );
+        let launched = terminal_descriptor(root.path(), session.address.as_deref().unwrap());
         assert_eq!(launched["options"]["sandbox"]["mode"], mode, "{id}");
         assert_eq!(
             launched["containment"].get("bubblewrap").is_some(),
@@ -1401,6 +1478,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         );
         assert_eq!(launched["containment"] == "uncontained", !contained, "{id}");
         finish(root.path());
+        sessions.tick().await.unwrap();
     }
 }
 
@@ -2851,10 +2929,11 @@ async fn quest_spend_takeover_removes_inherited_keys_and_refuses_untracked_sourc
     ));
     assert!(chats.takeovers("chat-one").await.unwrap().is_empty());
     set_environment(json!({}));
-    chats.takeover("chat-one", request).await.unwrap();
+    let takeover = chats.takeover("chat-one", request).await.unwrap();
     chats.tick().await.unwrap();
     sessions.tick().await.unwrap();
-    let launch = newest_descriptor(root.path());
+    let session = sessions.status(&takeover.session_id).await.unwrap();
+    let launch = terminal_descriptor(root.path(), session.address.as_deref().unwrap());
     assert_eq!(launch["interactive"], true);
     let unset = launch["environment"]["unset"].as_array().unwrap();
     for name in [

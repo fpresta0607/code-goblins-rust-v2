@@ -1379,20 +1379,25 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        call(
-            &gateway,
-            "POST",
-            "/api/projects/other/questions/confirm/answer",
-            host,
-            origin,
-            Some(cookie),
-            Some(json!({"kind":"choice","index":0}))
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
+    for answer in [
+        json!({"kind":"choice","index":0}),
+        json!({"expected_revision":1,"correction":"Wait"}),
+    ] {
+        assert_eq!(
+            call(
+                &gateway,
+                "POST",
+                "/api/projects/other/questions/confirm/answer",
+                host,
+                origin,
+                Some(cookie),
+                Some(answer)
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
     assert_eq!(
         call(
             &gateway,
@@ -1606,6 +1611,14 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .0,
         StatusCode::UNAUTHORIZED
     );
+    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO question_sessions_v1(project_id,question_id,chat_id,request_id)
+             VALUES('project','confirm','ceo','confirm')",
+            [],
+        )
+        .unwrap();
     let path = "/api/projects/project/questions/confirm/answer";
     assert!(
         call(
@@ -1634,6 +1647,28 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .await
         .0,
         StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &gateway,
+            "POST",
+            path,
+            host,
+            origin,
+            Some(cookie),
+            Some(json!({"expected_revision":1,"correction":"Change it"})),
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, history) = f.call("GET", "/v2/questions", None).await;
+    assert!(
+        history["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|card| card.get("corrections").is_none())
     );
     assert!(
         f.call("POST", &format!("/v2/mobile/devices/{id}/revoke"), None)

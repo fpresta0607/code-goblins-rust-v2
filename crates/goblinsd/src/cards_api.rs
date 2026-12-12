@@ -10,7 +10,7 @@ use axum::{
 };
 use goblins_core::{
     agents::ElicitationAnswer,
-    owner_cards::{Card, MAX_CARDS},
+    owner_cards::{self, Card, MAX_CARDS},
     secrets::SecretValue,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -100,6 +100,7 @@ async fn cards(
             .into_iter()
             .map(Card::SignIn),
     );
+    cards.extend(owner_cards::decisions(&c.sessions.store).await?);
     cards.truncate(MAX_CARDS);
     let mut reply = json!({ "cards": cards });
     if !is_phone {
@@ -120,6 +121,8 @@ async fn decline(
     body::<Nothing>(&bytes)?;
     if id.starts_with("spend-") {
         c.app.agents.decide_spend(&id, false).await?;
+    } else if id.starts_with("notice-") {
+        owner_cards::dismiss(&c.sessions.store, id).await?;
     } else {
         c.app.away.owners_step("Declining a key request").await?;
         c.app.key_requests.decline(&id).await?;

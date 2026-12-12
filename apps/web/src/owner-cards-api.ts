@@ -114,7 +114,17 @@ const spendCardSchema = z
   .strict();
 export type SpendCard = z.infer<typeof spendCardSchema>;
 
-const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, spendCardSchema]);
+const event = { id, created_at_ms: time };
+const quest = { ...event, title: line, task_id: id };
+const eventSchema = z.discriminatedUnion("kind", [
+  z.object({ ...quest, kind: z.literal("review"), project_id: id, entry_id: id, head: z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/), gate_id: id, sha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  z.object({ ...quest, kind: z.literal("shipped") }).strict(),
+  z.object({ ...event, kind: z.literal("update_ready"), name: line, version: line }).strict(),
+  z.object({ ...event, kind: z.literal("ceo_stopped"), state: z.enum(["failed", "cancelled", "uncertain"]) }).strict(),
+]);
+export type EventCard = z.infer<typeof eventSchema>;
+
+const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, spendCardSchema, eventSchema]);
 
 export type UnreadableCard = {
   kind: "unreadable";
@@ -178,6 +188,8 @@ export function createOwnerCardsClient(token: string) {
   };
   return {
     cards: async (signal?: AbortSignal) => readCards(await request("/cards", undefined, signal)),
+    acknowledge: (card: Exclude<EventCard, { kind: "review" }>) => decline(card.id),
+    approveMerge: (card: Extract<EventCard, { kind: "review" }>) => request(`/projects/${segment(card.project_id)}/rules/decisions`, { sha256: card.sha256 }),
     declineKey: (card: KeyCard) => decline(card.id),
     allowSpend: (card: SpendCard) => allow(card.id),
     declineSpend: (card: SpendCard) => decline(card.id),

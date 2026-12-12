@@ -12,13 +12,13 @@ use crate::{
     controller::executable_path,
     harness::{Sandbox, ToolMounts},
     integrations::{AgentManifest, DistributionChoice},
+    public_network::{PublicResolver, public_host},
 };
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     future::Future,
     io::{Read, Seek},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -43,89 +43,15 @@ pub trait Fetch: Send + Sync {
 /// Downloads over HTTPS only, following a few HTTPS redirects.
 pub struct HttpsFetch;
 
-fn public_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => {
-            let [first, second, third, _] = v4.octets();
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.is_documentation()
-                || first == 0
-                || first >= 240
-                || (first == 100 && (64..128).contains(&second))
-                || (first == 198 && (18..20).contains(&second))
-                || (first == 192 && second == 0 && third == 0))
-        }
-        IpAddr::V6(v6) => {
-            let segments = v6.segments();
-            let joined =
-                |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
-            let embedded = match segments {
-                [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
-                    Some(joined(high, low))
-                }
-                _ => v6.to_ipv4(),
-            };
-            match embedded {
-                Some(v4) => public_address(IpAddr::V4(v4)),
-                None => {
-                    !(v6.is_loopback()
-                        || v6.is_unspecified()
-                        || v6.is_multicast()
-                        || v6.is_unique_local()
-                        || v6.is_unicast_link_local()
-                        || segments[..2] == [0x64, 0xff9b]
-                        || segments[..2] == [0x2001, 0]
-                        || segments[0] & 0xffc0 == 0xfec0)
-                }
-            }
-        }
-    }
-}
-
-fn public_name(name: &str) -> bool {
-    let name = name.strip_suffix('.').unwrap_or(name);
-    name.contains('.')
-        && ![".local", ".localhost", ".internal", ".lan", ".home.arpa"]
-            .iter()
-            .any(|local| name.ends_with(local))
-}
-
 pub(super) fn https_url(url: &url::Url) -> anyhow::Result<()> {
-    let public = match url.host() {
-        Some(url::Host::Domain(name)) => public_name(name),
-        Some(url::Host::Ipv4(address)) => public_address(IpAddr::V4(address)),
-        Some(url::Host::Ipv6(address)) => public_address(IpAddr::V6(address)),
-        None => false,
-    };
     anyhow::ensure!(
-        url.scheme() == "https" && public && url.username().is_empty() && url.password().is_none(),
+        url.scheme() == "https"
+            && public_host(url)
+            && url.username().is_empty()
+            && url.password().is_none(),
         "only credential-free HTTPS downloads from a public address are allowed"
     );
     Ok(())
-}
-
-struct PublicResolver;
-
-impl reqwest_mcp::dns::Resolve for PublicResolver {
-    fn resolve(&self, name: reqwest_mcp::dns::Name) -> reqwest_mcp::dns::Resolving {
-        let host = name.as_str().to_owned();
-        Box::pin(async move {
-            let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 443))
-                .await?
-                .collect();
-            if addresses.is_empty() || !addresses.iter().all(|address| public_address(address.ip()))
-            {
-                return Err(format!("{host} does not resolve to public addresses only").into());
-            }
-            let addresses: reqwest_mcp::dns::Addrs = Box::new(addresses.into_iter());
-            Ok(addresses)
-        })
-    }
 }
 
 impl Fetch for HttpsFetch {
@@ -426,10 +352,16 @@ async fn package(
     Ok(Path::new("node_modules").join(".bin").join(program))
 }
 
-fn sha256(reader: &mut impl Read) -> Result<String> {
+fn sha256(
+    reader: &mut impl Read,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
+        if shutdown.is_cancelled() {
+            return Err(AgentError::Install("the engine is stopping".into()));
+        }
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             return Ok(hex::encode(hasher.finalize()));
@@ -444,16 +376,17 @@ fn checked_unpack(
     packing: Packing,
     staging: &Path,
     deadline: std::time::Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<String> {
     let mut file = std::fs::File::open(download)?;
-    let digest = sha256(&mut file)?;
+    let digest = sha256(&mut file, &shutdown)?;
     if !expected.eq_ignore_ascii_case(&digest) {
         return Err(AgentError::Install(format!(
             "the archive does not match the registry checksum: expected {expected}, downloaded {digest}"
         )));
     }
     file.rewind()?;
-    archive::unpack(packing, file, staging, deadline)?;
+    archive::unpack(packing, file, staging, deadline, shutdown)?;
     Ok(digest)
 }
 
@@ -463,6 +396,7 @@ async fn archive(
     expected: &str,
     staging: &Path,
     deadline: Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<String> {
     let download = staging.join(".download");
     match tokio::time::timeout_at(deadline, config.fetch.fetch(url, &download, MAX_ARCHIVE)).await {
@@ -480,7 +414,14 @@ async fn archive(
         let (download, expected, staging) =
             (download.clone(), expected.to_owned(), staging.to_owned());
         tokio::task::spawn_blocking(move || {
-            checked_unpack(&download, &expected, packing, &staging, deadline.into_std())
+            checked_unpack(
+                &download,
+                &expected,
+                packing,
+                &staging,
+                deadline.into_std(),
+                shutdown,
+            )
         })
         .await
         .map_err(|error| AgentError::Other(error.into()))??
@@ -489,10 +430,18 @@ async fn archive(
     Ok(digest)
 }
 
-fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
+fn tree_entries(
+    root: &Path,
+    folder: &Path,
+    hasher: &mut Sha256,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(folder)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
+        if shutdown.is_cancelled() {
+            return Err(AgentError::Install("the engine is stopping".into()));
+        }
         let path = entry.path();
         let relative = path
             .strip_prefix(root)
@@ -505,13 +454,13 @@ fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
             hasher.update(format!("link\0{relative}\0{}\0", target.to_string_lossy()));
         } else if metadata.is_dir() {
             hasher.update(format!("folder\0{relative}\0"));
-            tree_entries(root, &path, hasher)?;
+            tree_entries(root, &path, hasher, shutdown)?;
         } else if metadata.is_file() {
             #[cfg(unix)]
             let mode = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111;
             #[cfg(not(unix))]
             let mode = 0;
-            let content = sha256(&mut std::fs::File::open(&path)?)?;
+            let content = sha256(&mut std::fs::File::open(&path)?, shutdown)?;
             hasher.update(format!("file\0{relative}\0{mode:o}\0{content}\0"));
         } else {
             return Err(AgentError::Install(format!(
@@ -528,12 +477,16 @@ pub fn unpack_tar_gz(archive: &Path, into: &Path, deadline: std::time::Instant) 
         std::fs::File::open(archive)?,
         into,
         deadline,
+        Default::default(),
     )
 }
 
-pub(super) fn tree_digest(root: &Path) -> Result<String> {
+pub(super) fn tree_digest(
+    root: &Path,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<String> {
     let mut hasher = Sha256::new();
-    tree_entries(root, root, &mut hasher)?;
+    tree_entries(root, root, &mut hasher, shutdown)?;
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -601,6 +554,7 @@ pub(super) async fn fetch(
     version: &str,
     staging: &Path,
     deadline: Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<Fetched> {
     match plan {
         Plan::Package { package: name, .. } => Ok(Fetched {
@@ -618,7 +572,7 @@ pub(super) async fn fetch(
             program,
             ..
         } => Ok(Fetched {
-            checksum: Some(archive(config, url, sha256, staging, deadline).await?),
+            checksum: Some(archive(config, url, sha256, staging, deadline, shutdown).await?),
             program: program.clone(),
         }),
     }

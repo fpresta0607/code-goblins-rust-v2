@@ -152,11 +152,37 @@ try {
   await terminal.getByRole("button", { name: "Atlas running", exact: true }).click();
   await terminal.locator(".xterm").waitFor();
   await expect.poll(() => page.evaluate(() => document.activeElement?.closest(".xterm") !== null), { message: "the live terminal takes the keys" }).toBe(true);
+  fixture.question.answer = null;
+  const selected = center.getByRole("radio", { name: /^Run checks/ });
+  await expect(selected).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("2");
+  await expect(selected).toHaveAttribute("aria-checked", "true");
   const uploads = fixture.speechUploads.length;
   await holdShortcut();
   await releaseShortcut();
   await expect(lines.filter({ hasText: "Listening" })).toHaveCount(0);
   assert.equal(fixture.speechUploads.length, uploads, "the shortcut does nothing while a terminal has the keys");
+
+  await center.getByRole("radio", { name: "Other" }).click();
+  const answer = center.getByLabel("Your answer", { exact: true });
+  await page.evaluate(() => {
+    const start = MediaRecorder.prototype.start;
+    MediaRecorder.prototype.start = function (...args) {
+      this.addEventListener("dataavailable", (event) => {
+        if (event.data.size > 0) window.hasRecordedAnswer = true;
+      });
+      return start.apply(this, args);
+    };
+  });
+  await answer.focus();
+  await holdShortcut();
+  await expect(center.locator("[data-feature='dictation']")).toContainText("Listening");
+  await page.waitForFunction(() => window.hasRecordedAnswer);
+  await releaseShortcut();
+  await expect(answer).toHaveValue(HEARD, POLLED);
+  await center.getByRole("button", { name: "Send decision" }).click();
+  await expect(selected).toHaveCount(0);
+  assert.deepEqual(fixture.question.answer, { kind: "custom", text: HEARD });
 
   const planFixture = fixtureFor("reviewing-plan");
   planFixture.speech = { isReady: true, heard: HEARD };

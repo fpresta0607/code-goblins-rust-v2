@@ -19,7 +19,7 @@ export type DeliveryStep =
   | { kind: "ship"; gateId: string; branch: string }
   | { kind: "merge"; gateId: string; shipOperationId: string; head: string }
   | null;
-export type Note = { id: string; path: string; line: number; text: string; head: string | null; created_at_ms: number };
+export type Note = { id: string; path: string; line: number; end_line?: number; text: string; head: string | null; created_at_ms: number };
 
 const STATUS_LETTERS: Readonly<Record<ChangeStatus, string>> = {
   modified: "M",
@@ -210,9 +210,13 @@ export function changeViews(entries: readonly StatusEntry[], diffs: readonly Fil
   ];
 }
 
+export function displayGitPath(path: string): string {
+  return path.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/gu, (character) => `\\u{${character.codePointAt(0)?.toString(16)}}`);
+}
+
 export function changeRow(view: ChangeView): ChangeRowView {
   const isFolder = view.path.endsWith("/");
-  const path = isFolder ? view.path.slice(0, -1) : view.path;
+  const path = displayGitPath(isFolder ? view.path.slice(0, -1) : view.path);
   return {
     path: view.path,
     name: isFolder ? `${baseName(path)}/` : baseName(path),
@@ -225,11 +229,45 @@ export function changeRow(view: ChangeView): ChangeRowView {
   };
 }
 
-export function addedLines(content: string): DiffLine[] {
+export function addedLines(content: string): Exclude<DiffLine, { tone: "skip" }>[] {
   if (content === "") return [];
   const lines = content.split("\n");
   if (content.endsWith("\n")) lines.pop();
   return lines.map((text, index) => ({ tone: "add", text: text.endsWith("\r") ? text.slice(0, -1) : text, oldLine: null, newLine: index + 1 }));
+}
+
+export function wholeFileLines(content: string, diff: readonly DiffLine[]): DiffLine[] {
+  const lines = addedLines(content);
+  for (const line of lines) line.tone = "context";
+  for (const change of diff) {
+    if (change.tone === "skip" || change.newLine === null) continue;
+    const line = lines[change.newLine - 1];
+    if (!line || line.text !== change.text.replace(/\r$/, "")) throw new Error("File changed since the diff");
+    line.tone = change.tone;
+  }
+  return lines;
+}
+
+type CodeLine = Exclude<DiffLine, { tone: "skip" }>;
+export type DiffRow = { before?: CodeLine; after?: CodeLine; skipped?: number };
+
+export function diffRows(lines: readonly DiffLine[], isSplit: boolean): DiffRow[] {
+  const rows: DiffRow[] = [];
+  let pair = 0;
+  for (const line of lines) {
+    if (line.tone === "skip") rows.push({ skipped: line.count });
+    else if (!isSplit) rows.push({ after: line });
+    else if (line.tone === "context") rows.push({ before: line, after: line });
+    else if (line.tone === "remove") {
+      rows.push({ before: line });
+      continue;
+    } else if (pair < rows.length) {
+      rows[pair++].after = line;
+      continue;
+    } else rows.push({ after: line });
+    pair = rows.length;
+  }
+  return rows;
 }
 
 export function changeNote(view: Pick<ChangeView, "path" | "previousPath" | "status" | "diff">): string | null {
@@ -237,7 +275,7 @@ export function changeNote(view: Pick<ChangeView, "path" | "previousPath" | "sta
   if (view.diff?.isBinary) return "Binary file";
   if (view.status === "untracked") return null;
   if (view.diff && view.diff.lines.length > 0) return null;
-  return view.previousPath ? `Renamed from ${view.previousPath}` : "No line changes";
+  return view.previousPath ? `Renamed from ${displayGitPath(view.previousPath)}` : "No line changes";
 }
 
 export function fileDiffViews(diffs: readonly FileDiff[]): FileDiffView[] {
