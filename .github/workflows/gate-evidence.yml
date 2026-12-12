@@ -1,0 +1,75 @@
+name: Gate evidence
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA reachable from main
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-evidence-${{ github.event.pull_request.number || inputs.commit }}
+  cancel-in-progress: true
+
+jobs:
+  fixtures:
+    name: Gate fixtures ${{ github.event.pull_request.head.sha || inputs.commit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TESTED_COMMIT: ${{ github.event.pull_request.head.sha || inputs.commit }}
+    steps:
+      - name: Require a full commit SHA
+        run: '[[ "$TESTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.TESTED_COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the checkout and dispatched release line
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_COMMIT"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            git merge-base --is-ancestor "$TESTED_COMMIT" origin/main
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install Rust and Linux test dependencies
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+          for source in /etc/apt/sources.list.d/*; do
+            if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
+          done
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap xvfb passt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --ro-bind / / /bin/true
+      - name: Check the collector and repository rules
+        run: |
+          python3 -m unittest discover -s scripts -p test_gate_results.py
+          python3 -m unittest discover -s scripts -p test_repo_rules.py
+      - name: Build production web assets before browser fixtures
+        working-directory: apps/web
+        run: |
+          npm ci --include=dev
+          npm test
+          npm run build
+          npx --no-install playwright install --with-deps chromium
+      - name: Run named Rust, browser and script fixtures
+        run: python3 scripts/check-gate-results.py --commit "$TESTED_COMMIT" --collect
+      - name: Retain sanitized counts only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-fixtures-${{ env.TESTED_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-results.json
+          if-no-files-found: error
+          retention-days: 30
