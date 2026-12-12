@@ -3,20 +3,63 @@ use crate::{
     projects::{bounded_text, open_entry},
     workspace::framed,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use cap_std::{ambient_authority, fs::Dir};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs,
     io::{Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
+    sync::Mutex,
 };
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
+const MAX_RUNNING: usize = 4;
+
+#[derive(Default)]
+pub(super) struct Runs {
+    chats: Mutex<HashSet<String>>,
+}
+
+pub(super) struct Run<'a> {
+    runs: &'a Runs,
+    chat: String,
+}
+
+impl Runs {
+    pub(super) fn begin(&self, chat: &str) -> Result<Run<'_>> {
+        let mut chats = self
+            .chats
+            .lock()
+            .map_err(|_| anyhow!("the product run limit is unusable"))?;
+        ensure!(
+            !chats.contains(chat),
+            "this chat already has a product run in progress; wait for it to finish"
+        );
+        ensure!(
+            chats.len() < MAX_RUNNING,
+            "{MAX_RUNNING} product runs are already in progress; try again when one finishes"
+        );
+        chats.insert(chat.to_owned());
+        Ok(Run {
+            runs: self,
+            chat: chat.to_owned(),
+        })
+    }
+}
+
+impl Drop for Run<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut chats) = self.runs.chats.lock() {
+            chats.remove(&self.chat);
+        }
+    }
+}
 
 pub(super) fn location(state: &Path, project: &str) -> PathBuf {
     state.join("gates").join(project)
@@ -336,6 +379,37 @@ pub(super) fn command(snapshot: &Path, path: &str, arguments: &[String]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_runs_one_product_at_a_time_and_the_engine_a_few() {
+        let runs = Runs::default();
+
+        let first = runs.begin("chat-0").unwrap();
+        let same_chat = runs.begin("chat-0");
+        let others: Vec<_> = (1..MAX_RUNNING)
+            .map(|chat| runs.begin(&format!("chat-{chat}")).unwrap())
+            .collect();
+        let over_the_limit = runs.begin("one-too-many");
+        drop(first);
+        let after_one_finishes = runs.begin("one-too-many");
+
+        assert!(
+            same_chat
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("already has a product run")
+        );
+        assert!(
+            over_the_limit
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("already in progress")
+        );
+        assert!(after_one_finishes.is_ok());
+        drop(others);
+    }
 
     fn build_folder(root: &Path, folder: &str) -> PathBuf {
         let path = root.join("product-builds/session").join(folder);

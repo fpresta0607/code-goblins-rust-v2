@@ -23,6 +23,9 @@ const ENGINE_FOLDERS: [&str; 4] = ["agents", "bridges", "gates", "worktrees"];
 const SHIMS: &str = "/run/goblins";
 const OPENER: &str = "/run/goblins/xdg-open";
 const INSTALL_HOME: &str = "/tmp/home";
+const PRODUCT_TMP_BYTES: u64 = 64 * 1024 * 1024;
+const PRODUCT_PROCESSES: u32 = 64;
+const PRODUCT_ADDRESS_SPACE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub(crate) const LINK_OUTBOX: &str = "/run/goblins/links";
 const TERMINAL_PROGRAM: [&str; 2] = ["/usr/bin/env", "--default-signal=INT,QUIT"];
 const OWNER_VARIABLES: [&str; 6] = [
@@ -555,15 +558,24 @@ impl Sandbox {
         command: Vec<String>,
     ) -> Result<SandboxedCommand> {
         let executable = self.program()?;
-        let mut args = base_arguments(SandboxNetwork::Disabled, true);
+        let mut args = sized_arguments(SandboxNetwork::Disabled, true, Some(PRODUCT_TMP_BYTES));
         args.push("--clearenv".into());
         args.extend(["--dir".into(), INSTALL_HOME.into()]);
         home_arguments(&mut args, Path::new(INSTALL_HOME));
         args.extend(["--setenv".into(), "PATH".into(), "/usr/bin:/bin".into()]);
         bind(&mut args, snapshot, Path::new("/product"), false);
         args.extend(["--chdir".into(), "/product".into()]);
+        let limited = [
+            "/usr/bin/prlimit".to_owned(),
+            format!("--nproc={PRODUCT_PROCESSES}"),
+            format!("--as={PRODUCT_ADDRESS_SPACE_BYTES}"),
+            "--".to_owned(),
+        ];
         Ok(SandboxedCommand::contained(
-            executable, args, command, false,
+            executable,
+            args,
+            limited.into_iter().chain(command).collect(),
+            false,
         ))
     }
 
@@ -974,6 +986,14 @@ fn project_arguments(args: &mut Vec<String>, cwd: &Path, policy: &SandboxPolicy)
 }
 
 fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
+    sized_arguments(network, is_own_session, None)
+}
+
+fn sized_arguments(
+    network: SandboxNetwork,
+    is_own_session: bool,
+    tmp_bytes: Option<u64>,
+) -> Vec<String> {
     let mut args = [
         "--die-with-parent",
         "--unshare-user",
@@ -986,13 +1006,13 @@ fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> 
         "/proc",
         "--dev",
         "/dev",
-        "--tmpfs",
-        "/tmp",
-        "--tmpfs",
-        "/run",
     ]
     .map(str::to_owned)
     .to_vec();
+    if let Some(bytes) = tmp_bytes {
+        args.extend(["--size".into(), bytes.to_string()]);
+    }
+    args.extend(["--tmpfs", "/tmp", "--tmpfs", "/run"].map(str::to_owned));
     if is_own_session {
         args.push("--new-session".into());
     }
@@ -1605,6 +1625,76 @@ mod tests {
 
         assert!(
             ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn product_output(script: &str) -> std::process::Output {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = root.path().join("snapshot");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let sandbox = Sandbox::start(Path::new("bwrap"), root.path().into()).await;
+        let launch = sandbox
+            .product_launch(
+                &snapshot,
+                vec!["/usr/bin/python3".into(), "-c".into(), script.into()],
+            )
+            .unwrap();
+        tokio::time::timeout(
+            SANDBOX_HANG_LIMIT,
+            crate::agents::async_agent_process(&launch.executable)
+                .args(launch.args)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_cannot_fill_its_tmp_past_the_limit() {
+        let script = "import errno\nchunk = b'x' * (1 << 20)\ntry:\n    with open('/tmp/fill', 'wb') as file:\n        for _ in range(256):\n            file.write(chunk)\n            file.flush()\nexcept OSError as error:\n    raise SystemExit(0 if error.errno == errno.ENOSPC else 2)\nraise SystemExit(1)";
+
+        let ran = product_output(script).await;
+
+        assert_eq!(
+            ran.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_cannot_fork_without_bound() {
+        let script = "import os, signal\nchildren = []\n\ndef end():\n    for pid in children:\n        os.kill(pid, signal.SIGKILL)\n        os.waitpid(pid, 0)\n\ntry:\n    for _ in range(400):\n        pid = os.fork()\n        if pid == 0:\n            signal.pause()\n            os._exit(0)\n        children.append(pid)\nexcept OSError:\n    end()\n    raise SystemExit(0)\nend()\nraise SystemExit(1)";
+
+        let ran = product_output(script).await;
+
+        assert_eq!(
+            ran.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_cannot_reserve_address_space_without_bound() {
+        let script = "import mmap\nheld = []\ntry:\n    for _ in range(40):\n        held.append(mmap.mmap(-1, 256 << 20))\nexcept OSError:\n    raise SystemExit(0)\nraise SystemExit(1)";
+
+        let ran = product_output(script).await;
+
+        assert_eq!(
+            ran.status.code(),
+            Some(0),
             "{}",
             String::from_utf8_lossy(&ran.stderr)
         );

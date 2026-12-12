@@ -160,6 +160,7 @@ pub struct GateService {
     chats: Arc<ChatService>,
     mutations: Mutex<()>,
     shipping: Mutex<()>,
+    product_runs: product::Runs,
 }
 
 fn has_finished_build(status: &str) -> bool {
@@ -231,6 +232,7 @@ impl GateService {
             chats,
             mutations: Mutex::new(()),
             shipping: Mutex::new(()),
+            product_runs: product::Runs::default(),
         }))
     }
     pub async fn list(&self, project_id: &str) -> Result<Vec<GateRecord>> {
@@ -608,6 +610,7 @@ impl GateService {
         path: &str,
         arguments: &[String],
     ) -> Result<Value> {
+        let _run = self.product_runs.begin(chat_id)?;
         let gate = self.get(project_id, gate_id).await?;
         ensure!(gate.status == "passed", "gate has not passed");
         let digest = gate
