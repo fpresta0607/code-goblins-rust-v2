@@ -166,7 +166,7 @@ try {
     ...servedList,
     sites: [
       { ...servedList.sites[0], id: "long", name: LONG_NAME, name_from: "page" },
-      ...Array.from({ length: 30 }, (_, index) => ({ ...servedList.sites[1], id: `quiet-${index}`, address: `http://localhost:${5000 + index}/` })),
+      ...Array.from({ length: 23 }, (_, index) => ({ ...servedList.sites[1], id: `quiet-${index}`, address: `http://localhost:${5000 + index}/` })),
     ],
   };
   await openTool();
@@ -178,20 +178,21 @@ try {
   await expect(cards.locator("b"), "no markup from a name becomes an element").toHaveCount(0);
   await expect(cards.locator("img[src='x']")).toHaveCount(0);
   assert.notEqual(await page.title(), "owned");
-  await expect(cards.getByRole("button"), "at most 24 cards").toHaveCount(24);
+  await expect(cards.getByRole("button"), "a full list of 24 cards").toHaveCount(24);
   await review("browser-sites-long", long, ["desktop"]);
   await closeTile();
 
-  sites.list = { ...servedList, owner: "someone" };
-  await openTool();
-  await expect(tile.getByRole("alert"), "a list with an unknown field is refused").toHaveText("The controller returned sites this screen does not understand.");
-  await expect(cards).toHaveCount(0);
-  await closeTile();
-  sites.list = { ...servedList, sites: [{ ...servedList.sites[0], url: "https://example.org/" }] };
-  await openTool();
-  await expect(tile.getByRole("alert"), "a site with an unknown field refuses the list").toBeVisible();
-  await expect(cards).toHaveCount(0);
-  await closeTile();
+  for (const [reason, list] of [
+    ["a list of 25 sites", { ...servedList, sites: [...sites.list.sites, servedList.sites[0]] }],
+    ["a list with an unknown field", { ...servedList, owner: "someone" }],
+    ["a site with an unknown field", { ...servedList, sites: [{ ...servedList.sites[0], url: "https://example.org/" }] }],
+  ]) {
+    sites.list = list;
+    await openTool();
+    await expect(tile.getByRole("alert"), reason).toHaveText("The controller returned sites this screen does not understand.");
+    await expect(cards).toHaveCount(0);
+    await closeTile();
+  }
 
   sites.list = structuredClone(servedList);
   fixture.browsers.set("studio", { siteOrigins: ["http://localhost:4100"], startedBy: null, tabs: [], shown: null, grantsControl: true, closeReason: null });
