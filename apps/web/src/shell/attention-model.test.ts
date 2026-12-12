@@ -153,7 +153,7 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
       kind: "permission",
       id: "permission:pip:turn:p",
       createdAtMs: 0,
-      permission: { id: "p", chat_id: "pip", turn_id: "turn", title: "cargo publish --allow-dirty", tool_kind: "execute", command: null, folder: "/projects/atlas", paths: [], paths_unknown: false, changes: [], is_whole: true, has_hidden_characters: false, is_outside_sandbox: false, can_allow_in_chat: true, options: [], created_at_ms: 0 },
+      permission: { id: "p", chat_id: "pip", turn_id: "turn", title: "cargo publish --allow-dirty", tool_kind: "execute", command: null, folder: "/projects/atlas", paths: [], paths_unknown: false, changes: [], is_whole: true, has_hidden_characters: false, is_outside_sandbox: false, raw_input: "{}", can_allow_in_chat: true, options: [], created_at_ms: 0 },
     },
     expected: { title: "Login tests", body: "Asks to run a tool" },
   },

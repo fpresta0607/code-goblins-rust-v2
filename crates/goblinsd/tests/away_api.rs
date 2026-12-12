@@ -229,7 +229,8 @@ impl Fixture {
             is_whole: true,
             has_hidden_characters: false,
             is_outside_sandbox: false,
-            grant: vec!["execute\0/work\0make migrate".into()],
+            grant: Some("a".repeat(64)),
+            raw_input: Some(r#"{"command":"make migrate"}"#.into()),
             created_at_ms: now_ms(),
         };
         let file = directory.join(format!("{}.request.json", request.id));
@@ -582,7 +583,7 @@ async fn a_permission_is_allowed_in_this_chat_only_for_an_offered_allow_option()
     assert_eq!(allowed, StatusCode::OK, "{answer}");
     assert_eq!(
         chat["chat"]["permissions"]["allowed_in_chat"],
-        json!(["execute\0/work\0make migrate"])
+        json!(["a".repeat(64)])
     );
 }
 

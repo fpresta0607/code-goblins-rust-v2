@@ -8,6 +8,7 @@ import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const FOLDER = "/projects/atlas";
+const INPUT = JSON.stringify({ command: ["cargo", "test", "login", "--", "--nocapture"], env: { NOTE: "a  b\nc" } });
 const SESSION_FILE = `${FOLDER}/src/auth/session.rs`;
 
 const errors = [];
@@ -25,6 +26,7 @@ fixture.permissions = [
     title: "Run the login tests",
     tool_kind: "execute",
     command: "cargo test login -- --nocapture",
+    raw_input: INPUT,
     folder: FOLDER,
     options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }],
     created_at_ms: now - 3000,
@@ -36,7 +38,8 @@ fixture.permissions = [
     title: "Write the session refresh",
     tool_kind: "edit",
     folder: FOLDER,
-    paths: [SESSION_FILE],
+    raw_input: JSON.stringify({ path: SESSION_FILE, replace_all: false }),
+    paths: [SESSION_FILE, FOLDER + "/two  spaces\n.txt"],
     changes: [{ path: SESSION_FILE, old_text: "refresh_at: expiry,\n", new_text: "refresh_at: expiry - REFRESH_MARGIN,\n", is_cut: false }],
     options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }],
     created_at_ms: now - 2000,
@@ -49,6 +52,7 @@ fixture.permissions = [
     tool_kind: "execute",
     command: "git -C /home/owner/notes pull",
     folder: "/home/owner/notes",
+    raw_input: JSON.stringify({ command: "git -C /home/owner/notes pull", cwd: "/home/owner/notes" }),
     is_outside_sandbox: true,
     options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }],
     created_at_ms: now - 1000,
@@ -89,11 +93,18 @@ const openPip = async () => {
 const review = async (name, show) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
-    for (const width of ["desktop", "phone"]) {
-      await page.setViewportSize(VIEWPORTS[width]);
+    const widths = name === "permission-command" || name === "permission-change" ? ["desktop", "narrow", "phone"] : ["desktop", "phone"];
+    for (const width of widths) {
+      await page.emulateMedia({ reducedMotion: width === "narrow" ? "reduce" : "no-preference" });
+      await page.setViewportSize(width === "narrow" ? { width: 1040, height: 900 } : VIEWPORTS[width]);
       await expect(crew).toHaveCount(width === "phone" ? 0 : 1);
       const shown = await show();
       await shown.waitFor();
+      if (width === "narrow") {
+        const decline = card.getByRole("button", { name: "Decline", exact: true });
+        await decline.focus();
+        await expect(decline).toBeFocused();
+      }
       await shown.scrollIntoViewIfNeeded();
       await page.evaluate(async () => {
         await document.fonts.ready;
@@ -120,7 +131,7 @@ try {
 
   await openCommandCenter();
   await expect(card).toContainText("cargo test login -- --nocapture");
-  await expect(card.locator('bdi[dir="ltr"]')).toHaveText("cargo test login -- --nocapture");
+  assert.deepEqual(await card.locator('bdi[dir="ltr"]').allTextContents(), ["cargo test login -- --nocapture", JSON.stringify(FOLDER), INPUT]);
   await expect(card).toContainText(FOLDER);
   await expect(card.getByRole("button", { name: "Allow in this chat", exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Decline", exact: true })).toBeVisible();
@@ -133,6 +144,8 @@ try {
 
   await expect(card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` })).toBeVisible();
   await expect(card).toContainText("refresh_at: expiry - REFRESH_MARGIN,");
+  assert.ok((await card.locator('bdi[dir="ltr"]').allTextContents()).includes(JSON.stringify(FOLDER + "/two  spaces\n.txt")));
+  assert.ok((await card.locator("figure pre").textContent()).includes("REFRESH_MARGIN,\\n"));
   await review("permission-change", async () => {
     await openCommandCenter();
     return card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` });
@@ -150,7 +163,7 @@ try {
   await expect.poll(decisions).toEqual([{ option_index: 0, scope: "chat" }, { option_index: 1 }, { option_index: 0 }]);
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
 
-  fixture.permissions = [{ id: "44444444-aaaa-4444-8444-444444444444", chat_id: pipChat.id, turn_id: turnId, title: "Run", tool_kind: "execute", command: "echo safe\\u{202e}fr- mr", folder: FOLDER, is_whole: false, has_hidden_characters: true, can_allow_in_chat: false, options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }], created_at_ms: Date.now() }];
+  fixture.permissions = [{ id: "44444444-aaaa-4444-8444-444444444444", chat_id: pipChat.id, turn_id: turnId, title: "Run", tool_kind: "execute", raw_input: String.raw`{"command":"echo safe\u{202e}fr- mr"}`, command: "echo safe\\u{202e}fr- mr", folder: FOLDER, is_whole: false, has_hidden_characters: true, can_allow_in_chat: false, options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }], created_at_ms: Date.now() }];
   await expect(card).toContainText("Not shown whole");
   await expect(card).toContainText("Hidden characters shown");
   await expect(card).toContainText("echo safe\\u{202e}fr- mr");

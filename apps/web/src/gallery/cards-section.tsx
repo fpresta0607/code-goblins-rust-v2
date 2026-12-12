@@ -35,18 +35,19 @@ export function CardsSection() {
 
       <GalleryGroup title="Permission: a command, a file change, and a command from outside the sandbox">
         <div className="grid grid-cols-3 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
-          <PermissionCard persona="operations" asker="Rook" command="npm run migrate -- --env staging" facts={PERMISSION_FACTS} onCopy={noop} onDecline={noop} onAllowInChat={noop} onAllowOnce={noop} />
+          <PermissionCard persona="operations" asker="Rook" command="npm run migrate -- --env staging" rawInput={JSON.stringify({ command: "npm run migrate -- --env staging" })} facts={PERMISSION_FACTS} onCopy={noop} onDecline={noop} onAllowInChat={noop} onAllowOnce={noop} />
           <PermissionCard
             persona="builder"
             asker="Pip"
             command={null}
+            rawInput={JSON.stringify({ path: "src/form.rs" })}
             changes={<DiffBlock path="/projects/shop-api/src/form.rs" rows={diffRows("let total = 0;\n", "let total = cart.sum();\n")} />}
             facts={CHANGE_FACTS}
             onDecline={noop}
             onAllowInChat={noop}
             onAllowOnce={noop}
           />
-          <PermissionCard persona="operations" asker="Rook" command="git -C ~/notes pull" facts={OUTSIDE_FACTS} onCopy={noop} onDecline={noop} onAllowOnce={noop} />
+          <PermissionCard persona="operations" asker="Rook" command="git -C ~/notes pull" rawInput={JSON.stringify({ command: "git -C ~/notes pull" })} facts={OUTSIDE_FACTS} onCopy={noop} onDecline={noop} onAllowOnce={noop} />
         </div>
       </GalleryGroup>
 

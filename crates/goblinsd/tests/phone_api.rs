@@ -1456,6 +1456,19 @@ async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the
     f.goblin_chat("outside", json!({"mode": "outside_sandbox"}))
         .await;
 
+    let mut modes = Vec::new();
+    for mode in ["auto_accept_edits", "full_access", "supervised"] {
+        modes.push(
+            f.phone(
+                "POST",
+                "/v2/chats/outside/permission-mode",
+                &phone.credential(),
+                Some(json!({"mode":mode})),
+            )
+            .await
+            .0,
+        );
+    }
     let raw_from_phone = f.start_raw("raw", Some(&phone)).await;
     let raw_from_desktop = f.start_raw("raw-desk", None).await;
     let contained_from_phone = f.phone_command(&phone, "contained", "inside").await;
@@ -1468,6 +1481,10 @@ async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the
         )
         .await;
 
+    assert_eq!(
+        modes,
+        [StatusCode::FORBIDDEN, StatusCode::FORBIDDEN, StatusCode::OK]
+    );
     assert_eq!(raw_from_phone, StatusCode::FORBIDDEN);
     assert_eq!(raw_from_desktop, StatusCode::ACCEPTED);
     assert_eq!(contained_from_phone, StatusCode::ACCEPTED);
@@ -1518,6 +1535,8 @@ async fn a_phone_types_into_and_attaches_to_only_sessions_that_run_inside_the_sa
         }
     };
 
+    let conflict = f.phone_command(&phone, "contained", "raw-session").await;
+    assert!(!conflict.is_success());
     let ticket_inside = f.phone_ticket("inside", &phone).await.0;
     let ticket_outside = f.phone_ticket("outside-session", &phone).await.0;
     let ticket_raw = f.phone_ticket("raw-session", &phone).await.0;

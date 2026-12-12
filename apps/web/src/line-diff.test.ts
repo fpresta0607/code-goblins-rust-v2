@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DIFF_CONTEXT_LINES, diffCounts, diffRows, type DiffRow } from "./line-diff.ts";
+import { DIFF_CONTEXT_LINES, diffCounts, diffRows, permissionDiffRows, type DiffRow } from "./line-diff.ts";
 
 const marks = (rows: readonly DiffRow[]) => rows.map((row) => (row.tone === "skip" ? `~${row.count}` : `${{ context: " ", add: "+", remove: "-" }[row.tone]}${row.text}`));
 
@@ -50,4 +50,11 @@ test("a change too large to align is shown as removed then added", () => {
 
 test("diffCounts counts added and removed lines only", () => {
   assert.deepEqual(diffCounts(diffRows("a\nb\nc", "a\nB\nc\nd")), { added: 2, removed: 1 });
+});
+
+test("a permission diff distinguishes line endings and literal escapes", () => {
+  for (const [before, after] of [["x", "x\n"], ["x\r\n", "x\n"], ["x\\n", "x\n"], ["x\n", "x\n\n"]]) {
+    const rows = permissionDiffRows(before, after);
+    assert.ok(rows.some((row) => row.tone === "add"), JSON.stringify([before, after]));
+  }
 });

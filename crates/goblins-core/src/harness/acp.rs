@@ -25,6 +25,7 @@ use agent_client_protocol::{
     },
 };
 use anyhow::Context;
+use futures_util::{TryStreamExt, stream};
 use serde_json::{Map, Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -35,8 +36,8 @@ use std::{
     },
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
-use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio_util::compat::TokioAsyncWriteCompatExt;
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
@@ -105,18 +106,27 @@ pub(super) async fn run(
     let mut exit = None;
     let result = match command.spawn() {
         Ok(mut child) => {
+            let stdout = child
+                .stdout
+                .take()
+                .context("ACP stdout unavailable")?
+                .take(MAX_JOURNAL as u64);
+            let incoming = stream::try_unfold(BufReader::new(stdout), async |mut reader| {
+                let mut bytes = Vec::new();
+                if reader.read_until(b'\n', &mut bytes).await? == 0 {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                let mut line = String::from_utf8_lossy(&bytes).into_owned();
+                permission::preserve_raw_input(&mut line);
+                Ok(Some((line.into_bytes(), reader)))
+            });
             let transport = ByteStreams::new(
                 child
                     .stdin
                     .take()
                     .context("ACP stdin unavailable")?
                     .compat_write(),
-                child
-                    .stdout
-                    .take()
-                    .context("ACP stdout unavailable")?
-                    .take(MAX_JOURNAL as u64)
-                    .compat(),
+                incoming.into_async_read(),
             );
             let result = exchange(
                 descriptor,
@@ -654,13 +664,21 @@ fn open_permission(
     let offers_allow = display
         .iter()
         .any(|option| option.kind == PermissionKind::AllowOnce);
-    let (policy, unreadable) = permission::policy(directory);
-    if let Some(line) = unreadable {
-        let _ = journal.emit("permission_notice", Some(line.into()), json!({}));
+    let policy = permission::policy(directory);
+    if policy.is_none() {
+        let _ = journal.emit(
+            "permission_notice",
+            Some(permission::POLICY_UNREADABLE.into()),
+            json!({}),
+        );
     }
-    let disposition = match permission::disposition(&policy, reach.may_change, &described) {
-        Disposition::Allow if !offers_allow => Disposition::Ask,
-        disposition => disposition,
+    let disposition = match policy {
+        Some(policy) => match permission::disposition(&policy, reach.may_change, &described) {
+            Disposition::Allow if !offers_allow => Disposition::Ask,
+            disposition => disposition,
+        },
+        None if reach.may_change => Disposition::Ask,
+        None => Disposition::Decline,
     };
     let record = PermissionRequest {
         id: uuid::Uuid::new_v4().to_string(),
@@ -668,6 +686,7 @@ fn open_permission(
         title: described.title,
         tool_kind: described.tool_kind,
         command: described.command,
+        raw_input: described.raw_input,
         folder: described.folder,
         paths: described.paths,
         paths_unknown: described.paths_unknown,
@@ -680,7 +699,14 @@ fn open_permission(
         created_at_ms: crate::state::now_ms(),
     };
     if disposition == Disposition::Ask {
-        permission::create(directory, &record).ok()?;
+        if permission::create(directory, &record).is_err() {
+            let _ = journal.emit(
+                "permission_denied",
+                Some("This request could not be saved, so it was declined.".into()),
+                json!({}),
+            );
+            return None;
+        }
         if journal
             .emit(
                 "permission_requested",
@@ -736,7 +762,19 @@ async fn resolve_permission(
                 match permission::decision(directory, &record.id) {
                     Ok(Some(choice)) => break choice.option_index,
                     Ok(None) => tokio::time::sleep(Duration::from_millis(200)).await,
-                    Err(_) => break None,
+                    Err(_) => {
+                        if let Ok(mut output) = output.lock() {
+                            let _ = output.journal.emit(
+                                "permission_notice",
+                                Some(
+                                    "This permission request could not be read and was set aside."
+                                        .into(),
+                                ),
+                                json!({}),
+                            );
+                        }
+                        break None;
+                    }
                 }
             };
             waiting.fetch_sub(1, Ordering::AcqRel);
@@ -1597,7 +1635,7 @@ mod tests {
         let request = serde_json::from_value(json!({
             "sessionId":"session",
             "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute",
-                        "rawInput":{"command":"cargo test"}},
+                        "rawInput":r#"{"command":"cargo test"}"#},
             "options":[
                 {"optionId":"always","name":"Always","kind":"allow_always"},
                 {"optionId":"once","name":"Run tests","kind":"allow_once"},
@@ -1734,6 +1772,27 @@ mod tests {
             json!({"outcome":"selected","optionId":"deny"})
         );
         assert_eq!(waiting.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn an_unreadable_policy_asks_even_for_a_read() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let mut wire = serde_json::to_value(request).unwrap();
+        wire["toolCall"]["kind"] = json!("read");
+        wire["toolCall"]["rawInput"] = json!(r#"{"path":"a"}"#);
+        let request = serde_json::from_value(wire).unwrap();
+
+        let prepared = open_permission(
+            &request,
+            &output,
+            root.path(),
+            &AtomicBool::new(true),
+            &reach(root.path(), true),
+        )
+        .unwrap();
+
+        assert_eq!(prepared.disposition, Disposition::Ask);
     }
 
     #[tokio::test]

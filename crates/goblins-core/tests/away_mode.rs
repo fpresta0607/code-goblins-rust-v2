@@ -1004,7 +1004,8 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
             is_whole: true,
             has_hidden_characters: false,
             is_outside_sandbox: false,
-            grant: Vec::new(),
+            grant: None,
+            raw_input: Some("{}".into()),
             created_at_ms: now_ms(),
         };
         let file = directory
@@ -1085,7 +1086,11 @@ async fn a_grant_is_refused_where_it_is_written_even_when_the_route_checked_befo
 
     let full_access = f
         .chats
-        .set_approval_mode("acp-goblin", ApprovalMode::FullAccess)
+        .set_approval_mode(
+            "acp-goblin",
+            ApprovalMode::FullAccess,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap_err();
     let outside_sandbox = f
@@ -1095,7 +1100,11 @@ async fn a_grant_is_refused_where_it_is_written_even_when_the_route_checked_befo
         .unwrap_err();
     let narrowed = f
         .chats
-        .set_approval_mode("acp-goblin", ApprovalMode::Supervised)
+        .set_approval_mode(
+            "acp-goblin",
+            ApprovalMode::Supervised,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await;
     let mode = f.chats.status("acp-goblin").await.unwrap().permissions.mode;
 
@@ -1803,7 +1812,8 @@ async fn a_permission_records_which_client_decided_it_once() {
         is_whole: true,
         has_hidden_characters: false,
         is_outside_sandbox: false,
-        grant: Vec::new(),
+        grant: None,
+        raw_input: Some("{}".into()),
         created_at_ms: now_ms(),
     };
     write_json(
@@ -1879,7 +1889,8 @@ async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
         is_whole: true,
         has_hidden_characters: false,
         is_outside_sandbox: false,
-        grant: Vec::new(),
+        grant: None,
+        raw_input: Some("{}".into()),
         created_at_ms: now_ms(),
     };
     write_json(

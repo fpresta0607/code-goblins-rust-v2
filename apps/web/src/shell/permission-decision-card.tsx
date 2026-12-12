@@ -1,5 +1,5 @@
 import { permissionChoices, type Decision } from "../decision-queue";
-import { diffRows } from "../line-diff";
+import { permissionDiffRows } from "../line-diff";
 import { toWords } from "../stream-items";
 import type { CardFact } from "../ui/cards/fact-list";
 import { PermissionCard } from "../ui/cards/permission-card";
@@ -19,13 +19,12 @@ export function PermissionDecisionCard({ decision, pager }: PermissionDecisionCa
   const { permission } = decision;
   const { allowIndex, rejectIndex } = permissionChoices(permission);
   const summary = summarizeDecision(decision, crewSources);
-  const isFileChange = permission.changes.length > 0 || permission.paths.length > 0;
-  const command = permission.command ?? (isFileChange ? null : permission.title);
+  const command = permission.command;
   const changed = new Set(permission.changes.map((change) => change.path));
   const facts: CardFact[] = [
     { icon: "wrench", text: toWords(permission.tool_kind) },
-    { icon: "folder", text: <span className="wrap-anywhere">{permission.folder}</span> },
-    ...permission.paths.filter((path) => !changed.has(path)).map((path): CardFact => ({ icon: "file", text: <span className="wrap-anywhere">{path}</span> })),
+    { icon: "folder", text: <bdi dir="ltr" className="font-mono text-xs whitespace-break-spaces wrap-anywhere">{JSON.stringify(permission.folder)}</bdi> },
+    ...permission.paths.filter((path) => !changed.has(path)).map((path): CardFact => ({ icon: "file", text: <bdi dir="ltr" className="font-mono text-xs whitespace-break-spaces wrap-anywhere">{JSON.stringify(path)}</bdi> })),
   ];
   if (permission.is_outside_sandbox) facts.push({ icon: "warning", tone: "waiting", text: "Outside the sandbox" });
   if (permission.paths_unknown) facts.push({ icon: "warning", tone: "waiting", text: "Some files unnamed" });
@@ -40,8 +39,9 @@ export function PermissionDecisionCard({ decision, pager }: PermissionDecisionCa
       persona={summary.persona}
       asker={summary.title}
       command={command}
+      rawInput={permission.raw_input}
       changes={permission.changes.map((change, index) => (
-        <DiffBlock key={index} path={change.path} rows={diffRows(change.old_text, change.new_text ?? "")} />
+        <DiffBlock key={index} label={`Changes to ${change.path}`} path={JSON.stringify(change.path)} rows={permissionDiffRows(change.old_text, change.new_text ?? "")} />
       ))}
       facts={facts}
       pager={pager.total > 1 ? pager : undefined}

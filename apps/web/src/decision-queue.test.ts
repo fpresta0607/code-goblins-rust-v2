@@ -22,6 +22,7 @@ const permission = (id: string, parts: Partial<AcpPermission> = {}): AcpPermissi
   is_whole: true,
   has_hidden_characters: false,
   is_outside_sandbox: false,
+  raw_input: JSON.stringify({ command: "cargo test --locked" }),
   can_allow_in_chat: true,
   options: [
     { index: 0, kind: "allow_once", label: "Run tests" },

@@ -125,8 +125,10 @@ function AcpPermissionCard({ card, disabled, refresh }: {
     </div><Status value="awaiting_approval" /></header>
     <p><strong>{card.title}</strong> ({card.tool_kind})</p>
     {card.command !== null && <pre><bdi dir="ltr">{card.command}</bdi></pre>}
-    <p className="muted small">Runs in <code>{card.folder}</code></p>
-    {card.paths.map(path => <p key={path} className="muted small"><code>{path}</code></p>)}
+    <p className="muted small">Runs in <code><bdi dir="ltr" className="whitespace-break-spaces">{JSON.stringify(card.folder)}</bdi></code></p>
+    {card.paths.map(path => <p key={path} className="muted small"><code><bdi dir="ltr" className="whitespace-break-spaces">{JSON.stringify(path)}</bdi></code></p>)}
+    {card.changes.map((change, index) => <pre key={index}><bdi dir="ltr">{JSON.stringify(change)}</bdi></pre>)}
+    {card.raw_input !== null && <pre className="whitespace-break-spaces wrap-anywhere"><bdi dir="ltr">{card.raw_input}</bdi></pre>}
     {!card.is_whole && <div className="callout"><p>This request could not be shown whole, so it can only be declined.</p></div>}
     <p className="muted small">Agent-reported description. A choice applies only to this request. No persistent permission is granted.</p>
     {!choice && <div className="decision-actions">

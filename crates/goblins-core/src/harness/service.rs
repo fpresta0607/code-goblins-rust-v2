@@ -106,11 +106,6 @@ struct StoredChat {
 }
 const MAX_COMMAND: usize = 4096;
 
-enum Settled {
-    Refused(String),
-    Kept { changed: bool },
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredCommand {
     record: CommandRecord,
@@ -766,7 +761,7 @@ impl ChatService {
         private_dir(&directory)?;
         super::permission::write_policy(
             &directory,
-            &chat_permissions(&self.store, chat_id).await?,
+            &chat_permissions(&self.store, chat_id, None).await?,
         )?;
         let descriptor = LaunchDescriptor {
             version: 1,
@@ -1224,16 +1219,26 @@ impl ChatService {
         &self,
         chat_id: &str,
         mode: ApprovalMode,
+        client: crate::decided_by::Client,
     ) -> Result<super::ChatPermissions> {
         let _guard = self.operations.lock().await;
-        load_chat(&self.store, chat_id)
+        let chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        if matches!(client, crate::decided_by::Client::Phone { .. })
+            && (mode == ApprovalMode::FullAccess
+                || (chat.spec.options.sandbox.mode == SandboxMode::OutsideSandbox
+                    && mode == ApprovalMode::AutoAcceptEdits))
+        {
+            return Err(HarnessError::Forbidden(
+                "only the desktop can give this chat more permission".into(),
+            ));
+        }
         let stored = serde_json::to_value(mode)?
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| HarnessError::Invalid("unnamed approval mode".into()))?;
-        let current = chat_permissions(&self.store, chat_id).await?;
+        let current = chat_permissions(&self.store, chat_id, None).await?;
         self.write_policies(
             chat_id,
             &super::ChatPermissions {
@@ -1285,7 +1290,7 @@ impl ChatService {
     }
 
     async fn reach_running_turns(&self, chat_id: &str) -> Result<super::ChatPermissions> {
-        let permissions = chat_permissions(&self.store, chat_id).await?;
+        let permissions = chat_permissions(&self.store, chat_id, None).await?;
         self.write_policies(chat_id, &permissions).await?;
         Ok(permissions)
     }
@@ -1330,38 +1335,38 @@ impl ChatService {
             && turn.cancel_operation.is_none()
             && !turn.interactive;
         let request = super::permission::request(&turn.directory, turn_id, request_id)?;
-        let allowed_operations = match scope {
-            super::DecisionScope::Once => Vec::new(),
+        let operation = match scope {
+            super::DecisionScope::Once => None,
             super::DecisionScope::Chat => {
                 let allows = decision.option_index.is_some_and(|index| {
                     request.options.iter().any(|option| {
                         option.index == index && option.kind == super::PermissionKind::AllowOnce
                     })
                 });
-                if !allows || !request.is_whole || request.grant.is_empty() {
-                    return Err(HarnessError::Invalid(
-                        "only a command or file change shown whole can be allowed for the rest of the chat".into(),
-                    ));
-                }
-                request.grant.clone()
+                Some(request.grant.filter(|_| allows && request.is_whole).ok_or_else(|| HarnessError::Invalid(
+                    "only a command or file change shown whole can be allowed for the rest of the chat".into(),
+                ))?)
             }
         };
         if let Some(existing) =
             super::permission::check(&turn.directory, turn_id, request_id, &decision, active)?
         {
+            self.reach_running_turns(chat_id).await?;
             return Ok(existing);
         }
+        let narrowed = chat_permissions(&self.store, chat_id, Some(request_id)).await?;
+        self.write_policies(chat_id, &narrowed).await?;
         let keys: [String; 3] = [chat_id.into(), turn_id.into(), request_id.into()];
         let id = chat_id.to_owned();
         let request_key = request_id.to_owned();
-        let settled = self
+        let refusal = self
             .store
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 if let Some(refusal) =
                     crate::away::owners_step_refusal(&tx, "Answering a permission request")?
                 {
-                    return Ok(Settled::Refused(refusal));
+                    return Ok(Some(refusal));
                 }
                 let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
                 crate::decided_by::record_overwriting(
@@ -1371,43 +1376,33 @@ impl ChatService {
                     &client,
                     clock.now_ms(),
                 )?;
-                let removed = tx.execute(
+                tx.execute(
                     "DELETE FROM chat_allowed_operations_v1 WHERE chat_id=?1 AND granted_by=?2",
                     params![id, request_key],
                 )?;
-                let mut held: BTreeSet<String> = tx
-                    .prepare("SELECT operation FROM chat_allowed_operations_v1 WHERE chat_id=?1")?
-                    .query_map([&id], |row| row.get(0))?
-                    .collect::<std::result::Result<_, _>>()?;
-                let mut bytes: usize = held.iter().map(String::len).sum();
-                for operation in &allowed_operations {
-                    if held.contains(operation) {
-                        continue;
-                    }
-                    bytes += operation.len();
-                    if held.len() >= super::permission::MAX_GRANTS
-                        || bytes > super::permission::MAX_GRANT_BYTES
+                if let Some(operation) = operation {
+                    tx.execute(
+                        "INSERT INTO chat_allowed_operations_v1(chat_id,operation,allowed_at_ms,granted_by) VALUES(?1,?2,?3,?4) ON CONFLICT(chat_id,operation) DO NOTHING",
+                        params![id, operation, clock.now_ms(), request_key],
+                    )?;
+                    let held = tx.prepare("SELECT operation FROM chat_allowed_operations_v1 WHERE chat_id=?1")?
+                        .query_map([&id], |row| row.get(0))?
+                        .collect::<std::result::Result<BTreeSet<String>, _>>()?;
+                    if held.len() > super::permission::MAX_GRANTS
+                        || serde_json::to_vec(&held)?.len() > super::permission::MAX_GRANT_BYTES
                     {
-                        return Ok(Settled::Refused(
+                        return Ok(Some(
                             "this chat already has as many allowed operations as it can keep; choose another mode to clear them".into(),
                         ));
                     }
-                    tx.execute(
-                        "INSERT INTO chat_allowed_operations_v1(chat_id,operation,allowed_at_ms,granted_by) VALUES(?1,?2,?3,?4)",
-                        params![id, operation, clock.now_ms(), request_key],
-                    )?;
-                    held.insert(operation.clone());
                 }
                 tx.commit()?;
-                Ok(Settled::Kept { changed: removed > 0 || !allowed_operations.is_empty() })
+                Ok(None)
             })
             .await?;
-        match settled {
-            Settled::Refused(refusal) => return Err(HarnessError::Conflict(refusal)),
-            Settled::Kept { changed: true } => {
-                self.reach_running_turns(chat_id).await?;
-            }
-            Settled::Kept { changed: false } => {}
+        self.reach_running_turns(chat_id).await?;
+        if let Some(refusal) = refusal {
+            return Err(HarnessError::Conflict(refusal));
         }
         let answered = super::permission::write(&turn.directory, request_id, decision)?;
         let act = crate::away::Act::AnsweredPermission {
@@ -1424,32 +1419,52 @@ impl ChatService {
 
     pub async fn session_is_contained(&self, session_id: &str) -> Result<bool> {
         let id = session_id.to_owned();
-        let mode: Option<String> = self
-            .store
-            .call(move |db, _| {
-                let command: Option<Option<String>> = db
-                    .query_row(
-                        "SELECT json_extract(stored,'$.record.sandbox') FROM chat_commands_v1 WHERE id=?1 LIMIT 1",
-                        [&id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if let Some(mode) = command {
-                    return Ok(mode);
-                }
-                Ok(db
-                    .query_row(
-                        "SELECT json_extract(c.stored,'$.spec.options.sandbox.mode')
-                         FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
-                         WHERE json_extract(t.stored,'$.session_request.id')=?1 LIMIT 1",
-                        [&id],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .flatten())
-            })
-            .await?;
-        Ok(mode.is_some_and(|mode| mode != "outside_sandbox"))
+        let (commands, turns) = self.store.call(move |db, _| {
+            let commands = db.prepare("SELECT stored FROM chat_commands_v1 WHERE id=?1")?
+                .query_map([&id], |row| row.get::<_,String>(0))?
+                .collect::<std::result::Result<Vec<_>,_>>()?;
+            let turns = db.prepare(
+                "SELECT stored FROM harness_turns WHERE json_extract(stored,'$.session_request.id')=?1
+                 UNION ALL SELECT stored FROM harness_takeovers WHERE json_extract(stored,'$.session_request.id')=?1",
+            )?.query_map([&id], |row| row.get::<_,String>(0))?
+                .collect::<std::result::Result<Vec<_>,_>>()?;
+            Ok((commands,turns))
+        }).await?;
+        for stored in commands {
+            let command: StoredCommand = serde_json::from_str(&stored)?;
+            if matches!(
+                command.record.sandbox,
+                SandboxMode::ProjectReadonly | SandboxMode::ProjectWrite
+            ) && self
+                .sessions
+                .status_matching(session_id, &command.session)
+                .await
+                .is_ok()
+            {
+                return Ok(true);
+            }
+        }
+        for stored in turns {
+            let turn: StoredTurn = serde_json::from_str(&stored)?;
+            if self
+                .sessions
+                .status_matching(session_id, &turn.session_request)
+                .await
+                .is_ok()
+                && let Ok(launch) = wrapper::read_private::<LaunchDescriptor>(
+                    &turn.directory.join("launch.json"),
+                    MAX_DESCRIPTOR,
+                )
+                && matches!(launch.containment, Containment::Bubblewrap { .. })
+                && matches!(
+                    launch.options.sandbox.mode,
+                    SandboxMode::ProjectReadonly | SandboxMode::ProjectWrite
+                )
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub async fn run_command(
@@ -2197,7 +2212,12 @@ async fn save_turn(store: &StateStore, chat_id: &str, turn: &StoredTurn) -> Resu
         })
         .await?)
 }
-async fn chat_permissions(store: &StateStore, chat_id: &str) -> Result<super::ChatPermissions> {
+async fn chat_permissions(
+    store: &StateStore,
+    chat_id: &str,
+    exclude_request: Option<&str>,
+) -> Result<super::ChatPermissions> {
+    let exclude_request = exclude_request.map(str::to_owned);
     let id = chat_id.to_owned();
     let (mode, allowed): (Option<String>, Vec<String>) = store
         .call(move |db, _| {
@@ -2209,9 +2229,9 @@ async fn chat_permissions(store: &StateStore, chat_id: &str) -> Result<super::Ch
                 )
                 .optional()?;
             let mut statement =
-                db.prepare("SELECT operation FROM chat_allowed_operations_v1 WHERE chat_id=?1")?;
+                db.prepare("SELECT operation FROM chat_allowed_operations_v1 WHERE chat_id=?1 AND granted_by IS NOT ?2")?;
             let allowed = statement
-                .query_map([&id], |row| row.get(0))?
+                .query_map(params![id,exclude_request], |row| row.get(0))?
                 .collect::<std::result::Result<_, _>>()?;
             Ok((mode, allowed))
         })
@@ -2226,7 +2246,7 @@ async fn chat_permissions(store: &StateStore, chat_id: &str) -> Result<super::Ch
 }
 
 async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
-    let permissions = chat_permissions(store, &chat.spec.id).await?;
+    let permissions = chat_permissions(store, &chat.spec.id, None).await?;
     let executions = load_turns(store, &chat.spec.id).await?;
     let live_steering = if chat.spec.options.pi_rpc {
         executions

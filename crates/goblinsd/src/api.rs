@@ -1359,10 +1359,10 @@ async fn set_permission_mode(
         }
         c.app.away.owners_step("Giving a chat full access").await?;
     }
-    Ok(
-        Json(json!({"permissions": c.app.chats.set_approval_mode(&id, request.mode).await?}))
-            .into_response(),
+    Ok(Json(
+        json!({"permissions": c.app.chats.set_approval_mode(&id, request.mode, client).await?}),
     )
+    .into_response())
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))

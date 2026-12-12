@@ -329,11 +329,16 @@ if mode.startswith('ask-'):
     prompt = read('session/prompt')
     for ident, token in enumerate(expected, start=121):
         answer, _, other = token.partition('_')
-        send(id=ident, method='session/request_permission', params={'sessionId': 'saved-acp',
+        message = dict(jsonrpc='2.0', id=ident, method='session/request_permission', params={'sessionId': 'saved-acp',
             'toolCall': {'toolCallId': 'migrate-' + str(ident), 'title': 'Run the migration', 'kind': 'execute',
                          'rawInput': {'command': 'make ' + (other or 'migrate')}},
             'options': [{'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'},
                         {'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
+        wire = json.dumps(message)
+        if other in ('duplicate', 'exact'):
+            extra = '{"a":1,"a":2}' if other == 'duplicate' else '{"b":184467440737095516160,"a":0.123456789012345678901}'
+            wire = wire.replace('"command":', '"description":' + extra + ', "command":')
+        print(wire, flush=True)
         response = json.loads(sys.stdin.readline())
         assert response['id'] == ident, response
         outcome = response['result']['outcome']

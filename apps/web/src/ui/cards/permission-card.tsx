@@ -12,6 +12,7 @@ type PermissionCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> 
   persona: string;
   asker: string;
   command: string | null;
+  rawInput: string | null;
   changes?: ReactNode;
   facts: readonly CardFact[];
   pager?: { position: number; total: number; onPositionChange: (position: number) => void };
@@ -22,7 +23,7 @@ type PermissionCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> 
   onAllowOnce?: () => void;
 };
 
-export function PermissionCard({ persona, asker, command, changes, facts, pager, isBusy = false, onCopy, onDecline, onAllowInChat, onAllowOnce, "data-feature": feature }: PermissionCardProps) {
+export function PermissionCard({ persona, asker, command, rawInput, changes, facts, pager, isBusy = false, onCopy, onDecline, onAllowInChat, onAllowOnce, "data-feature": feature }: PermissionCardProps) {
   return (
     <DialogueFrame data-feature={feature}>
       <CardHeader persona={persona} state="waiting" title={asker} />
@@ -34,6 +35,12 @@ export function PermissionCard({ persona, asker, command, changes, facts, pager,
       )}
       {changes}
       <FactList facts={facts} />
+      {rawInput !== null && (
+        <div className="grid min-w-0 gap-1 text-xs">
+          <span className="text-muted">Input</span>
+          <bdi dir="ltr" className="min-w-0 rounded-control bg-sunk px-3 py-2 font-mono leading-relaxed whitespace-break-spaces wrap-anywhere">{rawInput}</bdi>
+        </div>
+      )}
       <CardFoot>
         {pager && <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />}
         <TextButton disabled={isBusy} onClick={onDecline}>

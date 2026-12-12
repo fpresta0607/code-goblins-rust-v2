@@ -710,8 +710,9 @@ try {
   const commandCenter = page.getByRole("region", {name: "Command Center", exact: true});
   await commandCenter.getByRole("radio", { name: "Run checks (recommended)" }).waitFor();
   await commandCenter.getByText("Run scoped tests", {exact:true}).waitFor();
-  assert.equal(await commandCenter.locator('bdi[dir="ltr"]').filter({hasText: "cargo test --locked scoped"}).count(), 1);
-  await commandCenter.getByText("/projects/atlas", {exact:true}).waitFor();
+  assert.equal(await commandCenter.locator('bdi[dir="ltr"]').filter({hasText: /^cargo test --locked scoped$/}).count(), 1);
+  await commandCenter.getByText(JSON.stringify("/projects/atlas"), {exact:true}).waitFor();
+  await commandCenter.getByText(JSON.stringify({command: "cargo test --locked scoped"}), {exact:true}).waitFor();
   await shot("goblins-home-permission.png");
   assert.equal(await commandCenter.getByRole("button", {name: /Allow always/}).count(), 0);
   await commandCenter.getByRole("button", {name: "Allow once · Run tests", exact:true}).click();

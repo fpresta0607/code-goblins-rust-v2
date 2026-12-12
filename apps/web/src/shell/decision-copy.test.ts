@@ -22,7 +22,7 @@ const permission = (chatId: string): Decision => ({
   kind: "permission",
   id: "permission",
   createdAtMs: 0,
-  permission: { id: "p", chat_id: chatId, turn_id: "turn", title: "Run scoped tests", tool_kind: "execute", command: null, folder: "/projects/atlas", paths: [], paths_unknown: false, changes: [], is_whole: true, has_hidden_characters: false, is_outside_sandbox: false, can_allow_in_chat: true, options: [], created_at_ms: 0 },
+  permission: { id: "p", chat_id: chatId, turn_id: "turn", title: "Run scoped tests", tool_kind: "execute", command: null, folder: "/projects/atlas", paths: [], paths_unknown: false, changes: [], is_whole: true, has_hidden_characters: false, is_outside_sandbox: false, raw_input: "{}", can_allow_in_chat: true, options: [], created_at_ms: 0 },
 });
 const question = (projectId: string): Decision => ({
   kind: "question",

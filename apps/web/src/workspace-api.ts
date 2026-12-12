@@ -385,6 +385,7 @@ export interface AcpPermission {
   title: string;
   tool_kind: string;
   command: string | null;
+  raw_input: string | null;
   folder: string;
   paths: string[];
   paths_unknown: boolean;

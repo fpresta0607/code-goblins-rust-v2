@@ -65,8 +65,15 @@ function foldUnchanged(lines: readonly Line[]): DiffRow[] {
 }
 
 export function diffRows(oldText: string | null, newText: string): DiffRow[] {
-  const before = splitLines(oldText ?? "");
-  const after = splitLines(newText);
+  return alignLines(splitLines(oldText ?? ""), splitLines(newText));
+}
+
+export function permissionDiffRows(oldText: string | null, newText: string): DiffRow[] {
+  const literalLines = (text: string) => (text.match(/[^\n]*\n|[^\n]+$/g) ?? []).map((line) => JSON.stringify(line));
+  return alignLines(literalLines(oldText ?? ""), literalLines(newText));
+}
+
+function alignLines(before: string[], after: string[]): DiffRow[] {
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start++;
   let end = 0;

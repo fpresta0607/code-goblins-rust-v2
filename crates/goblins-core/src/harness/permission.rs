@@ -3,15 +3,20 @@
 //! and only the wrapper answers its original SDK request.
 use super::{ApprovalMode, HarnessError, Result, wrapper};
 use crate::{
-    controller::{private_dir, write_json},
+    controller::{private_dir, write_json, write_private},
     secrets::Scrubber,
     shows::{STACKED_MARKS, is_hidden},
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+#[path = "raw_input.rs"]
+mod raw_input;
+use raw_input::Input;
+pub(super) use raw_input::preserve_raw_input;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write,
     path::{Component, Path, PathBuf},
     sync::LazyLock,
@@ -29,7 +34,6 @@ const MAX_PATH: usize = 1024;
 const MAX_CHANGES: usize = 4;
 const MAX_CHANGE_TEXT: usize = 2 * 1024;
 pub(super) const POLICY_FILE: &str = "permission-policy.json";
-const PATH_GRANT_KINDS: [&str; 3] = ["edit", "delete", "move"];
 const KNOWN_KINDS: [&str; 10] = [
     "read",
     "edit",
@@ -44,48 +48,6 @@ const KNOWN_KINDS: [&str; 10] = [
 ];
 const READ_KINDS: [&str; 3] = ["read", "search", "think"];
 const CHANGE_KINDS: [&str; 3] = ["edit", "delete", "move"];
-const PATH_KEYS: [&str; 6] = [
-    "path",
-    "filePath",
-    "file_path",
-    "destination",
-    "new_path",
-    "newPath",
-];
-const EXECUTE_KEYS: [&str; 9] = [
-    "command",
-    "cwd",
-    "args",
-    "env",
-    "stdin",
-    "input",
-    "description",
-    "timeout",
-    "run_in_background",
-];
-const CHANGE_KEYS: [&str; 20] = [
-    "path",
-    "filePath",
-    "file_path",
-    "destination",
-    "new_path",
-    "newPath",
-    "paths",
-    "old_string",
-    "new_string",
-    "content",
-    "replace_all",
-    "old_text",
-    "new_text",
-    "oldText",
-    "newText",
-    "edits",
-    "text",
-    "description",
-    "timeout",
-    "run_in_background",
-];
-
 static MARK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\p{M}$").expect("the mark pattern compiles"));
 
@@ -121,6 +83,7 @@ pub struct PermissionRequest {
     pub title: String,
     pub tool_kind: String,
     pub command: Option<String>,
+    pub raw_input: Option<String>,
     pub folder: String,
     pub paths: Vec<String>,
     pub paths_unknown: bool,
@@ -129,7 +92,7 @@ pub struct PermissionRequest {
     pub has_hidden_characters: bool,
     pub is_outside_sandbox: bool,
     #[serde(default)]
-    pub grant: Vec<String>,
+    pub grant: Option<String>,
     pub options: Vec<PermissionOption>,
     pub created_at_ms: i64,
 }
@@ -167,7 +130,7 @@ pub struct PermissionCard {
 impl PermissionCard {
     pub(super) fn new(chat_id: String, request: PermissionRequest) -> Self {
         Self {
-            can_allow_in_chat: request.is_whole && !request.grant.is_empty(),
+            can_allow_in_chat: request.is_whole && request.grant.is_some(),
             chat_id,
             request,
         }
@@ -186,6 +149,7 @@ pub(super) struct Described {
     pub title: String,
     pub tool_kind: String,
     pub command: Option<String>,
+    pub raw_input: Option<String>,
     pub folder: String,
     pub paths: Vec<String>,
     pub paths_unknown: bool,
@@ -193,8 +157,7 @@ pub(super) struct Described {
     pub is_whole: bool,
     pub has_hidden_characters: bool,
     pub stays_in_folder: bool,
-    pub reads_outside: bool,
-    pub grant: Vec<String>,
+    pub grant: Option<String>,
 }
 
 pub(super) fn disposition(
@@ -203,26 +166,24 @@ pub(super) fn disposition(
     described: &Described,
 ) -> Disposition {
     let kind = described.tool_kind.as_str();
-    if READ_KINDS.contains(&kind) && !described.reads_outside {
+    if described.is_whole && READ_KINDS.contains(&kind) && described.stays_in_folder {
         return Disposition::Allow;
     }
     if !may_change {
         return Disposition::Decline;
     }
-    if kind == "switch_mode" {
+    if kind == "switch_mode" || !described.is_whole {
         return Disposition::Ask;
     }
-    let is_allowed_ahead = described.is_whole
-        && !described.grant.is_empty()
-        && described
-            .grant
-            .iter()
-            .all(|key| policy.allowed_in_chat.contains(key));
+    let is_allowed_ahead = described
+        .grant
+        .as_ref()
+        .is_some_and(|key| policy.allowed_in_chat.contains(key));
     match policy.mode {
         ApprovalMode::FullAccess => Disposition::Allow,
         _ if is_allowed_ahead => Disposition::Allow,
         ApprovalMode::AutoAcceptEdits
-            if described.is_whole && CHANGE_KINDS.contains(&kind) && described.stays_in_folder =>
+            if CHANGE_KINDS.contains(&kind) && described.stays_in_folder =>
         {
             Disposition::Allow
         }
@@ -267,63 +228,131 @@ fn shell_word(word: &str) -> String {
     }
 }
 
-fn shell_words(words: &[Value]) -> Option<String> {
-    let mut line = Vec::new();
-    for word in words {
-        line.push(shell_word(word.as_str()?));
-    }
-    (!line.is_empty()).then(|| line.join(" "))
-}
-
-fn present<'a>(input: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a Value> {
-    input?.get(key).filter(|value| !value.is_null())
-}
-
-fn execute_line(input: &Map<String, Value>) -> Option<String> {
+fn execute_line(input: &BTreeMap<String, Input<'_>>) -> Option<String> {
     let mut line = String::new();
-    if let Some(env) = present(Some(input), "env") {
-        let env = env.as_object()?;
-        let mut names: Vec<&String> = env.keys().collect();
-        names.sort();
-        for name in names {
-            let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if !is_name {
+    if let Some(env) = input.get("env") {
+        let Input::Object(env) = env else { return None };
+        for (name, value) in env {
+            if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
                 return None;
             }
-            let _ = write!(line, "{name}={} ", shell_word(env[name].as_str()?));
+            let _ = write!(line, "{name}={} ", shell_word(value.text()?));
         }
     }
-    match present(Some(input), "command")? {
-        Value::String(command) => line.push_str(command),
-        Value::Array(words) => line.push_str(&shell_words(words)?),
+    match input.get("command")? {
+        Input::Text(command) if !command.trim().is_empty() => line.push_str(command),
+        Input::Array(words) if !words.is_empty() => {
+            let words = words
+                .iter()
+                .map(|word| Some(shell_word(word.text()?)))
+                .collect::<Option<Vec<_>>>()?;
+            line.push_str(&words.join(" "));
+        }
         _ => return None,
     }
-    if let Some(args) = present(Some(input), "args") {
-        for word in args.as_array()? {
+    if let Some(args) = input.get("args") {
+        let Input::Array(args) = args else {
+            return None;
+        };
+        for word in args {
             line.push(' ');
-            line.push_str(&shell_word(word.as_str()?));
+            line.push_str(&shell_word(word.text()?));
         }
     }
     for key in ["stdin", "input"] {
-        if let Some(text) = present(Some(input), key) {
-            let _ = write!(line, "\n--- {key} ---\n{}", text.as_str()?);
+        if let Some(text) = input.get(key) {
+            let _ = write!(line, "\n--- {key} ---\n{}", text.text()?);
         }
     }
-    (!line.trim().is_empty()).then_some(line)
+    Some(line)
 }
 
-fn input_json(input: &Map<String, Value>) -> Option<String> {
-    let kept: Map<String, Value> = input
-        .iter()
-        .filter(|(_, value)| !value.is_null())
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    (!kept.is_empty()).then(|| Value::Object(kept).to_string())
+#[derive(Default)]
+struct Actions {
+    commands: Vec<String>,
+    paths: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+    paths_unknown: bool,
+    has_change: bool,
+    invalid_command: bool,
 }
 
-fn checkable(value: &Value, folder: &Path) -> Option<PathBuf> {
-    let path = value.as_str()?;
+impl Actions {
+    fn name(&mut self, value: Option<&str>, folder: &Path) {
+        match value.and_then(|text| checkable(text, folder)) {
+            Some(path) if self.paths.contains(&path) => {}
+            Some(path) if self.paths.len() < MAX_PATHS => self.paths.push(path),
+            _ => self.paths_unknown = true,
+        }
+    }
+
+    fn inspect(
+        &mut self,
+        fields: &BTreeMap<String, Input<'_>>,
+        base: &Path,
+        reader: &mut Reader<'_>,
+    ) {
+        let mut folder = base.to_owned();
+        if let Some(cwd) = fields.get("cwd") {
+            if let Some(path) = cwd.text().and_then(|text| checkable(text, base)) {
+                folder = path;
+                self.folders.push(folder.clone());
+            } else {
+                self.paths_unknown = true;
+            }
+        }
+        if fields.contains_key("command") {
+            match execute_line(fields) {
+                Some(command) => self.commands.push(command),
+                None => self.invalid_command = true,
+            }
+        }
+        for (key, value) in fields {
+            reader.inspect(key);
+            match key.as_str() {
+                "path" | "file_path" | "filePath" | "source" | "oldPath" | "old_path" => {
+                    self.name(value.text(), &folder)
+                }
+                "destination" | "new_path" | "newPath" | "destinationPath" | "destination_path" => {
+                    self.has_change = true;
+                    self.name(value.text(), &folder);
+                }
+                "paths" => match value {
+                    Input::Array(paths) => {
+                        for path in paths {
+                            self.name(path.text(), &folder);
+                        }
+                    }
+                    _ => self.paths_unknown = true,
+                },
+                "edit" | "edits" | "content" | "text" | "diff" | "patch" | "changes"
+                | "new_string" | "newString" | "newText" | "new_text" | "replace"
+                | "replacement" | "replacements" | "replaceAll" | "replace_all" => {
+                    self.has_change = true
+                }
+                _ => {}
+            }
+            self.visit(value, &folder, reader);
+        }
+    }
+
+    fn visit(&mut self, value: &Input<'_>, folder: &Path, reader: &mut Reader<'_>) {
+        match value {
+            Input::Object(fields) => self.inspect(fields, folder, reader),
+            Input::Array(items) => {
+                for item in items {
+                    self.visit(item, folder, reader);
+                }
+            }
+            Input::Text(text) => reader.inspect(text),
+            Input::Literal(_) => {}
+        }
+    }
+}
+
+fn checkable(path: &str, folder: &Path) -> Option<PathBuf> {
     if path.trim().is_empty() || path.contains('\0') {
         return None;
     }
@@ -384,6 +413,14 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    fn inspect(&mut self, text: &str) {
+        self.is_redacted |= self.scrubber.scrub(text) != text;
+        self.is_hidden |= text
+            .chars()
+            .any(|character| is_hidden(character) && !matches!(character, '\n' | '\t' | '\r'))
+            || STACKED_MARKS.is_match(text);
+    }
+
     fn show(&mut self, text: &str, limit: usize) -> Option<String> {
         let scrubbed = self.scrubber.scrub(text);
         self.is_redacted |= scrubbed != text;
@@ -415,41 +452,46 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
         .and_then(Value::as_str)
         .filter(|kind| KNOWN_KINDS.contains(kind))
         .unwrap_or("other");
-    let input = tool.get("rawInput").and_then(Value::as_object);
+    let input = match tool.get("rawInput") {
+        None => Some(BTreeMap::new()),
+        Some(value) => value.as_str().and_then(raw_input::object),
+    };
     let mut reader = Reader {
         scrubber,
         is_hidden: false,
         is_redacted: false,
     };
-    let mut is_whole = true;
-    let folder = match present(input, "cwd") {
-        None => Some(chat_folder.to_owned()),
-        Some(value) => checkable(value, chat_folder),
-    };
-    let folder = match folder.and_then(|folder| reader.show(&folder.to_string_lossy(), MAX_PATH)) {
-        Some(folder) => folder,
-        None => {
-            is_whole = false;
-            String::new()
-        }
-    };
-    let mut paths: Vec<PathBuf> = Vec::new();
-    let mut paths_unknown = false;
-    let mut name = |value: Option<&Value>, paths_unknown: &mut bool| match value
-        .and_then(|value| checkable(value, chat_folder))
-    {
-        Some(path) if !paths.contains(&path) => paths.push(path),
-        Some(_) => {}
-        None => *paths_unknown = true,
-    };
+    let mut actions = Actions::default();
+    if let Some(fields) = &input {
+        actions.inspect(fields, chat_folder, &mut reader);
+    }
+    let raw_input = input
+        .as_ref()
+        .and_then(|fields| serde_json::to_string(fields).ok())
+        .and_then(|json| reader.show(&json, MAX_COMMAND))
+        .filter(|_| !reader.is_redacted);
+    let mut is_whole = raw_input.is_some();
+    let folder = actions
+        .folders
+        .first()
+        .filter(|_| {
+            input
+                .as_ref()
+                .is_some_and(|fields| fields.contains_key("cwd"))
+        })
+        .map_or(chat_folder, PathBuf::as_path);
+    let folder = reader.show(folder.to_str()?, MAX_PATH).unwrap_or_else(|| {
+        is_whole = false;
+        String::new()
+    });
     match tool.get("locations") {
         None | Some(Value::Null) => {}
         Some(Value::Array(locations)) => {
             for location in locations {
-                name(location.get("path"), &mut paths_unknown);
+                actions.name(location.get("path").and_then(Value::as_str), chat_folder);
             }
         }
-        Some(_) => paths_unknown = true,
+        Some(_) => actions.paths_unknown = true,
     }
     let mut changes = Vec::new();
     let mut is_omitted = false;
@@ -460,7 +502,7 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
                 match item.get("type").and_then(Value::as_str) {
                     Some("content" | "terminal") => {}
                     Some("diff") => {
-                        name(item.get("path"), &mut paths_unknown);
+                        actions.name(item.get("path").and_then(Value::as_str), chat_folder);
                         let mut is_cut = false;
                         let change = FileChange {
                             path: item
@@ -480,109 +522,88 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
                             is_omitted = true;
                         }
                     }
-                    _ => paths_unknown = true,
+                    _ => actions.paths_unknown = true,
                 }
             }
         }
-        Some(_) => paths_unknown = true,
+        Some(_) => actions.paths_unknown = true,
     }
-    for key in PATH_KEYS {
-        if present(input, key).is_some() {
-            name(present(input, key), &mut paths_unknown);
-        }
-    }
-    match present(input, "paths") {
-        None => {}
-        Some(Value::Array(listed)) => {
-            for path in listed {
-                name(Some(path), &mut paths_unknown);
-            }
-        }
-        Some(_) => paths_unknown = true,
-    }
-    if paths.len() > MAX_PATHS {
-        paths_unknown = true;
-        paths.truncate(MAX_PATHS);
-    }
-
-    let tool_kind = if present(input, "command").is_some() {
+    let Actions {
+        paths,
+        folders,
+        mut paths_unknown,
+        commands,
+        invalid_command,
+        has_change,
+    } = actions;
+    let is_command = declared == "execute" || invalid_command || !commands.is_empty();
+    let is_change = CHANGE_KINDS.contains(&declared) || has_change || !changes.is_empty();
+    let tool_kind = if declared == "switch_mode" {
+        declared
+    } else if is_command {
         "execute"
-    } else if READ_KINDS.contains(&declared) && !changes.is_empty() {
-        "other"
+    } else if is_change && !CHANGE_KINDS.contains(&declared) {
+        "edit"
     } else {
         declared
     };
-    let reads_outside = READ_KINDS.contains(&tool_kind)
-        && (paths_unknown
-            || paths
-                .iter()
-                .any(|path| resolve_inside(path, chat_folder, true).is_none()));
-    let is_change = CHANGE_KINDS.contains(&tool_kind);
-    let accepted: Option<&[&str]> = match tool_kind {
-        "execute" => Some(&EXECUTE_KEYS),
-        _ if is_change => Some(&CHANGE_KEYS),
-        _ => None,
+    let command = if commands.is_empty() {
+        None
+    } else {
+        reader.show(&commands.join("\n"), MAX_COMMAND)
     };
-    if let (Some(input), Some(accepted)) = (input, accepted) {
-        is_whole &= input
-            .iter()
-            .all(|(key, value)| value.is_null() || accepted.contains(&key.as_str()));
-    }
-    let command = match (tool_kind, input) {
-        ("execute", Some(input)) => {
-            let line = execute_line(input).and_then(|line| reader.show(&line, MAX_COMMAND));
-            is_whole &= line.is_some();
-            line
-        }
-        ("execute", None) => {
-            is_whole = false;
-            None
-        }
-        (kind, Some(input)) if !is_change && !READ_KINDS.contains(&kind) => {
-            let json = input_json(input);
-            let line = json
-                .as_deref()
-                .and_then(|json| reader.show(json, MAX_COMMAND));
-            is_whole &= json.is_none() || line.is_some();
-            line
-        }
-        _ => None,
-    };
-    let resolved: Option<Vec<PathBuf>> = paths
-        .iter()
-        .map(|path| resolve_inside(path, chat_folder, false))
-        .collect();
     let mut shown_paths = Vec::new();
     for path in &paths {
-        match reader.show(&path.to_string_lossy(), MAX_PATH) {
+        match path.to_str().and_then(|text| reader.show(text, MAX_PATH)) {
             Some(path) => shown_paths.push(path),
             None => paths_unknown = true,
         }
     }
-    let is_cut = changes.iter().any(|change| change.is_cut);
-    let lacks_diff = tool_kind == "edit" && changes.is_empty();
-    let lacks_path = is_change && paths.is_empty();
+    let is_read = READ_KINDS.contains(&tool_kind);
+    let resolved: Option<Vec<_>> = folders
+        .iter()
+        .chain(&paths)
+        .map(|path| resolve_inside(path, chat_folder, is_read))
+        .collect();
+    let stays_in_folder = !paths_unknown && (!is_change || !paths.is_empty()) && resolved.is_some();
     is_whole &= !reader.is_redacted
         && !reader.is_hidden
         && !paths_unknown
         && !is_omitted
-        && !is_cut
-        && !lacks_diff
-        && !lacks_path;
-    let stays_in_folder = !paths_unknown && !paths.is_empty() && resolved.is_some();
-    let grant = match (&command, &resolved) {
-        _ if !is_whole => Vec::new(),
-        (Some(command), _) if tool_kind == "execute" => {
-            vec![format!("execute\0{folder}\0{command}")]
+        && !changes.iter().any(|change| change.is_cut)
+        && !invalid_command
+        && (!is_command || command.is_some())
+        && (!is_change || !paths.is_empty())
+        && ((declared != "edit" && tool_kind != "edit") || !changes.is_empty());
+    let grant = if is_whole
+        && stays_in_folder
+        && (tool_kind == "execute" || CHANGE_KINDS.contains(&tool_kind))
+        && let Ok(real_folder) = chat_folder.canonicalize()
+    {
+        let mut hash = Sha256::new();
+        hash.update(real_folder.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        for field in [
+            tool_kind,
+            declared,
+            chat_folder.to_str()?,
+            raw_input.as_deref()?,
+        ] {
+            hash.update(field);
+            hash.update([0]);
         }
-        (_, Some(resolved)) if stays_in_folder && PATH_GRANT_KINDS.contains(&tool_kind) => resolved
-            .iter()
-            .map(|path| format!("{tool_kind}\0{}", path.to_string_lossy()))
-            .collect(),
-        _ => Vec::new(),
+        hash.update(serde_json::to_vec(&(&shown_paths, &changes)).ok()?);
+        for path in resolved? {
+            hash.update([0]);
+            hash.update(path.as_os_str().as_encoded_bytes());
+        }
+        Some(hex::encode(hash.finalize()))
+    } else {
+        None
     };
     Some(Described {
         title,
+        raw_input,
         tool_kind: tool_kind.to_owned(),
         command,
         folder,
@@ -592,7 +613,6 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
         is_whole,
         has_hidden_characters: reader.is_hidden,
         stays_in_folder,
-        reads_outside,
         grant,
     })
 }
@@ -600,16 +620,22 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
 pub(super) const POLICY_UNREADABLE: &str =
     "This chat's permission mode could not be read, so every request asks.";
 
-pub(super) fn policy(directory: &Path) -> (ChatPermissions, Option<&'static str>) {
-    match wrapper::read_private(&directory.join(POLICY_FILE), MAX_POLICY_BYTES) {
-        Ok(policy) => (policy, None),
-        Err(_) => (ChatPermissions::default(), Some(POLICY_UNREADABLE)),
+pub(super) fn policy(directory: &Path) -> Option<ChatPermissions> {
+    wrapper::read_private(&directory.join(POLICY_FILE), MAX_POLICY_BYTES).ok()
+}
+
+fn write_bounded(path: &Path, value: &impl Serialize, limit: usize) -> Result<()> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    if bytes.len() > limit {
+        return Err(invalid("permission record is too large"));
     }
+    write_private(path, &bytes)?;
+    Ok(())
 }
 
 pub(super) fn write_policy(directory: &Path, policy: &ChatPermissions) -> Result<()> {
-    write_json(&directory.join(POLICY_FILE), policy)?;
-    Ok(())
+    write_bounded(&directory.join(POLICY_FILE), policy, MAX_POLICY_BYTES)
 }
 
 fn invalid(message: &str) -> HarnessError {
@@ -627,13 +653,14 @@ fn path(directory: &Path, id: &str, suffix: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn request(directory: &Path, turn_id: &str, id: &str) -> Result<PermissionRequest> {
-    let request: PermissionRequest =
+    let mut request: PermissionRequest =
         wrapper::read_private(&path(directory, id, "request")?, MAX_RECORD_BYTES)?;
     if request.id != id || request.turn_id != turn_id || request.options.len() > 16 {
         return Err(invalid(
             "permission request identity or option budget mismatch",
         ));
     }
+    request.is_whole &= request.raw_input.is_some();
     Ok(request)
 }
 
@@ -657,11 +684,16 @@ pub(super) fn create(directory: &Path, request: &PermissionRequest) -> Result<()
     if destination.exists() || request.options.is_empty() || request.options.len() > 16 {
         return Err(invalid("duplicate or invalid ACP permission request"));
     }
-    write_json(&destination, request)?;
-    Ok(())
+    write_bounded(&destination, request, MAX_RECORD_BYTES)
 }
 
 pub(super) fn decision(directory: &Path, id: &str) -> Result<Option<PermissionDecision>> {
+    if path(directory, id, "request")?
+        .with_extension("invalid")
+        .exists()
+    {
+        return Err(invalid("this request was set aside"));
+    }
     let file = path(directory, id, "decision")?;
     if !file.exists() {
         return Ok(None);
@@ -684,7 +716,7 @@ pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionR
         return Ok(Vec::new());
     }
     let mut requests = Vec::new();
-    for entry in std::fs::read_dir(root)? {
+    for entry in std::fs::read_dir(&root)? {
         let name = entry?.file_name();
         let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".request.json")) else {
             continue;
@@ -692,9 +724,21 @@ pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionR
         if requests.len() >= MAX_REQUESTS {
             break;
         }
-        let request = request(directory, turn_id, id)?;
-        if !is_closed(directory, id)? && decision(directory, id)?.is_none() {
-            requests.push(request);
+        let pending = || -> Result<Option<PermissionRequest>> {
+            if is_closed(directory, id)? || decision(directory, id)?.is_some() {
+                return Ok(None);
+            }
+            request(directory, turn_id, id).map(Some)
+        };
+        match pending() {
+            Ok(Some(card)) => requests.push(card),
+            Ok(None) => {}
+            Err(_) => {
+                let source = root.join(&name);
+                if std::fs::rename(&source, source.with_extension("invalid")).is_ok() {
+                    eprintln!("A permission request could not be read and was set aside.");
+                }
+            }
         }
     }
     requests.sort_by_key(|request| request.created_at_ms);
@@ -770,6 +814,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn describe_fixture(tool: &Value, folder: &Path, scrubber: &Scrubber) -> Option<Described> {
+        let mut line =
+            json!({"method":"session/request_permission","params":{"toolCall":tool}}).to_string();
+        preserve_raw_input(&mut line);
+        let message: Value = serde_json::from_str(&line).unwrap();
+        describe(&message["params"]["toolCall"], folder, scrubber)
+    }
+
     fn record(id: &str, is_whole: bool) -> PermissionRequest {
         PermissionRequest {
             id: id.into(),
@@ -784,7 +836,8 @@ mod tests {
             is_whole,
             has_hidden_characters: false,
             is_outside_sandbox: false,
-            grant: Vec::new(),
+            grant: None,
+            raw_input: Some("{}".into()),
             options: vec![
                 PermissionOption {
                     index: 0,
@@ -809,7 +862,7 @@ mod tests {
     }
 
     fn described(tool: Value, folder: &Path) -> Described {
-        describe(&tool, folder, &Scrubber::default()).unwrap()
+        describe_fixture(&tool, folder, &Scrubber::default()).unwrap()
     }
 
     fn allow(index: usize) -> PermissionDecision {
@@ -963,7 +1016,7 @@ mod tests {
             json!({"title": "Run", "kind": "execute", "rawInput": {"command": {"argv": 1}}}),
             folder,
         );
-        let secret = describe(
+        let secret = describe_fixture(
             &json!({"title": "Run private-test-token", "kind": "execute",
                     "rawInput": {"command": "curl -H private-test-token"}}),
             folder,
@@ -984,14 +1037,17 @@ mod tests {
         );
         assert!(!imitation.has_hidden_characters && imitation.is_whole);
         assert_eq!(escaped_slash.command.as_deref(), Some(r"echo a\\b\u{200b}"));
-        assert!(!escaped_slash.is_whole && escaped_slash.grant.is_empty());
-        assert!(!secret.is_whole && secret.grant.is_empty());
+        assert!(!escaped_slash.is_whole && escaped_slash.grant.is_none());
+        assert!(!secret.is_whole && secret.grant.is_none());
         assert!(!long.is_whole && long.command.is_none());
         assert!(!odd.is_whole);
         assert!(!format!("{secret:?}").contains("private-test-token"));
         assert_eq!(unknown_kind.tool_kind, "other");
         assert!(!unnamed_command.is_whole && unnamed_command.command.is_none());
-        assert!(describe(&json!({"title": " ", "kind": "execute"}), folder, &scrubber).is_none());
+        assert!(
+            describe_fixture(&json!({"title": " ", "kind": "execute"}), folder, &scrubber)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1078,7 +1134,7 @@ mod tests {
             Disposition::Ask
         );
         assert_eq!(disposition(&supervised, true, &read), Disposition::Allow);
-        assert!(fetch.grant.is_empty());
+        assert!(fetch.grant.is_none());
         assert_eq!(disposition(&auto, true, &fetch), Disposition::Ask);
         assert_eq!(disposition(&full, true, &own_mode), Disposition::Ask);
         assert_eq!(disposition(&full, false, &own_mode), Disposition::Decline);
@@ -1112,19 +1168,10 @@ mod tests {
         };
         write_policy(root.path(), &chosen).unwrap();
 
-        assert_eq!(
-            missing,
-            (ChatPermissions::default(), Some(POLICY_UNREADABLE))
-        );
-        assert_eq!(
-            unreadable,
-            (ChatPermissions::default(), Some(POLICY_UNREADABLE))
-        );
-        assert_eq!(
-            too_big,
-            (ChatPermissions::default(), Some(POLICY_UNREADABLE))
-        );
-        assert_eq!(policy(root.path()), (chosen, None));
+        assert!(missing.is_none());
+        assert!(unreadable.is_none());
+        assert!(too_big.is_none());
+        assert_eq!(policy(root.path()), Some(chosen));
     }
 
     #[test]
@@ -1136,7 +1183,8 @@ mod tests {
                 crate::secrets::SecretValue::new("private-test-token".into()).unwrap(),
             ]);
         let diff = |path: &str, old: &str, new: &str| json!({"type": "diff", "path": folder.join(path), "oldText": old, "newText": new});
-        let edit = |tool: Value, scrubber: &Scrubber| describe(&tool, folder, scrubber).unwrap();
+        let edit =
+            |tool: Value, scrubber: &Scrubber| describe_fixture(&tool, folder, scrubber).unwrap();
         let whole = edit(
             json!({"title": "Edit", "kind": "edit", "locations": [{"path": "a.txt"}],
                    "content": [diff("a.txt", "a", "b")]}),
@@ -1176,7 +1224,7 @@ mod tests {
             &scrubber,
         );
 
-        assert!(whole.is_whole && !whole.grant.is_empty());
+        assert!(whole.is_whole && whole.grant.is_some());
         for (name, request) in [
             ("a diff cut short", &cut),
             ("more diffs than a card shows", &too_many),
@@ -1187,7 +1235,7 @@ mod tests {
             ("a redacted path", &redacted_path),
         ] {
             assert!(
-                !request.is_whole && request.grant.is_empty(),
+                !request.is_whole && request.grant.is_none(),
                 "{name} can only be declined"
             );
         }
@@ -1249,7 +1297,7 @@ mod tests {
             );
         }
         assert_eq!(answer(&edit_grant, &edit("a.txt")), Disposition::Allow);
-        assert_eq!(answer(&edit_grant, &edit("same")), Disposition::Allow);
+        assert_eq!(answer(&edit_grant, &edit("same")), Disposition::Ask);
         for different in [
             edit("src/b.txt"),
             edit("A.TXT"),
@@ -1307,14 +1355,15 @@ mod tests {
             .map(|request| request.grant.clone())
             .collect();
         assert_eq!(keys.len(), 4, "each of them is its own operation");
-        assert!(described_only.is_whole);
+        assert!(described_only.is_whole && unknown_key.is_whole);
+        assert_ne!(unknown_key.grant, plain.grant);
+        assert_ne!(described_only.grant, run(json!({"command":"ls"})).grant);
         for (name, request) in [
-            ("an unknown key", &unknown_key),
             ("arguments that are not text", &bad_args),
             ("an environment name that is not one", &bad_env_name),
         ] {
             assert!(
-                !request.is_whole && request.grant.is_empty(),
+                !request.is_whole && request.grant.is_none(),
                 "{name} can only be declined"
             );
         }
@@ -1345,12 +1394,13 @@ mod tests {
 
         assert!(moved.is_whole && moved.stays_in_folder);
         assert_eq!(moved.paths.len(), 2);
-        assert_eq!(moved.grant.len(), 2);
-        assert!(!moved_out.stays_in_folder && moved_out.grant.is_empty());
-        assert!(!forced_move.is_whole);
-        assert!(listed.is_whole && listed.grant.len() == 2);
-        assert!(fetch.is_whole && fetch.grant.is_empty());
-        let shown = fetch.command.as_deref().unwrap();
+        assert!(moved.grant.is_some());
+        assert!(!moved_out.stays_in_folder && moved_out.grant.is_none());
+        assert!(forced_move.is_whole);
+        assert_ne!(forced_move.grant, moved.grant);
+        assert!(listed.is_whole && listed.grant.is_some());
+        assert!(fetch.is_whole && fetch.grant.is_none());
+        let shown = fetch.raw_input.as_deref().unwrap();
         assert!(shown.contains("example.org") && shown.contains("POST"));
         assert!(!huge.is_whole);
     }
@@ -1383,7 +1433,7 @@ mod tests {
 
         assert_eq!(read_with_command.tool_kind, "execute");
         assert_eq!(edit_with_command.tool_kind, "execute");
-        assert_eq!(think_with_diff.tool_kind, "other");
+        assert_eq!(think_with_diff.tool_kind, "edit");
         for asks in [
             &read_with_command,
             &edit_with_command,
@@ -1409,12 +1459,168 @@ mod tests {
     }
 
     #[test]
+    fn each_typed_input_and_direction_has_one_distinct_grant() {
+        let root = tempfile::tempdir().unwrap();
+        let mut keys = BTreeSet::new();
+        for (kind, input) in [
+            ("execute", json!({"command":["git","status"]})),
+            ("execute", json!({"command":"git status"})),
+            ("execute", json!({"command":"git","args":["status"]})),
+            ("execute", json!({"command":"git status","env":{"A":"1"}})),
+            ("execute", json!({"command":"git status","stdin":"\n"})),
+            ("execute", json!({"command":"git status","other":null})),
+            ("move", json!({"path":"a","destination":"b"})),
+            ("move", json!({"path":"b","destination":"a"})),
+            (
+                "edit",
+                json!({"path":"a","edits":[{"content":"one"}],"replace_all":true}),
+            ),
+            (
+                "edit",
+                json!({"path":"a","edits":[{"content":"two"}],"replace_all":true}),
+            ),
+            (
+                "edit",
+                json!({"path":"a","edits":[{"content":"two"}],"replace_all":false}),
+            ),
+        ] {
+            let request = described(
+                json!({"title":"Tool","kind":kind,"rawInput":input,
+                "content":[{"type":"diff","path":"a","newText":"one"}]}),
+                root.path(),
+            );
+            assert!(request.is_whole, "{input}");
+            assert!(request.grant.is_some());
+            assert!(keys.insert(request.grant), "{input}");
+        }
+    }
+
+    #[test]
+    fn invalid_or_oversized_input_cannot_be_approved_even_with_full_access() {
+        let root = tempfile::tempdir().unwrap();
+        let full = ChatPermissions {
+            mode: ApprovalMode::FullAccess,
+            ..Default::default()
+        };
+        for input in [
+            json!(null),
+            json!("text"),
+            json!([]),
+            json!({"description":" ".repeat(MAX_COMMAND)}),
+        ] {
+            let request = described(
+                json!({"title":"Remove","kind":"delete","locations":[{"path":"a"}],"rawInput":input}),
+                root.path(),
+            );
+            assert!(!request.is_whole);
+            assert_eq!(disposition(&full, true, &request), Disposition::Ask);
+        }
+    }
+
+    #[test]
+    fn nested_actions_and_outside_folders_never_pass_as_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let supervised = ChatPermissions::default();
+        for input in [
+            json!({"cwd":"/etc"}),
+            json!({"item":{"path":"/etc/hosts"}}),
+            json!({"batch":[{"command":"make"}]}),
+            json!({"edits":[{"path":"a","content":"b"}]}),
+            json!({"file":{"content":"new"}}),
+            json!({"newText":"new"}),
+            json!({"text":"new"}),
+            json!({"replacement":"b"}),
+            json!({"replace_all":true}),
+            json!({"destination":"b"}),
+        ] {
+            let request = described(
+                json!({"title":"Read","kind":"search","rawInput":input}),
+                root.path(),
+            );
+            assert_eq!(
+                disposition(&supervised, true, &request),
+                Disposition::Ask,
+                "{input}"
+            );
+            assert_eq!(
+                disposition(&supervised, false, &request),
+                Disposition::Decline,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_commands_override_edits_and_mode_switches_always_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let auto = ChatPermissions {
+            mode: ApprovalMode::AutoAcceptEdits,
+            ..Default::default()
+        };
+        let full = ChatPermissions {
+            mode: ApprovalMode::FullAccess,
+            ..Default::default()
+        };
+        let edit = described(
+            json!({"title":"Edit","kind":"edit","rawInput":{"edits":[{"command":"make"}]},
+            "content":[{"type":"diff","path":"a","newText":"one"}]}),
+            root.path(),
+        );
+        let switch = described(
+            json!({"title":"Mode","kind":"switch_mode","rawInput":{"command":"make"}}),
+            root.path(),
+        );
+
+        assert_eq!(disposition(&full, true, &switch), Disposition::Ask);
+        assert!(switch.grant.is_none());
+        assert_eq!(edit.tool_kind, "execute");
+        assert_eq!(disposition(&auto, true, &edit), Disposition::Ask);
+    }
+
+    #[test]
+    fn request_and_policy_limits_include_json_escaping() {
+        let root = tempfile::tempdir().unwrap();
+        let mut large = record(&uuid::Uuid::new_v4().to_string(), true);
+        large.paths = vec!["\t".repeat(MAX_RECORD_BYTES / 2)];
+        let policy = ChatPermissions {
+            allowed_in_chat: BTreeSet::from(["\0".repeat(MAX_POLICY_BYTES / 5)]),
+            ..Default::default()
+        };
+
+        let request_result = create(root.path(), &large);
+        let policy_result = write_policy(root.path(), &policy);
+
+        assert!(
+            request_result.is_err() && !path(root.path(), &large.id, "request").unwrap().exists()
+        );
+        assert!(policy_result.is_err() && !root.path().join(POLICY_FILE).exists());
+    }
+
+    #[test]
+    fn a_bad_record_is_set_aside_without_blocking_good_cards() {
+        let (root, good) = fixture(true);
+        for bytes in [b"{".to_vec(), vec![b'x'; MAX_RECORD_BYTES + 1]] {
+            let bad = record(&uuid::Uuid::new_v4().to_string(), true);
+            create(root.path(), &bad).unwrap();
+            let file = path(root.path(), &bad.id, "request").unwrap();
+            std::fs::write(&file, bytes).unwrap();
+
+            let cards = pending(root.path(), "turn").unwrap();
+
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].id, good.id);
+            assert!(!file.exists());
+            assert!(decision(root.path(), &bad.id).is_err());
+        }
+    }
+
+    #[test]
     fn every_change_kind_needs_at_least_one_path() {
         let root = tempfile::tempdir().unwrap();
         for kind in ["delete", "move"] {
             let nameless = described(json!({"title": "Change", "kind": kind}), root.path());
             assert!(
-                !nameless.is_whole && nameless.grant.is_empty(),
+                !nameless.is_whole && nameless.grant.is_none(),
                 "{kind} with no path can only be declined"
             );
         }

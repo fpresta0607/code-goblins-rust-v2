@@ -1919,6 +1919,7 @@ async fn a_decline_reaches_the_agent_and_a_command_asks_even_with_edits_accepted
         .set_approval_mode(
             "acp-asks",
             goblins_core::harness::ApprovalMode::AutoAcceptEdits,
+            goblins_core::decided_by::Client::Desktop,
         )
         .await
         .unwrap();
@@ -1940,6 +1941,41 @@ async fn a_decline_reaches_the_agent_and_a_command_asks_even_with_edits_accepted
     assert!(card.request.is_outside_sandbox && card.can_allow_in_chat);
     let journal = fs::read_to_string(launch.parent().unwrap().join("events.jsonl")).unwrap();
     assert!(journal.contains("chose no"));
+}
+
+#[tokio::test]
+async fn the_wire_preserves_exact_numbers_and_refuses_duplicate_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-no_duplicate-no_exact").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+
+    let owner = async {
+        let first = next_card(&sessions, &chats).await;
+        decide(
+            &chats,
+            &first,
+            0,
+            goblins_core::harness::DecisionScope::Once,
+        )
+        .await;
+        let second = card_other_than(&sessions, &chats, &first.request.id).await;
+        decide(
+            &chats,
+            &second,
+            0,
+            goblins_core::harness::DecisionScope::Once,
+        )
+        .await;
+        (first, serde_json::to_value(second).unwrap())
+    };
+    let (exit, (first, second)) = tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0);
+    assert!(!first.request.is_whole);
+    assert_eq!(
+        second["raw_input"],
+        r#"{"command":"make exact","description":{"a":0.123456789012345678901,"b":184467440737095516160}}"#
+    );
 }
 
 #[tokio::test]
@@ -1992,9 +2028,13 @@ async fn allowing_a_command_in_this_chat_answers_the_next_one_without_a_card() {
         chat.permissions.allowed_in_chat,
         card.request.grant.iter().cloned().collect::<BTreeSet<_>>()
     );
-    assert!(card.request.grant[0].starts_with("execute\0"));
+    assert_eq!(card.request.grant.as_ref().unwrap().len(), 64);
     let reset = chats
-        .set_approval_mode("acp-asks", goblins_core::harness::ApprovalMode::Supervised)
+        .set_approval_mode(
+            "acp-asks",
+            goblins_core::harness::ApprovalMode::Supervised,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     assert!(reset.allowed_in_chat.is_empty());
@@ -2116,7 +2156,11 @@ async fn a_policy_refresh_that_fails_never_leaves_a_turn_broader_than_its_chat()
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
     chats
-        .set_approval_mode("acp-asks", ApprovalMode::FullAccess)
+        .set_approval_mode(
+            "acp-asks",
+            ApprovalMode::FullAccess,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     let launch = asking_turn(root.path(), &sessions, &chats).await;
@@ -2137,7 +2181,11 @@ async fn a_policy_refresh_that_fails_never_leaves_a_turn_broader_than_its_chat()
 
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o500)).unwrap();
     let failed = chats
-        .set_approval_mode("acp-asks", ApprovalMode::Supervised)
+        .set_approval_mode(
+            "acp-asks",
+            ApprovalMode::Supervised,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await;
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
 
@@ -2272,7 +2320,7 @@ async fn replaying_an_outside_the_sandbox_command_needs_its_grant_to_be_live() {
 }
 
 #[tokio::test]
-async fn a_failed_answer_write_then_a_decline_leaves_no_grant_behind() {
+async fn a_failed_answer_write_and_policy_refresh_reconcile_on_decline() {
     use goblins_core::harness::DecisionScope;
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = asking_chat(root.path(), "ask-no").await;
@@ -2293,6 +2341,21 @@ async fn a_failed_answer_write_then_a_decline_leaves_no_grant_behind() {
             )
             .await;
         fs::set_permissions(&permissions, fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = permissions.parent().unwrap();
+        let policy = directory.join("permission-policy.json");
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o500)).unwrap();
+        let failed_refresh = chats
+            .decide_permission(
+                "acp-asks",
+                &card.request.turn_id,
+                &card.request.id,
+                choose(0),
+                DecisionScope::Once,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(failed_refresh.is_err());
         let after_the_failure = chats
             .status("acp-asks")
             .await
@@ -2308,6 +2371,14 @@ async fn a_failed_answer_write_then_a_decline_leaves_no_grant_behind() {
             .permissions
             .allowed_in_chat
             .len();
+        let refreshed: Value = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
+        assert_eq!(refreshed["allowed_in_chat"], json!([]));
+        fs::write(&policy, b"bad").unwrap();
+        decide(&chats, &card, 0, DecisionScope::Once).await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&policy).unwrap()).unwrap(),
+            refreshed
+        );
         (failed.is_err(), after_the_failure, after_the_decline)
     };
     let (exit, (failed, after_the_failure, after_the_decline)) =
@@ -2369,7 +2440,11 @@ async fn full_access_answers_without_a_card_only_after_the_owner_chooses_it() {
     let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
     let chosen_by_default = chats.status("acp-asks").await.unwrap().permissions.mode;
     chats
-        .set_approval_mode("acp-asks", goblins_core::harness::ApprovalMode::FullAccess)
+        .set_approval_mode(
+            "acp-asks",
+            goblins_core::harness::ApprovalMode::FullAccess,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     let launch = asking_turn(root.path(), &sessions, &chats).await;

@@ -571,6 +571,7 @@ const APPROVAL_MODES = ["supervised", "auto_accept_edits", "full_access"];
 
 export function permissionRequest(parts) {
   return {
+    raw_input: JSON.stringify(parts.tool_kind === "execute" ? { command: parts.command ?? parts.title } : {}),
     command: parts.tool_kind === "execute" ? parts.title : null,
     folder: "/projects/atlas",
     paths: [],
