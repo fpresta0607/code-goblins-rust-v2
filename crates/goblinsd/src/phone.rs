@@ -355,6 +355,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("POST", "/v2/storage/limit", Reach::Denied),
     ("POST", "/v2/storage/clear", Reach::Denied),
     ("POST", "/v2/storage/archive/delete", Reach::Denied),
+    ("GET", "/v2/storage/archive/{kind}", Reach::Denied),
     ("GET", "/v2/storage/archive/{kind}/{id}", Reach::Denied),
     ("GET", "/v2/storage/retention", Reach::Denied),
     ("POST", "/v2/storage/retention", Reach::Denied),
