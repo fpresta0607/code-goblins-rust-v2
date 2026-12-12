@@ -318,15 +318,15 @@ fn program(
             name: program.name.clone().unwrap_or_else(|| agent.name.clone()),
             installed_version: installed,
             available_version: offered,
-            summary: String::new(),
-            state: UpdateState::Elsewhere,
-            reason: Some(match update_command {
-                Some(command) => format!(
-                    "Goblins does not run this program's own update yet; it updates with: {}",
-                    command.join(" ")
-                ),
-                None => PROGRAM_APART.to_owned(),
-            }),
+            summary: update_command
+                .as_ref()
+                .map_or_else(String::new, |command| format!("runs {}", command.join(" "))),
+            state: if update_command.is_some() {
+                UpdateState::Ready
+            } else {
+                UpdateState::Elsewhere
+            },
+            reason: update_command.is_none().then(|| PROGRAM_APART.to_owned()),
             is_restart_required: false,
         })),
     }
@@ -1240,8 +1240,10 @@ mod tests {
             TerminalService::Pinned,
         );
 
-        let reason = checked.updates[0].reason.clone().unwrap();
-        assert!(reason.ends_with(": pi update"), "{reason}");
+        let program = &checked.updates[0];
+        assert_eq!(program.summary, "runs pi update");
+        assert_eq!(program.state, UpdateState::Ready);
+        assert_eq!(program.part, Part::Program);
     }
 
     #[test]

@@ -166,19 +166,22 @@ impl ProgramSpec {
                 update_command,
                 ..
             } => {
-                let plain = !program.is_empty()
-                    && program.len() <= 64
-                    && program
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-                    && !program.starts_with('.');
-                if !plain {
+                let plain = |name: &str| {
+                    !name.is_empty()
+                        && name.len() <= 64
+                        && name
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+                        && !name.starts_with('.')
+                };
+                if !plain(program) {
                     return Err(invalid("its program is not one plain program name"));
                 }
                 if !words(version_arguments) {
                     return Err(invalid("its version arguments are not plain words"));
                 }
-                if update_command.is_empty() || !words(update_command) {
+                if !update_command.first().is_some_and(|name| plain(name)) || !words(update_command)
+                {
                     return Err(invalid("its update command is not a list of plain words"));
                 }
                 Ok(())
@@ -657,6 +660,10 @@ mod tests {
             (
                 "an owner program with a path",
                 r#"{"a": {"kind": "owner", "name": "A", "program": "/usr/bin/pi", "version_arguments": ["--version"], "package": null, "update_command": ["pi", "update"]}}"#,
+            ),
+            (
+                "a project-relative update command",
+                r#"{"a": {"kind": "owner", "name": "A", "program": "pi", "version_arguments": ["--version"], "package": null, "update_command": ["./update"]}}"#,
             ),
             (
                 "no update command",

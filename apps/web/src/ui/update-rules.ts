@@ -10,7 +10,7 @@ const STATE_LABELS: Readonly<Record<UpdateState, string>> = { ready: "ready", ap
 const ACTION_LABELS: Readonly<Record<UpdateState, string | null>> = { ready: "Update", applying: null, waiting: null, failed: "Retry", elsewhere: null };
 
 export function isAppliedElsewhere(update: PendingUpdate): boolean {
-  return update.state === "elsewhere" || update.part === "program";
+  return update.state === "elsewhere";
 }
 
 export function updateKey(update: PendingUpdate): string {
@@ -55,7 +55,7 @@ export function appStatus(report: UpdatesReport, now: number): string {
 }
 
 export function readyUpdates(updates: readonly PendingUpdate[]): PendingUpdate[] {
-  return orderUpdates(updates).filter((update) => update.state === "ready" && !isAppliedElsewhere(update));
+  return orderUpdates(updates).filter((update) => update.state === "ready" && !(update.kind === "agent" && update.part === "program"));
 }
 
 export type UpdateNoticeText = { title: string; detail: string; actionLabel: "Update" | "Open" };

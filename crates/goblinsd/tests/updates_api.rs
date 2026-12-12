@@ -666,6 +666,68 @@ async fn the_report_lists_an_agents_program_beside_its_current_adapter_with_both
 }
 
 #[tokio::test]
+async fn a_program_press_uses_only_the_catalog_command_and_replays_without_running_it_again() {
+    let fixture = Fixture::with(json!([fixture_agent("agent-ready", "1.0.0")]), |config| {
+        config.agent_programs = json!({"fixture-agent": {
+            "kind": "owner", "name": "Fixture CLI", "program": "cat",
+            "version_arguments": ["program-version"], "package": "fixture-cli",
+            "update_command": ["npm", "install", "--global", "fixture-cli"]
+        }})
+        .to_string();
+    })
+    .await;
+    let (installed, body) = fixture
+        .post(
+            "/v2/agents/fixture-agent/install",
+            json!({"operation_id":"install"}),
+        )
+        .await;
+    assert_eq!(installed, StatusCode::OK, "{body}");
+    let root = fixture.root.path();
+    let version = root.join("state/agents/fixture-agent/home/default/program-version");
+    fs::write(&version, "1.0.0").unwrap();
+    fixture.offer("fixture-cli", "1.2.0");
+    support::write_executable(
+        &root.join("tools/npm"),
+        r#"#!/bin/sh
+set -eu
+[ "$*" = "install --global fixture-cli" ]
+root=$(dirname "$0")/..
+echo called >> "$root/calls"
+echo 1.2.0 > "$root/state/agents/fixture-agent/home/default/program-version"
+"#,
+        "700",
+    );
+    let path = "/v2/updates/agent/fixture-agent/apply";
+    let request = json!({"operation_id": "owner-press", "program_version": "1.2.0"});
+    let (stale, _) = fixture
+        .post(
+            path,
+            json!({"operation_id":"old", "program_version":"1.1.0"}),
+        )
+        .await;
+    let (injected, _) = fixture
+        .post(
+            path,
+            json!({"operation_id":"bad", "program_version":"1.2.0", "update_command":["other"]}),
+        )
+        .await;
+    assert_eq!(stale, StatusCode::CONFLICT);
+    assert_eq!(injected, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!root.join("calls").exists());
+
+    let (status, reply) = fixture.post(path, request.clone()).await;
+    let replay = fixture.post(path, request).await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["installed_version"], "1.2.0");
+    assert_eq!(replay, (status, reply));
+    assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "called\n");
+    let (_, report) = fixture.get("/v2/updates").await;
+    assert_eq!(report["updates"], json!([]), "{report}");
+}
+
+#[tokio::test]
 async fn a_program_whose_offer_cannot_be_read_is_unchecked_with_the_reason() {
     let fixture = Fixture::recorded(packaged()).await;
 

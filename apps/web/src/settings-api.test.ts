@@ -160,6 +160,16 @@ test("an update is applied by kind and id with its operation", async () => {
   });
 });
 
+test("an owner program press sends its version without a command or adapter press", async () => {
+  const program = { ...fixtures.AGENT_UPDATE, part: "program" as const, summary: "runs codex update" };
+  await withResponses([{ body: { installed_version: program.available_version } }], async (calls) => {
+    const reply = await createSettingsClient("token").applyUpdate(program, "press-program");
+    assert.equal(calls[0].path, "/v2/updates/agent/codex/apply");
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "press-program", program_version: program.available_version });
+    assert.equal(reply.installed_version, program.available_version);
+  });
+});
+
 test("a backup sends its operation and the path, and the plan is read with or without the engine data", async () => {
   await withResponses([{ body: { ...fixtures.BACKUP_TAKEN, extra: "dropped" } }, { body: fixtures.UNINSTALL_PLAN }, { body: { ...fixtures.UNINSTALL_PLAN, remove_data: true } }], async (calls) => {
     const client = createSettingsClient("token");

@@ -174,10 +174,17 @@ fn refused(status: StatusCode, message: String) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    operation_id: String,
+    program_version: Option<String>,
+}
+
 async fn apply(
     State(c): State<Control>,
     Path((kind, id)): Path<(String, String)>,
-    Json(request): Json<Operation>,
+    Json(request): Json<Apply>,
 ) -> ApiResult<Response> {
     let Some(kind) = Kind::parse(&kind) else {
         return Ok(refused(
@@ -185,6 +192,29 @@ async fn apply(
             format!("{kind} is not a kind of part Goblins updates"),
         ));
     };
+    if let Some(version) = request.program_version {
+        if kind != Kind::Agent {
+            return Ok(refused(
+                StatusCode::BAD_REQUEST,
+                "Only an agent has a program update".into(),
+            ));
+        }
+        c.app.away.owners_step("Updating an agent program").await?;
+        let agents = c.app.agents.clone();
+        let installed = c
+            .app
+            .engine_stop
+            .tasks
+            .spawn(async move {
+                agents
+                    .update_owner_program(&id, &request.operation_id, &version)
+                    .await?;
+                Ok::<_, goblins_core::agents::AgentError>(version)
+            })
+            .await??;
+        let _ = report(State(c)).await?;
+        return Ok(Json(json!({"installed_version": installed})).into_response());
+    }
     match kind {
         Kind::Agent => {}
         Kind::App => {

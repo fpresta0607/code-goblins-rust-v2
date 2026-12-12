@@ -22,6 +22,7 @@ mod life;
 mod login;
 mod observe;
 mod overview;
+mod owner_update;
 mod probe;
 mod program_versions;
 mod programs;

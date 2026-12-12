@@ -678,8 +678,14 @@ export function createSettingsClient(token: string) {
     /** Proposed. GET /v2/updates */
     updates: (signal?: AbortSignal) => read(updatesReportSchema, "/updates", signal),
     /** Proposed. POST /v2/updates/{kind}/{id}/apply {operation_id} */
-    applyUpdate: async (update: Pick<PendingUpdate, "kind" | "id">, operation_id: string) =>
-      (await write(z.object({ update: pendingUpdateSchema }), `/updates/${segment(update.kind)}/${segment(update.id)}/apply`, { operation_id })).update,
+    applyUpdate: async (update: PendingUpdate, operation_id: string) => {
+      const path = `/updates/${segment(update.kind)}/${segment(update.id)}/apply`;
+      if (update.kind === "agent" && update.part === "program") {
+        const result = await write(z.object({ installed_version: z.literal(update.available_version) }), path, { operation_id, program_version: update.available_version });
+        return { ...update, installed_version: result.installed_version };
+      }
+      return (await write(z.object({ update: pendingUpdateSchema }), path, { operation_id })).update;
+    },
     /** Proposed. POST /v2/updates/apply {operation_id} */
     applyAllUpdates: (operation_id: string) => write(updatesReportSchema, "/updates/apply", { operation_id }),
     /** Proposed. GET /v2/updates/preference */

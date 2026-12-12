@@ -163,6 +163,38 @@ async fn an_owner_installed_program_keeps_its_update_command_and_says_why_its_ve
 }
 
 #[tokio::test]
+async fn a_busy_agent_refuses_its_owner_command_and_keeps_the_turn() {
+    let fixture = installed_with(json!({"fixture-agent": {
+        "kind": "owner", "name": "Fixture CLI", "program": "cat",
+        "version_arguments": ["program-version"], "package": "fixture-cli",
+        "update_command": ["npm", "install", "--global", "fixture-cli"]
+    }}))
+    .await;
+    fs::write(
+        fixture.agent_home("fixture-agent").join("program-version"),
+        "1.0.0",
+    )
+    .unwrap();
+    offer(&fixture, "fixture-cli", "1.2.0");
+    let launch = fixture.start_turn("chat-owner-update").await;
+    let calls = fixture.npm_calls();
+
+    let result = fixture
+        .service
+        .update_owner_program("fixture-agent", "busy-press", "1.2.0")
+        .await;
+
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Finish this agent")
+    );
+    assert_eq!(fixture.npm_calls(), calls);
+    fixture.finish_turn("chat-owner-update", &launch).await;
+}
+
+#[tokio::test]
 async fn an_agent_with_a_running_turn_is_not_idle_until_the_turn_ends() {
     let fixture = installed_with(json!({})).await;
     let idle = fixture.service.activity().await.unwrap();

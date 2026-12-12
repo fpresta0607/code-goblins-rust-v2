@@ -110,7 +110,7 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
       reloads[section]();
     },
     onApplyUpdate: (update) =>
-      press("updates", `apply:${update.kind}:${update.id}:${update.available_version}`, async (operationId) => {
+      press("updates", `apply:${update.kind}:${update.id}:${update.part}:${update.available_version}`, async (operationId) => {
         await client.applyUpdate(update, operationId);
         updates.reload();
       }),

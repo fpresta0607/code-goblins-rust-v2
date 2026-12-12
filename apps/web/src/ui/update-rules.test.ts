@@ -85,12 +85,11 @@ test("an agent's program names both versions and what updates it, and offers no 
   assert.equal(isAppliedElsewhere(PROGRAM_UPDATE), true);
 });
 
-test("a program row never reads as waiting for a quiet moment, whatever state an engine gives it", () => {
-  for (const state of ["ready", "applying", "waiting", "failed"] as const) {
-    const program = { ...PROGRAM_UPDATE, state };
-    assert.equal(updateActionLabel(program), null, state);
-    assert.equal(updateDetail(program), updateDetail(PROGRAM_UPDATE), state);
-  }
+test("an owner program offers its own press and names the command", () => {
+  const program = { ...PROGRAM_UPDATE, state: "ready" as const, summary: "runs codex update" };
+  assert.equal(updateActionLabel(program), "Update");
+  assert.equal(updateDetail(program), "0.177.1 is ready, runs codex update");
+  assert.equal(updateNotice([program]), null);
 });
 
 test("a program row is neither applied with the rest nor counted in the notice", () => {
