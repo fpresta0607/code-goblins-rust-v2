@@ -1550,7 +1550,9 @@ export function createFixtureController() {
           const chat = {
             id: body.id,
             title: body.title,
-            kind: "claude_code",
+            kind: body.selection.profile_id === "acp-fixture" ? "acp" : "claude_code",
+            sandbox: body.sandbox?.mode ?? "project_write",
+            permissions: { mode: "supervised", allowed_in_chat: [] },
             cwd: projects.find((p) => p.id === body.project_id).cwd,
             model: null,
             created_at_ms: 0,

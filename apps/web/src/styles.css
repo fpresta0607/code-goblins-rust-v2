@@ -2566,6 +2566,30 @@ details > label + label {
   letter-spacing: -0.04em;
   line-height: 1.2;
 }
+.new-chat-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--site-card-width)), 1fr));
+  gap: var(--space-3) var(--space-4);
+  flex: none;
+  width: min(100%, var(--setup-width));
+  margin-inline: auto;
+}
+.new-chat-settings label {
+  min-width: 0;
+  font-size: var(--text-sm);
+  gap: var(--space-1);
+}
+.new-chat-settings select {
+  width: 100%;
+  font-size: inherit;
+}
+.new-chat-settings :is(bdi, span) {
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.new-chat-settings .check {
+  grid-column: 1 / -1;
+}
 .welcome-project {
   display: inline-flex;
   align-items: center;

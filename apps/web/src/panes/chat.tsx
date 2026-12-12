@@ -20,7 +20,8 @@ import {
   useViewState,
   useWorkspace,
 } from "../workspace-state";
-import type { ChatTurn, ExecutionTarget, RouteSelection, QueuedMessage, QueueAction } from "../workspace-api";
+import { PERMISSION_MODES } from "../ui/permission-mode-picker";
+import type { ApprovalMode, ChatTurn, ExecutionTarget, RouteSelection, QueuedMessage, QueueAction } from "../workspace-api";
 import {
   ErrorText,
   IconButton,
@@ -165,12 +166,15 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     notify,
     operation,
     completeOperation,
+    projects,
+    openProject,
     open,
   } = useWorkspace();
   const [state, patch] = useViewState(view.view_id, {
     text: "",
     visual: false,
     chat_id: uniqueId("chat"),
+    folderId: project.id,
     harness: "",
     model: "",
     auth: "",
@@ -178,8 +182,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     mcp: [] as string[],
     steer_id: "",
   });
+  const [permission, setPermission] = useState<ApprovalMode | "project_readonly">("supervised");
+  const [hasConfirmed, setConfirmed] = useState(false);
+  const folder = view.reference_id ? project : projects.find((item) => item.id === state.folderId);
   const chat = chats.find(
-    (chat) => chat.cwd === project.cwd && chat.id === (view.reference_id || state.chat_id),
+    (chat) => chat.cwd === folder?.cwd && chat.id === (view.reference_id || state.chat_id),
   );
   const projectChats = chats.filter((chat) => chat.cwd === project.cwd);
   const harnesses =
@@ -223,6 +230,10 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   });
   const profile = harnesses.find((item) => item.id === harness);
   const isNew = !chat?.turns.length;
+  const isAcp = profile?.protocol === "acp";
+  const isPlan = permission === "project_readonly";
+  const requiresConfirmation = isAcp && permission === "full_access" && !hasConfirmed;
+  const canStart = !!folder && !!profile && !view.reference_id && !requiresConfirmation;
   const [historyWindow, setHistoryWindow] = useState(30);
   useEffect(() => setHistoryWindow(30), [chat?.id]);
   const role = chat ? roleForChat(chat.id, ceoBinding, taskRecords) : "neutral";
@@ -253,7 +264,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       !connected ||
       busy || sending.current ||
       !state.text.trim() ||
-      (!chat && !harness)
+      !folder || (!chat && !canStart)
     )
       return;
     const draft = state.text.trim();
@@ -267,18 +278,29 @@ export function ChatPane({ view, project, bind }: PaneProps) {
         (await api.createChat({
           id: state.chat_id,
           title: draft.slice(0, 70),
-          project_id: project.id,
+          project_id: folder.id,
           selection,
+          sandbox: { mode: isPlan ? "project_readonly" : "project_write" },
           execution_target: state.target || "auto",
           ...(profile?.protocol !== "acp" && state.model.trim() ? { model: state.model.trim() } : {}),
         }));
-      bind(current.id, current.title || "Chat");
+      if (!chat && isAcp && permission !== "project_readonly" && permission !== "supervised") {
+        await api.setPermissionMode(current.id, permission);
+      }
+      if (folder.id === project.id) bind(current.id, current.title || "Chat");
       // Existing conversations use one submission path regardless of a
       // concurrent turn finishing or another client sending a message.
       const scope = `message:${current.id}`;
       const id = operation(scope, { text });
       await api.enqueueMessage(current.id, { id, text });
       completeOperation(scope);
+      if (folder.id !== project.id) {
+        patch({ text: "", folderId: project.id, chat_id: uniqueId("chat") });
+        setPermission("supervised");
+        setConfirmed(false);
+        openProject(folder.id, "chat", current.id);
+        return;
+      }
       patch({ text: "" });
       refresh();
       requestAnimationFrame(() =>
@@ -377,6 +399,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
         <PixelGoblin role={role} />
         <select
           aria-label="Chat conversation"
+          disabled={busy}
           value={chat?.id || ""}
           onChange={(event) =>
             event.target.value
@@ -484,7 +507,40 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           </>
         ) : (
           <QuestWelcome className="chat-welcome" character={role} portrait={<GoblinWelcome role={role}/>} title={role==="ceo"?"What should the Goblins work on today?":"What are we building?"}
-            context={role==="ceo"?undefined:<div className="welcome-project"><Icon name="folder" />{project.name}</div>} />
+            context={role==="ceo" || !chat ? undefined : <div className="welcome-project"><Icon name="folder" />{chat.cwd}</div>} />
+        )}
+        {!chat && !view.reference_id && (
+          <div className="new-chat-settings">
+            <label>
+              Working folder
+              <select value={folder?.id ?? ""} disabled={busy} onChange={(event) => {
+                patch({ folderId: event.target.value });
+                setConfirmed(false);
+              }}>
+                {!folder && <option value="" disabled>Choose a folder</option>}
+                {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+              <bdi dir="ltr">{folder?.cwd}</bdi>
+            </label>
+            <label>
+              Chat permissions
+              <select value={isPlan || isAcp ? permission : "project_write"} disabled={busy} onChange={(event) => {
+                const choice = event.target.value;
+                setPermission(choice === "project_readonly" ? choice : PERMISSION_MODES.find((mode) => mode.id === choice)?.id ?? "supervised");
+                setConfirmed(false);
+              }}>
+                {isAcp ? PERMISSION_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>) : <option value="project_write">Project write</option>}
+                <option value="project_readonly">Plan (read-only)</option>
+              </select>
+              <span>{isPlan ? "Read files without changing them" : isAcp ? PERMISSION_MODES.find((mode) => mode.id === permission)?.detail : "Work inside this folder"}</span>
+            </label>
+            {isAcp && permission === "full_access" && (
+              <label className="check">
+                <input type="checkbox" disabled={busy} checked={hasConfirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+                Allow Full access in this sandboxed chat
+              </label>
+            )}
+          </div>
         )}
       </div>
       <div className="chat-compose">
@@ -578,7 +634,8 @@ export function ChatPane({ view, project, bind }: PaneProps) {
                 {(["files", "context", "terminal", "browser", "connections", "board", "verification"] as PaneKind[]).map((kind) => (
                   <button key={kind} role="menuitem" onClick={() => {
                     setToolsOpen(false);
-                    open(kind);
+                    if (folder && folder.id !== project.id) openProject(folder.id, kind);
+                    else open(kind);
                   }}>
                     <Icon name={PANE_META[kind].icon} />
                     {PANE_META[kind].title}
@@ -590,7 +647,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           {chat ? <ProviderIdentity name={chat.kind} label={agentLabel}/> : <><ProviderMark name={String(profile?.vendor || profile?.id || "")}/><select
             aria-label="Coding agent"
             value={harness}
-            onChange={(event) => patch({ harness: event.target.value })}
+            onChange={(event) => {
+              patch({ harness: event.target.value });
+              if (!isPlan) setPermission("supervised");
+              setConfirmed(false);
+            }}
             disabled={busy}
           >
             {!harness && !!harnesses.length && <option value="">Select an agent</option>}
@@ -606,7 +667,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           </select></>}
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
-          <SpeechControls key={JSON.stringify([project.id,view.reference_id || state.chat_id])} api={api} project={project.id} disabled={busy || !connected} input={messageInput}
+          <SpeechControls key={JSON.stringify([project.id,view.reference_id || state.chat_id])} api={api} project={folder?.id ?? project.id} disabled={busy || !connected || !folder} input={messageInput}
             onInsert={words=>{
               const field=messageInput.current;
               if (!field || busy) return;
@@ -642,7 +703,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
                 !connected ||
                 busy ||
                 !state.text.trim() ||
-                (!chat && !harness)
+                (!chat && !canStart)
               }
               onClick={() => void submit()}
             >
