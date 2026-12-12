@@ -170,6 +170,8 @@ pub struct HarnessOptions {
     /// Arguments frozen by the owner-configured ACP catalog profile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acp_arguments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_mode: Option<String>,
 
     /// Opt in to the installed Pi adapter's documented RPC transport.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -15,12 +15,14 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
-            McpServer, McpServerStdio, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SessionConfigKind,
-            SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
-            SessionConfigSelectOptions, SessionId, SessionNotification,
-            SetSessionConfigOptionRequest, StopReason, TextContent,
+            CancelNotification, ClientCapabilities, ClientSessionCapabilities,
+            CompactionCapabilities, ContentBlock, ImageContent, InitializeRequest,
+            LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, NoticeCapabilities,
+            PlanCapabilities, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+            RequestPermissionResponse, ResourceLink, SessionConfigKind, SessionConfigOption,
+            SessionConfigOptionCategory, SessionConfigSelect, SessionConfigSelectOptions,
+            SessionId, SessionModeState, SessionNotification, SetSessionConfigOptionRequest,
+            SetSessionModeRequest, StopReason, TextContent,
         },
     },
 };
@@ -48,7 +50,18 @@ const MAX_LABEL: usize = 1024;
 const MAX_ITEMS: usize = 64;
 const MAX_COMMANDS: usize = 512;
 
+pub(crate) fn client_capabilities() -> ClientCapabilities {
+    ClientCapabilities::new()
+        .session(
+            ClientSessionCapabilities::new()
+                .compaction(CompactionCapabilities::new())
+                .notices(NoticeCapabilities::new()),
+        )
+        .plan(PlanCapabilities::new())
+}
+
 struct AcpOutput {
+    config: Option<Value>,
     journal: Journal,
     final_text: Option<String>,
     /// The agent said or did something after the prompt was sent.
@@ -88,6 +101,7 @@ pub(super) async fn run(
     journal.emit("started", None, json!({"kind": descriptor.kind}))?;
     journal.session_id = None;
     let output = Arc::new(Mutex::new(AcpOutput {
+        config: None,
         journal,
         final_text: Some(String::new()),
         answered: false,
@@ -371,6 +385,7 @@ async fn exchange(
     let carries_picture = descriptor.attachments.iter().any(|file| {
         file.is_current && matches!(file.media_type.as_deref(), Some("image/png" | "image/jpeg"))
     });
+    let mode = descriptor.options.acp_mode.clone();
     let model = descriptor.model.clone();
     let effort = descriptor.options.effort.map(|effort| effort.as_str());
     let prompt_timeout = Duration::from_secs(descriptor.options.timeout_seconds.unwrap_or(3600));
@@ -421,9 +436,13 @@ async fn exchange(
         )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
             let mut takes_pictures = false;
-            let (session, mut options) = tokio::time::timeout(SETUP_TIMEOUT, async {
+            let (session, mut settings) = tokio::time::timeout(SETUP_TIMEOUT, async {
+                let client = client_capabilities();
                 let init = connection
-                    .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                    .send_request(
+                        InitializeRequest::new(ProtocolVersion::V1)
+                            .client_capabilities(client.clone()),
+                    )
                     .block_task()
                     .await
                     .map_err(|error| heard(&trouble, error))?;
@@ -440,7 +459,7 @@ async fn exchange(
                         .emit(
                             "acp_capabilities",
                             None,
-                            capability_snapshot(&advertised, allow_owner),
+                            capability_snapshot(&advertised, &client, allow_owner),
                         )
                         .map_err(|_| Error::internal_error())?;
                 }
@@ -461,8 +480,15 @@ async fn exchange(
                         .send_request(LoadSessionRequest::new(id.clone(), cwd).mcp_servers(servers))
                         .on_receiving_result(async move |reply| {
                             let _ = bound.send(match reply {
-                                Ok(response) => bind_session(&bound_output, &id)
-                                    .map(|()| (id, response.config_options.unwrap_or_default())),
+                                Ok(response) => bind_session(&bound_output, &id).map(|()| {
+                                    (
+                                        id,
+                                        SessionSettings {
+                                            options: response.config_options.unwrap_or_default(),
+                                            modes: response.modes,
+                                        },
+                                    )
+                                }),
                                 Err(error) => Err(heard(&bound_trouble, error)),
                             });
                             Ok(())
@@ -476,7 +502,12 @@ async fn exchange(
                                     .map(|()| {
                                         (
                                             response.session_id,
-                                            response.config_options.unwrap_or_default(),
+                                            SessionSettings {
+                                                options: response
+                                                    .config_options
+                                                    .unwrap_or_default(),
+                                                modes: response.modes,
+                                            },
                                         )
                                     }),
                                 Err(error) => Err(heard(&bound_trouble, error)),
@@ -488,13 +519,14 @@ async fn exchange(
             })
             .await
             .map_err(|_| waited(&trouble))??;
-            if model.is_some() || effort.is_some() {
-                options = tokio::time::timeout(
+            if model.is_some() || effort.is_some() || mode.is_some() {
+                tokio::time::timeout(
                     SETUP_TIMEOUT,
                     configure(
                         &connection,
                         &session,
-                        options,
+                        &mut settings,
+                        mode.as_deref(),
                         model.as_deref(),
                         effort,
                         &trouble,
@@ -509,7 +541,7 @@ async fn exchange(
                     .emit(
                         "configuration",
                         None,
-                        json!({"model": model, "effort": effort}),
+                        json!({"model": model, "effort": effort, "mode": mode}),
                     )
                     .map_err(|_| Error::internal_error())?;
             }
@@ -517,20 +549,15 @@ async fn exchange(
             // by session/new, session/load or the confirmed setup operation.
             // This is an observation, never a new configuration command.
             {
-                let reported =
-                    serde_json::to_value(&options).map_err(|_| Error::internal_error())?;
-                if let Some(options) = reported.as_array() {
-                    output
-                        .lock()
-                        .map_err(|_| Error::internal_error())?
-                        .journal
-                        .emit(
-                            "acp_config_options",
-                            None,
-                            config_snapshot(options, "setup"),
-                        )
-                        .map_err(|_| Error::internal_error())?;
-                }
+                let mut output = output.lock().map_err(|_| Error::internal_error())?;
+                let snapshot = settings
+                    .snapshot("setup")
+                    .map_err(|_| Error::internal_error())?;
+                output
+                    .journal
+                    .emit("acp_config_options", None, snapshot.clone())
+                    .map_err(|_| Error::internal_error())?;
+                output.config = Some(snapshot);
             }
             let attached = if takes_pictures {
                 with_pictures
@@ -750,22 +777,99 @@ async fn resolve_permission(
     }
 }
 
+pub(crate) struct SessionSettings {
+    pub options: Vec<SessionConfigOption>,
+    pub modes: Option<SessionModeState>,
+}
+
+impl SessionSettings {
+    fn has_mode_option(&self) -> bool {
+        self.options
+            .iter()
+            .any(|option| option.category == Some(SessionConfigOptionCategory::Mode))
+    }
+
+    pub(crate) fn snapshot(&self, source: &str) -> serde_json::Result<Value> {
+        let mut options = self
+            .options
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        if !self.has_mode_option()
+            && let Some(modes) = &self.modes
+        {
+            let choices = modes
+                .available_modes
+                .iter()
+                .map(|mode| json!({"value": mode.id, "name": mode.name}))
+                .collect::<Vec<_>>();
+            options.push(json!({"type":"select", "category":"mode", "currentValue":modes.current_mode_id, "options":choices}));
+        }
+        Ok(config_snapshot(&options, source))
+    }
+}
+
+pub(crate) fn current_mode(snapshot: &mut Value, id: &str) -> bool {
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return false;
+    }
+    if let Some(mode) = snapshot["options"].as_array_mut().and_then(|options| {
+        options
+            .iter_mut()
+            .find(|option| option["category"] == "mode")
+    }) {
+        let name = mode["choices"]
+            .as_array()
+            .and_then(|choices| choices.iter().find(|choice| choice["value"] == id))
+            .map(|choice| choice["name"].clone())
+            .unwrap_or_else(|| json!(id));
+        mode["selected"] = json!(id);
+        mode["selected_name"] = name;
+        return true;
+    }
+    false
+}
+
 async fn configure(
     connection: &ConnectionTo<Agent>,
     session: &SessionId,
-    mut options: Vec<SessionConfigOption>,
+    settings: &mut SessionSettings,
+    mut mode: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
     trouble: &Mutex<Option<Trouble>>,
-) -> std::result::Result<Vec<SessionConfigOption>, Error> {
-    use SessionConfigOptionCategory::{Model, ThoughtLevel};
-    let wanted = [(Model, model), (ThoughtLevel, effort)];
+) -> std::result::Result<(), Error> {
+    use SessionConfigOptionCategory::{Mode, Model, ThoughtLevel};
+    if let Some(id) = mode
+        && !settings.has_mode_option()
+    {
+        let modes = settings.modes.as_mut().ok_or_else(Error::invalid_params)?;
+        let offered = modes
+            .available_modes
+            .iter()
+            .find(|entry| entry.id.0.as_ref() == id)
+            .ok_or_else(Error::invalid_params)?;
+        if modes.current_mode_id != offered.id {
+            connection
+                .send_request(SetSessionModeRequest::new(
+                    session.clone(),
+                    offered.id.clone(),
+                ))
+                .block_task()
+                .await
+                .map_err(|error| heard(trouble, error))?;
+            modes.current_mode_id = offered.id.clone();
+        }
+        mode = None;
+    }
+    let wanted = [(Mode, mode), (Model, model), (ThoughtLevel, effort)];
+    let options = &mut settings.options;
     for (category, value) in &wanted {
         let Some(value) = value else { continue };
         let (option, current) =
-            selection(&options, category, value).ok_or_else(Error::invalid_params)?;
+            selection(options, category, value).ok_or_else(Error::invalid_params)?;
         if current.current_value.0.as_ref() != *value {
-            options = connection
+            *options = connection
                 .send_request(SetSessionConfigOptionRequest::new(
                     session.clone(),
                     option.id.clone(),
@@ -781,13 +885,13 @@ async fn configure(
     // before sending a prompt, including when the final setting changes model.
     for (category, value) in wanted {
         if let Some(value) = value
-            && selection(&options, &category, value)
+            && selection(options, &category, value)
                 .is_none_or(|(_, selected)| selected.current_value.0.as_ref() != value)
         {
             return Err(Error::invalid_params());
         }
     }
-    Ok(options)
+    Ok(())
 }
 
 fn selection<'a>(
@@ -1175,21 +1279,31 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                 .collect::<Vec<_>>();
             ("available_commands", json!({"commands": commands}))
         }
-        Some("current_mode_update") => (
-            "current_mode",
-            budget
-                .labels(update, &[("currentModeId", "mode_id")])
-                .into(),
-        ),
-        Some("config_option_update") => (
-            "acp_config_options",
-            config_snapshot(
+        Some("current_mode_update") => {
+            if let Some(id) = config_text(&update["currentModeId"])
+                && let Some(snapshot) = &mut output.config
+                && current_mode(snapshot, id)
+            {
+                snapshot["source"] = json!("update");
+                journal.emit("acp_config_options", None, snapshot.clone())?;
+            }
+            (
+                "current_mode",
+                budget
+                    .labels(update, &[("currentModeId", "mode_id")])
+                    .into(),
+            )
+        }
+        Some("config_option_update") => {
+            let snapshot = config_snapshot(
                 update["configOptions"]
                     .as_array()
                     .map_or(&[], Vec::as_slice),
                 "update",
-            ),
-        ),
+            );
+            output.config = Some(snapshot.clone());
+            ("acp_config_options", snapshot)
+        }
         Some("session_info_update") => (
             "session_info",
             budget
@@ -1475,7 +1589,7 @@ pub(crate) fn config_snapshot(options: &[Value], source: &str) -> Value {
 
 // Only publish the known capability fields needed to explain the current
 // connection. Never copy raw authentication methods or arbitrary metadata.
-fn capability_snapshot(init: &Value, allow_owner: bool) -> Value {
+fn capability_snapshot(init: &Value, client: &ClientCapabilities, allow_owner: bool) -> Value {
     let supported = |path: &str| init.pointer(path).and_then(Value::as_bool) == Some(true);
     json!({
         "protocol_version": 1,
@@ -1485,8 +1599,11 @@ fn capability_snapshot(init: &Value, allow_owner: bool) -> Value {
         "prompt_embedded_context": supported("/agentCapabilities/promptCapabilities/embeddedContext"),
         "auth_method_count": init.get("authMethods").and_then(Value::as_array).map_or(0, Vec::len),
         "permission_policy": if allow_owner { "owner_once" } else { "cancel_all" },
-        "filesystem_callbacks": false,
-        "terminal_callbacks": false,
+        "filesystem_callbacks": client.fs.read_text_file || client.fs.write_text_file,
+        "terminal_callbacks": client.terminal,
+        "plan": client.plan.is_some(),
+        "compaction": client.session.as_ref().is_some_and(|session| session.compaction.is_some()),
+        "notices": client.session.as_ref().is_some_and(|session| session.notices.is_some()),
     })
 }
 
@@ -1562,6 +1679,7 @@ mod tests {
         .unwrap();
         (
             Mutex::new(AcpOutput {
+                config: None,
                 journal,
                 final_text: None,
                 answered: false,
@@ -1711,6 +1829,7 @@ mod tests {
                 },
                 "authMethods": [{"id":"private","url":"private"}]
             }),
+            &client_capabilities(),
             false,
         );
         assert_eq!(snapshot["load_session"], true);
@@ -1810,6 +1929,7 @@ mod tests {
         )
         .unwrap()]);
         AcpOutput {
+            config: None,
             journal,
             final_text: None,
             answered: false,

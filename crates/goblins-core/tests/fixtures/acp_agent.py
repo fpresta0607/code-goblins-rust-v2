@@ -41,6 +41,10 @@ configured = mode.startswith('config-')
 model = 'preset'
 effort = 'medium'
 
+def modes():
+    return {'currentModeId': 'ask', 'availableModes': [
+        {'id': 'ask', 'name': 'Ask'}, {'id': 'plan', 'name': 'Plan', 'description': 'hidden-mode-detail'}]}
+
 def options():
     return [{'id': 'fixture-model', 'name': 'Model', 'type': 'select', 'category': 'model',
                  'currentValue': model, 'options': [{'value': name, 'name': name} for name in ['preset', 'chosen']]},
@@ -126,6 +130,10 @@ if mode.startswith('agent-'):
         if method == 'initialize':
             capabilities = request['params'].get('clientCapabilities', {})
             note('elicitation.jsonl', capabilities.get('elicitation'))
+            if mode == 'agent-modes':
+                assert capabilities['session'] == {'compaction': {}, 'notices': {}}
+                assert capabilities['plan'] == {} and capabilities['auth']['terminal']
+                assert not capabilities['terminal'] and not any(capabilities['fs'].values())
             methods = [{'id': 'login', 'name': 'Sign in', 'description': 'Sign in with the fixture account'}]
             if capabilities.get('auth', {}).get('terminal'):
                 variables = {'FAKE_LOGIN_HINT': 'private-hint-value'}
@@ -180,7 +188,14 @@ if mode.startswith('agent-'):
             elif (state / ('refuse-session-' + sys.argv[0].split('/')[-4])).exists():
                 fail(request, -32603, 'Internal error', 'the session service is unavailable')
             else:
-                reply(request, sessionId='probe-session', configOptions=options())
+                if mode == 'agent-modes':
+                    send(method='session/update', params={'sessionId': 'probe-session', 'update': {
+                        'sessionUpdate': 'current_mode_update', 'currentModeId': 'ask' if Path(os.environ['HOME']).name == 'work' else 'plan'}})
+                    send(method='session/update', params={'sessionId': 'foreign', 'update': {
+                        'sessionUpdate': 'current_mode_update', 'currentModeId': 'foreign'}})
+                    reply(request, sessionId='probe-session', configOptions=options(), modes=modes())
+                else:
+                    reply(request, sessionId='probe-session', configOptions=options())
         elif method == 'session/prompt':
             commands = json.loads(os.environ.get('FAKE_ATTACK', '{}')).get('run', [])
             if commands:
@@ -242,7 +257,13 @@ if mode == 'task':
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
-reply(read('initialize'), protocolVersion=1, agentCapabilities={
+initialize = read('initialize')
+if mode.startswith('mode-'):
+    client = initialize['params']['clientCapabilities']
+    assert client['session'] == {'notices': {}, 'compaction': {}}
+    assert client['plan'] == {} and not client.get('terminal')
+    assert not any(client.get('fs', {}).values()) and not client.get('elicitation')
+reply(initialize, protocolVersion=1, agentCapabilities={
     'loadSession': mode != 'unsupported', 'promptCapabilities': {'image': mode == 'files-image'}})
 if mode == 'unsupported':
     assert sys.stdin.readline() == ''
@@ -321,14 +342,21 @@ if mode == 'usage':
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
-if mode in ('resume', 'config-resume'):
+initial = {'configOptions': options()} if configured and mode != 'config-missing' else {}
+if mode.startswith('mode-'):
+    initial['modes'] = modes()
+if mode == 'mode-config':
+    initial['configOptions'] = [{'id': 'style', 'category': 'mode', 'name': 'Style', 'type': 'select',
+        'currentValue': 'ask', 'options': [{'value': name, 'name': name} for name in ['ask', 'plan']]}]
+if mode in ('resume', 'config-resume', 'mode-resume'):
     load = read('session/load')
     Path('mcp-servers.json').write_text(json.dumps(load['params']['mcpServers']))
     assert load['params']['sessionId'] == 'saved-acp'
     update('saved-acp', 'old history')
-    reply(load, **({'configOptions': options()} if configured else {}))
+    send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
+        'sessionUpdate': 'current_mode_update', 'currentModeId': 'history-mode'}})
+    reply(load, **initial)
 else:
-    initial = {'configOptions': options()} if configured and mode != 'config-missing' else {}
     new = read('session/new')
     if mode == 'auth-required':
         send(id=new['id'], error={'code': -32000, 'message': 'Authentication required', 'data': {
@@ -341,6 +369,24 @@ else:
     reply(new, sessionId='saved-acp', **initial)
     if mode == 'greeting':
         update('saved-acp', 'hello after setup')
+
+if mode in ('mode-new', 'mode-resume', 'mode-refused'):
+    change = read('session/set_mode')
+    assert change['params'] == {'sessionId': 'saved-acp', 'modeId': 'plan'}
+    if mode == 'mode-refused':
+        send(id=change['id'], error={'code': -32602, 'message': 'Mode refused'})
+        assert sys.stdin.readline() == ''
+        sys.exit(0)
+    reply(change)
+elif mode == 'mode-config':
+    change = read('session/set_config_option')
+    assert change['params'] == {'sessionId': 'saved-acp', 'configId': 'style', 'value': 'plan'}
+    initial['configOptions'][0]['currentValue'] = 'plan'
+    reply(change, **initial)
+elif mode == 'mode-invalid':
+    if sys.stdin.readline():
+        Path('unexpected-request').touch()
+    sys.exit(0)
 
 if mode == 'config-missing':
     assert sys.stdin.readline() == ''
@@ -411,6 +457,8 @@ elif mode == 'updates':
     emit('session_message', messageId='m1', senderSessionId='child-1', content=[block('helper says hi')])
     emit('session_message_chunk', messageId='m1', content=block(' and more'))
     emit('future_update', payload='not in the pinned schema')
+    emit('tool_call', content='malformed-private-data')
+    send(method='session/update', params={'sessionId': 'foreign', 'update': {'sessionUpdate': 'foreign_kind'}})
     update('saved-acp', 'final answer')
     reply(prompt, stopReason='end_turn')
 elif mode == 'edits':
@@ -436,6 +484,10 @@ elif mode == 'edits':
     update('saved-acp', 'edited')
     reply(prompt, stopReason='end_turn')
 else:
+    if mode == 'mode-default':
+        for session, selected in [('saved-acp', 'plan'), ('other-session', 'foreign-mode')]:
+            send(method='session/update', params={'sessionId': session, 'update': {
+                'sessionUpdate': 'current_mode_update', 'currentModeId': selected}})
     update('other-session', 'foreign output')
     update('saved-acp', 'current output')
     for sid in ['other-session', 'saved-acp']:

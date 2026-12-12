@@ -1760,6 +1760,66 @@ async fn acp_keeps_the_files_an_agent_reports_editing_relative_to_its_worktree()
 }
 
 #[tokio::test]
+async fn acp_negotiates_streams_and_sets_only_an_explicit_offered_mode() {
+    for (fixture, requested, selected) in [
+        ("mode-default", None, "ask"),
+        ("mode-current", Some("ask"), "ask"),
+        ("mode-new", Some("plan"), "plan"),
+        ("mode-resume", Some("plan"), "plan"),
+        ("mode-config", Some("plan"), "plan"),
+    ] {
+        let (_root, path) = acp_fixture_with(fixture, fixture == "mode-resume", |value| {
+            value["options"]["acp_mode"] = json!(requested);
+        })
+        .await;
+        assert_eq!(result(&path)["state"], "completed", "{fixture}");
+        let journal = events(&path);
+        assert!(!journal.contains("hidden-mode-detail"));
+        assert!(!journal.contains("history-mode"));
+        assert!(!journal.contains("foreign-mode"));
+        let rows = journal
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let event = |kind: &str| &rows.iter().find(|row| row["kind"] == kind).unwrap()["data"];
+        let capabilities = event("acp_capabilities");
+        for field in ["plan", "notices", "compaction"] {
+            assert_eq!(capabilities[field], true);
+        }
+        for field in ["filesystem_callbacks", "terminal_callbacks"] {
+            assert_eq!(capabilities[field], false);
+        }
+        assert_eq!(capabilities["permission_policy"], "cancel_all");
+        if fixture == "mode-default" {
+            let updated = rows
+                .iter()
+                .find(|row| {
+                    row["kind"] == "acp_config_options" && row["data"]["source"] == "update"
+                })
+                .unwrap();
+            assert_eq!(updated["data"]["options"][0]["selected_name"], "Plan");
+        }
+        let options = event("acp_config_options");
+        assert_eq!(options["options"].as_array().unwrap().len(), 1);
+        assert_eq!(options["options"][0]["selected"], selected);
+        assert_eq!(
+            options["options"][0]["choices"].as_array().unwrap().len(),
+            2
+        );
+    }
+    for (fixture, requested) in [("mode-invalid", "absent"), ("mode-refused", "plan")] {
+        let (root, path) = acp_fixture_with(fixture, false, |value| {
+            value["options"]["acp_mode"] = json!(requested);
+        })
+        .await;
+        assert_eq!(result(&path)["state"], "failed");
+        assert_eq!(result(&path)["provider_session_id"], "saved-acp");
+        assert!(!root.path().join("submitted").exists());
+        assert!(!root.path().join("unexpected-request").exists());
+    }
+}
+
+#[tokio::test]
 async fn acp_journals_every_session_update_as_a_typed_event() {
     let (_root, path) = acp_fixture("updates", false).await;
     assert_eq!(result(&path)["state"], "completed");
@@ -1857,10 +1917,21 @@ async fn acp_journals_every_session_update_as_a_typed_event() {
     let chunk = one("session_message_delta");
     assert_eq!(chunk["text"], " and more");
     assert_eq!(chunk["data"], json!({"message_id":"m1"}));
+    let unhandled = rows
+        .iter()
+        .filter(|row| row["kind"] == "unhandled_update")
+        .map(|row| &row["data"])
+        .collect::<Vec<_>>();
     assert_eq!(
-        one("unhandled_update")["data"],
-        json!({"kind":"future_update","parsed":false})
+        unhandled,
+        [
+            &json!({"kind":"future_update","parsed":false}),
+            &json!({"kind":"tool_call","parsed":false}),
+        ]
     );
+    assert!(!journal.contains("malformed-private-data"));
+    assert!(!journal.contains("not in the pinned schema"));
+    assert!(!journal.contains("foreign_kind"));
     assert_eq!(one("text_delta")["text"], "final answer");
     assert_eq!(one("message")["text"], "final answer");
 }

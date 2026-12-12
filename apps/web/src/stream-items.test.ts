@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { describeTool, finishedMessage, FOLD_MIN_TOOLS, formatDuration, helperState, reportedCommands, streamBlocks, toWords, turnStreamItems, turnWorkingPhase, type StreamItem, type StreamTurn } from "./stream-items.ts";
+import { readTurnBatch } from "./turn-observation.ts";
 import type { ChatEvent } from "./workspace-api";
 
 const TURN: StreamTurn = { id: "turn", text: "Fix the login tests", state: "completed", error: null };
@@ -674,6 +675,42 @@ test("two compactions that carry no id are two rows, each keeping its own summar
 test("a compaction with no id that reports progress twice is still one row", () => {
   const rows = journal([{ kind: "compaction", data: { status: "in_progress" } }, { kind: "compaction", data: { status: "in_progress" } }, { kind: "compaction", data: { status: "completed" } }]);
   assert.deepEqual(kinds(reply(turnStreamItems(TURN, rows))), ["compaction"]);
+});
+
+test("the ACP stream keeps one copy of every row across a reconnect and names unrecognized updates", async () => {
+  const events = journal([
+    { kind: "user_delta", text: "echo" },
+    { kind: "thought_delta", text: "checking" },
+    { kind: "tool_start", data: { id: "call", name: "Read" } },
+    { kind: "tool_end", data: { id: "call", status: "completed" } },
+    { kind: "agent_plan", data: { entries: [{ content: "First" }] } },
+    { kind: "agent_plan_update", data: { plan_id: "p", entries: [{ content: "Next" }] } },
+    { kind: "agent_plan_removed", data: { plan_id: "p" } },
+    { kind: "available_commands", data: { commands: [] } },
+    { kind: "current_mode", data: { mode_id: "plan" } },
+    { kind: "acp_config_options", data: { options: [] } },
+    { kind: "session_info", data: { title: "Session" } },
+    { kind: "context_usage", data: { used: 1, size: 100 } },
+    { kind: "notice", data: { title: "Working" } },
+    { kind: "compaction", data: { id: "c", status: "in_progress" } },
+    { kind: "compaction_summary_delta", text: "Summary", data: { id: "c" } },
+    { kind: "subagent", data: { session_id: "child", title: "Helper" } },
+    { kind: "session_message", data: { message_id: "m" } },
+    { kind: "session_message_delta", data: { message_id: "m" }, text: "Follow-up" },
+    { kind: "unhandled_update", data: { kind: "tool_call", parsed: false } },
+    { kind: "unhandled_update", data: { kind: "future_update", parsed: false } },
+    { kind: "text_delta", text: "Answer" },
+  ]);
+  const first = await readTurnBatch(TURN.id, 0, async () => events.slice(0, 14));
+  await assert.rejects(readTurnBatch(TURN.id, first.cursor, async () => events.slice(13)), /sequence mismatch/);
+  const rest = await readTurnBatch(TURN.id, first.cursor, async (cursor) => events.slice(cursor));
+
+  const items = reply(turnStreamItems(TURN, [...first.events, ...rest.events]));
+  assert.deepEqual(items, reply(turnStreamItems(TURN, events)));
+  assert.deepEqual(kinds(items), ["thought", "action", "plan", "note", "note", "notice", "compaction", "helper", "unknown", "unknown", "unknown", "unknown", "text"]);
+  assert.deepEqual(items.filter(item => item.kind === "unknown").map(item => item.eventKind),
+    ["session_message", "session_message_delta", "tool_call", "future_update"]);
+  assert.equal(items.find(item => item.kind === "compaction")?.summary, "Summary");
 });
 
 test("a mode change is one plain row", () => {

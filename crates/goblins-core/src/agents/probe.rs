@@ -17,9 +17,9 @@ use agent_client_protocol::{
         ConnectionTo,
         schema::{
             AuthCapabilities, AuthMethod, AuthMethodTerminal, AuthenticateRequest,
-            ClientCapabilities, CreateElicitationRequest, CreateElicitationResponse,
-            ElicitationCapabilities, ElicitationFormCapabilities, ElicitationUrlCapabilities,
-            InitializeRequest, InitializeResponse, NewSessionRequest,
+            CreateElicitationRequest, CreateElicitationResponse, ElicitationCapabilities,
+            ElicitationFormCapabilities, ElicitationUrlCapabilities, InitializeRequest,
+            InitializeResponse, NewSessionRequest, SessionNotification, SessionUpdate,
         },
     },
 };
@@ -310,11 +310,12 @@ async fn converse(
     limit: Duration,
     authenticate: Option<(String, Duration)>,
     takes_questions: bool,
+    updates: &Mutex<Vec<SessionNotification>>,
 ) -> Exchange {
     let mut exchange = Exchange::default();
     // The terminal capability is advertised because sign-in implements it:
     // the method's program is started in a Herdr terminal for the owner.
-    let capabilities = ClientCapabilities::new()
+    let capabilities = crate::harness::client_capabilities()
         .auth(AuthCapabilities::new().terminal(true))
         .elicitation(takes_questions.then(|| {
             ElicitationCapabilities::new()
@@ -380,12 +381,37 @@ async fn converse(
     .await
     {
         Ok(session) => {
-            let options = session
-                .config_options
-                .and_then(|options| serde_json::to_value(options).ok());
-            if let (Some(report), Some(Value::Array(options))) = (&mut exchange.report, options) {
-                let snapshot = crate::harness::acp_config_snapshot(&options, "probe");
-                report.config_options = serde_json::from_value(snapshot["options"].clone()).ok();
+            let mut settings = crate::harness::SessionSettings {
+                options: session.config_options.unwrap_or_default(),
+                modes: session.modes,
+            };
+            let mut current = None;
+            for notification in updates.lock().await.drain(..) {
+                if notification.session_id != session.session_id {
+                    continue;
+                }
+                match notification.update {
+                    SessionUpdate::CurrentModeUpdate(update) => {
+                        current = Some(update.current_mode_id)
+                    }
+                    SessionUpdate::ConfigOptionUpdate(update) => {
+                        settings.options = update.config_options;
+                        current = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(report) = &mut exchange.report
+                && (!settings.options.is_empty() || settings.modes.is_some())
+            {
+                let Ok(mut snapshot) = settings.snapshot("probe") else {
+                    exchange.stopped = Some(Stopped::Agent(Error::invalid_params()));
+                    return exchange;
+                };
+                if let Some(id) = current {
+                    crate::harness::current_mode(&mut snapshot, &id.0);
+                }
+                report.config_options = serde_json::from_value(snapshot["options"].take()).ok();
             }
         }
         Err(Stopped::Agent(error)) if i32::from(error.code) == AUTH_REQUIRED => {
@@ -478,9 +504,23 @@ pub(super) async fn negotiate(
     let observed = child.clone();
     let takes_questions = asking.is_some();
     let questions = asking.clone();
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let messages = updates.clone();
     let exchange = Client
         .v1()
         .name("goblins")
+        .on_receive_notification(
+            async move |notification: SessionNotification, _cx| {
+                if matches!(
+                    notification.update,
+                    SessionUpdate::CurrentModeUpdate(_) | SessionUpdate::ConfigOptionUpdate(_)
+                ) {
+                    messages.lock().await.push(notification);
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
         .on_receive_request(
             async move |request: CreateElicitationRequest, responder, cx| {
                 let Some(asking) = questions.clone() else {
@@ -505,6 +545,7 @@ pub(super) async fn negotiate(
                 limit,
                 authenticate,
                 takes_questions,
+                &updates,
             )
             .await)
         })

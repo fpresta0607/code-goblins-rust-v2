@@ -2155,12 +2155,19 @@ async fn acp_chat_requires_explicit_profile_and_freezes_its_adapter_command() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let request = json!({"id":"agent","project_id":"project",
+    let request = json!({"id":"agent","project_id":"project","acp_mode":"plan",
         "selection":{"mode":"explicit","profile_id":"acp-local"}});
+    let mut invalid = request.clone();
+    invalid["acp_mode"] = json!("  ");
+    assert_eq!(
+        f.call("POST", "/v2/chats", Some(invalid)).await.0,
+        StatusCode::BAD_REQUEST
+    );
     let request = serde_json::from_value(request).unwrap();
     let resolved = f.application.resolve_chat(request).await.unwrap();
     assert_eq!(resolved.kind, goblins_core::harness::HarnessKind::Acp);
     assert_eq!(resolved.options.acp_arguments, ["--acp"]);
+    assert_eq!(resolved.options.acp_mode.as_deref(), Some("plan"));
     assert_eq!(resolved.cwd, f.project);
     let chat = f.application.chats.create(resolved).await.unwrap();
     assert_eq!(chat.kind, goblins_core::harness::HarnessKind::Acp);

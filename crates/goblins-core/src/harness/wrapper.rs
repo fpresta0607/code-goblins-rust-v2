@@ -232,6 +232,11 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
                 "restricted ACP planning and review require a read-only worktree sandbox".into(),
             ));
         }
+        if value.options.acp_mode.as_ref().is_some_and(|mode| {
+            mode.trim().is_empty() || mode.len() > 128 || mode.chars().any(char::is_control)
+        }) {
+            return Err(HarnessError::Invalid("invalid ACP mode".into()));
+        }
         if value.options.acp_arguments.len() > 256
             || value
                 .options
@@ -243,9 +248,9 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
                 "invalid ACP adapter arguments".into(),
             ));
         }
-    } else if !value.options.acp_arguments.is_empty() {
+    } else if !value.options.acp_arguments.is_empty() || value.options.acp_mode.is_some() {
         return Err(HarnessError::Invalid(
-            "ACP arguments require the ACP driver".into(),
+            "ACP options require the ACP driver".into(),
         ));
     }
     if value.options.effort.is_some() && (value.kind == HarnessKind::Pi || value.model.is_none()) {

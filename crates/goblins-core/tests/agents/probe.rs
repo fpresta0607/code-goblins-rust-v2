@@ -8,6 +8,41 @@ use goblins_core::{
 use std::time::Duration;
 
 #[tokio::test]
+async fn a_probe_keeps_only_its_sessions_modes_and_current_selection() {
+    let fixture = Fixture::homed("agent-modes").await;
+    fixture.sign_in_as("work", "login").await;
+    let named = fixture
+        .service
+        .account("fixture-agent", "work")
+        .await
+        .unwrap();
+    let named_options = named.config_options.unwrap();
+    let named_mode = named_options
+        .iter()
+        .find(|option| option.category == "mode")
+        .unwrap();
+    assert_eq!(named_mode.selected, "ask");
+    let report = fixture
+        .service
+        .install_record("fixture-agent", "1.0.0")
+        .await
+        .unwrap()
+        .unwrap()
+        .report
+        .unwrap();
+
+    let options = report.config_options.unwrap();
+    let mode = options
+        .iter()
+        .find(|option| option.category == "mode")
+        .unwrap();
+    assert_eq!(mode.selected, "plan");
+    assert_eq!(mode.selected_name, "Plan");
+    assert_eq!(mode.choices.len(), 2);
+    assert!(options.iter().any(|option| option.category == "model"));
+}
+
+#[tokio::test]
 async fn a_newly_installed_agent_is_probed_and_ready_with_what_it_reported() {
     let (fixture, status) = Fixture::installed("agent-ready").await;
 

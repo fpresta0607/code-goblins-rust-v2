@@ -167,6 +167,8 @@ pub struct CreateChat {
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
+    pub acp_mode: Option<String>,
+    #[serde(default)]
     pub selection: RouteSelection,
     #[serde(default)]
     pub execution_target: goblins_core::integrations::ExecutionTarget,
@@ -265,6 +267,7 @@ impl TaskAgent {
             id,
             project_id,
             title: None,
+            acp_mode: None,
             selection: self.selection,
             execution_target: self.execution_target,
             model: self.model,
@@ -679,6 +682,15 @@ impl Application {
                 ),
             "effort is unavailable on this harness profile"
         );
+        if let Some(mode) = &request.acp_mode {
+            anyhow::ensure!(
+                resolved.harness.protocol == HarnessProtocol::Acp
+                    && !mode.trim().is_empty()
+                    && mode.len() <= 128
+                    && !mode.chars().any(char::is_control),
+                "invalid ACP mode for this harness profile"
+            );
+        }
         let descriptor = self
             .bridge
             .prepare(BridgeScope {
@@ -690,6 +702,7 @@ impl Application {
             })
             .await?;
         let options = HarnessOptions {
+            acp_mode: request.acp_mode,
             effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {
                 command: self.executable.clone(),
