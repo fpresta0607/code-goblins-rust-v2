@@ -222,8 +222,7 @@ try {
   }
   await expect(needs.getByRole("listitem").first().locator("img")).toHaveCount(1);
   await expect(needs.getByRole("button", { name: /^Command Center/ })).toHaveCount(1);
-  await expect(report.getByRole("region", { name: /^Spent/ })).toContainText("Not reported");
-  assert.equal(await report.getByText(/\$|0 spent/).count(), 0, "what was spent reads as not reported, never as zero");
+  await expect(report.getByRole("region", { name: /^Spent/ })).toContainText("USD 1.25, EUR 0.000041. Cost unavailable for 2 turns.");
   await expect(report.getByText("Chose v2, for you", { exact: true })).toBeVisible();
   await expect(report.getByText("Chose retry twice, for Pip", { exact: true })).toBeVisible();
   assert.ok(await report.evaluate((panel) => panel.contains(document.activeElement)), "the panel takes focus when it opens");

@@ -26,6 +26,7 @@ fn note_summary(note: &ContextEntry) -> Value {
         "author": note.author,
         "pinned": note.pinned,
         "bytes": note.body_bytes,
+        "sha256": note.sha256,
         "updated_at_ms": note.updated_at_ms,
         "task_id": note.task_id.as_deref().map(context::label),
         "goblin": note.goblin.as_deref().map(context::label),

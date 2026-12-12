@@ -5,7 +5,7 @@ mod support;
 use goblins_core::{
     away::{
         Act, Away, DecisionRequest, HoldRequest, NeedsOwner, OwnersReason, Record, Requester,
-        SPENT_NOT_REPORTED, Subject, Switch, Switcher, change_path,
+        Subject, Switch, Switcher, change_path,
     },
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     ceo_wake::{CEO_STARTUP_TURN_ID, CeoWake, WAKE_ID_PREFIX},
@@ -502,6 +502,7 @@ async fn the_ceo_switches_away_only_at_a_whole_message_the_owner_sent_and_only_o
     }
     let mut not_the_owners = Vec::new();
     for words in [
+        "I'm stepping away,\n turn Away on",
         "I'm stepping away, turn Away on now",
         "turn Away on",
         "i'm stepping away, turn away on",
@@ -515,12 +516,7 @@ async fn the_ceo_switches_away_only_at_a_whole_message_the_owner_sent_and_only_o
         );
     }
     let off_after_refusals = f.away.switch().await.unwrap();
-    let on = f
-        .ceo(
-            "goblins_away_switch",
-            switch_on("I'm stepping away,\n turn Away on"),
-        )
-        .await;
+    let on = f.ceo("goblins_away_switch", switch_on(OWNER_WORDS)).await;
     f.owner_says("owner-2", "Keep Away on while I travel").await;
     let on_again = f
         .ceo(
@@ -833,6 +829,71 @@ async fn a_proposal_made_while_away_is_the_ceos_to_decide_and_never_an_owner_car
 }
 
 #[tokio::test]
+async fn only_a_restored_copy_of_the_exact_note_allows_removal_during_away() {
+    use goblins_core::backup;
+
+    let f = Fixture::new().await;
+    let mut requests = Vec::new();
+    for id in ["missing", "stale", "covered", "broken", "owner"] {
+        let title = "Test instructions";
+        let body = "Run the project checks.";
+        f.sql().execute(
+            "INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author) VALUES(?1,?2,?3,?4,1,?5)",
+            params![PROJECT,id,title,body,if id=="owner" {"owner"} else {"ceo"}],
+        ).unwrap();
+        requests.push(json!({"id":id,"question":"Remove old instructions?","options":["remove","keep"],
+            "decided":"remove","evidence":"The repository now contains the instructions.","deletes_data":true,
+            "subject":{"kind":"remove_note","project_id":PROJECT,"note_id":id,"sha256":goblins_core::projects::note_digest(title,body)}}));
+    }
+    f.away.turn_on(OWNER).await.unwrap();
+    let direct = f
+        .tool(
+            &f.ceo_scope(),
+            "goblins_context_remove",
+            json!({"id":"missing"}),
+        )
+        .await;
+    assert!(direct.is_err());
+    let missing = f.ceo("goblins_away_decide", requests[0].clone()).await;
+    assert_eq!(missing["record"]["outcome"], "left_for_owner");
+    let backup = backup::write(&f.sessions.state_dir, &f.root.path().join("saved")).unwrap();
+    f.away.remember_backup(&backup).await.unwrap();
+    f.sql()
+        .execute(
+            "UPDATE context_entries_v1 SET body='new instructions' WHERE id='stale'",
+            [],
+        )
+        .unwrap();
+    let stale = f.ceo("goblins_away_decide", requests[1].clone()).await;
+    assert_eq!(stale["record"]["outcome"], "left_for_owner");
+    let owner = f.ceo("goblins_away_decide", requests[4].clone()).await;
+    assert_eq!(owner["record"]["outcome"], "left_for_owner");
+    let removed = f.ceo("goblins_away_decide", requests[2].clone()).await;
+    assert_eq!(removed["record"]["outcome"], "decided", "{removed}");
+    fs::write(backup.directory.join(backup::DATABASE), b"incomplete").unwrap();
+    let broken = f.ceo("goblins_away_decide", requests[3].clone()).await;
+    assert_eq!(broken["record"]["outcome"], "left_for_owner");
+    assert_eq!(
+        f.ceo("goblins_away_decide", requests[2].clone()).await,
+        removed
+    );
+    let (remaining, covered): (i64, i64) = f
+        .sql()
+        .query_row(
+            "SELECT count(*),sum(id='covered') FROM context_entries_v1 WHERE project_id=?1",
+            [PROJECT],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((remaining, covered), (4, 0));
+    f.away.turn_off(OWNER).await.unwrap();
+    assert_eq!(
+        f.away.report(None).await.unwrap().decided_for_owner.len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn a_step_that_deletes_data_or_needs_the_owner_waits_for_him_as_one_card() {
     let f = Fixture::new().await;
     f.tick().await;
@@ -1073,6 +1134,42 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
         }
     );
     assert!(answers[0].at_ms >= cleanup.created_at_ms);
+}
+
+#[tokio::test]
+async fn the_saved_report_keeps_currency_totals_and_unknowns_across_a_stop() {
+    let f = Fixture::new().await;
+    let Switch::On { stretch } = f.away.turn_on(OWNER).await.unwrap() else {
+        panic!("Away must be on")
+    };
+    for (turn, at, amount, unit) in [
+        ("earlier", stretch.since_ms - 1, Some(99999), Some("USD")),
+        ("first", stretch.since_ms, Some(1_000_000), Some("USD")),
+        ("second", stretch.since_ms, Some(250_000), Some("USD")),
+        ("tiny", stretch.since_ms, Some(41), Some("EUR")),
+        ("unknown", stretch.since_ms, None, None),
+        ("reset", stretch.since_ms, None, None),
+    ] {
+        f.sql().execute(
+            "INSERT INTO turn_ledger_v1(chat_id,turn_id,month,ended_at_ms,reading) VALUES('worker',?1,'2026-01',?2,?3)",
+            params![turn,at,json!({"currency":unit,"cost_micros":amount}).to_string()],
+        ).unwrap();
+    }
+    f.sql().execute("INSERT INTO decision_calls_v1(use,item,project_id,input_sha256,started_at_ms,outcome,reason_code,cost_micros,cost_source)
+        VALUES('kind','fixture','source','input',?1,'uncertain','unreachable',800000,'worst_case')",[stretch.since_ms]).unwrap();
+    f.sql().execute_batch("CREATE TRIGGER stop_save BEFORE INSERT ON away_reports_v1 BEGIN SELECT RAISE(ABORT,'stopped'); END;").unwrap();
+    assert!(f.away.turn_off(OWNER).await.is_err());
+    f.sql()
+        .execute_batch("DROP TRIGGER stop_save; DELETE FROM turn_ledger_v1;")
+        .unwrap();
+    let restarted = f.restarted_away().await;
+    restarted.tick().await.unwrap();
+    assert_eq!(restarted.switch().await.unwrap(), Switch::Off);
+    let report = restarted.report(Some(stretch.id)).await.unwrap();
+    assert_eq!(
+        report.spent,
+        "EUR 0.000041, USD 1.25. Cost unavailable for 2 turns. Cost unavailable for 1 decision model call."
+    );
 }
 
 #[tokio::test]
@@ -1334,7 +1431,13 @@ async fn a_request_to_reconsider_a_decision_reaches_the_ceo_once_and_labelled() 
     let seq = decided["seq"].as_i64().unwrap();
 
     let unchanged_report = serde_json::to_value(f.away.report(None).await.unwrap()).unwrap();
-    let changed = f.away.change(seq, "Use v1 instead".into()).await.unwrap();
+    let other_client = f.restarted_away().await;
+    let (first, second) = tokio::join!(
+        f.away.change(seq, "Use v1 instead".into()),
+        other_client.change(seq, "Use v1 instead".into())
+    );
+    let changed = first.unwrap();
+    assert_eq!(second.unwrap(), changed);
     let changed_report = serde_json::to_value(f.away.report(None).await.unwrap()).unwrap();
     let repeated = f.away.change(seq, "Use v1 instead".into()).await.unwrap();
     let other = f.away.change(seq, "Use v3".into()).await;
@@ -1433,7 +1536,10 @@ async fn the_return_report_lists_finished_and_running_work_and_what_needs_the_ow
     assert_eq!(shown["finished"][1]["merge"], "merged");
     assert_eq!(shown["under_way"][0]["goblin"], goblin.as_str());
     assert_eq!(shown["under_way"][1]["goblin"], Value::Null);
-    assert_eq!(report.spent, SPENT_NOT_REPORTED);
+    assert_eq!(
+        report.spent,
+        "No completed turns or decision model calls recorded."
+    );
     assert_eq!(report.decided_for_owner.len(), 1);
     assert_eq!(
         report.needs_owner,

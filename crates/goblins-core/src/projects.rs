@@ -296,7 +296,7 @@ pub struct RepositoryNotes {
     pub skipped: Option<NotesSkipped>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextEntry {
     pub project_id: String,
     pub id: String,
@@ -1152,13 +1152,16 @@ impl ProjectService {
         let (project_id, note_id) = (project_id.to_owned(), note_id.to_owned());
         Ok(self.store.call(move |db,_| {
             let tx=db.transaction()?;
-            let Some(old)=tx.query_row(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),params![project_id,note_id],context_row).optional()? else {
+            let Some(old)=stored_note(&tx,&project_id,&note_id)? else {
                 return Err(StateError::InvalidInput(format!("there is no note {note_id} in this project")));
             };
             let is_allowed = match &writer {
                 NoteWriter::Owner => true,
                 NoteWriter::Ceo { .. } => {
-                    matches!(old.author, NoteAuthor::Agent | NoteAuthor::Ceo) && !old.pinned
+                    if !matches!(crate::away::read_switch(&tx)?,crate::away::Switch::Off) {
+                        return Err(StateError::InvalidInput("use an Away decision with a verified backup to remove a note while Away".into()));
+                    }
+                    old.ceo_can_remove()
                 }
                 NoteWriter::Agent { .. } => false,
             };
@@ -2468,6 +2471,25 @@ fn over_cap(
             named.join(", ")
         )
     }))
+}
+
+impl ContextEntry {
+    pub(crate) fn ceo_can_remove(&self) -> bool {
+        matches!(self.author, NoteAuthor::Agent | NoteAuthor::Ceo) && !self.pinned
+    }
+}
+
+pub(crate) fn stored_note(
+    db: &rusqlite::Connection,
+    project: &str,
+    note: &str,
+) -> rusqlite::Result<Option<ContextEntry>> {
+    db.query_row(
+        &format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),
+        params![project, note],
+        context_row,
+    )
+    .optional()
 }
 
 fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextEntry> {

@@ -24,6 +24,7 @@ type AwayReportProps = {
   decisions: readonly DecisionLine[];
   acts: readonly ReportLine[];
   underWay: readonly ReportLine[];
+  spent: string;
   heldShows: number | null;
   changes: DecisionChanges;
   onOpenNeeds: () => void;
@@ -32,7 +33,7 @@ type AwayReportProps = {
 
 type Section = { key: string; icon: IconName; label: string; count: number };
 
-export function AwayReport({ duration, problems, needsYou, finished, decisions, acts, underWay, heldShows, changes, onOpenNeeds, onClose }: AwayReportProps) {
+export function AwayReport({ duration, problems, needsYou, finished, decisions, acts, underWay, spent, heldShows, changes, onOpenNeeds, onClose }: AwayReportProps) {
   const headingId = useId();
   const sections: readonly Section[] = [
     { key: "finished", icon: "check-double", label: "Finished", count: finished.length },
@@ -119,7 +120,7 @@ export function AwayReport({ duration, problems, needsYou, finished, decisions, 
             <Icon name="gauge" />
             Spent
           </h3>
-          <StateLine kind="note" text="Not reported" />
+          <StateLine kind="note" text={spent} />
         </section>
       </div>
     </>

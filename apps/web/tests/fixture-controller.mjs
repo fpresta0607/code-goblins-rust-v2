@@ -517,7 +517,7 @@ function addressRefusal(address) {
   return url.origin === origin ? "The engine's own address does not open here" : null;
 }
 
-const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
+const AWAY_SPENT = "USD 1.25, EUR 0.000041. Cost unavailable for 2 turns.";
 const AWAY_REFUSED_WHILE_SAVING = "Away is turning off and its return report is being saved; try again once it reads off";
 const awayUnreadable = (reason) => `Away's switch cannot be read (${reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal`;
 

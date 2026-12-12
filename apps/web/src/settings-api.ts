@@ -608,7 +608,7 @@ const awayDecisionSchema = z.object({
     options: boundedArray(z.string(), 12),
     decided: z.string().min(1),
     evidence: z.string(),
-    subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal", "landing"]) }),
+    subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal", "landing", "remove_note"]) }),
     task_id: id.nullable(),
   }),
 });
@@ -645,6 +645,7 @@ const awayNeedSchema = z.discriminatedUnion("kind", [
 export type AwayNeed = z.infer<typeof awayNeedSchema>;
 
 export const awayReportSchema = z.object({
+  spent: z.string().min(1),
   stretch: z.object({ id, since_ms: timestamp }),
   ending: z.object({ ended_at_ms: timestamp }),
   is_reset: z.boolean(),

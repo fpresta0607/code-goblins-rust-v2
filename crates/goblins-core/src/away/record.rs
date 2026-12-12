@@ -20,6 +20,11 @@ const MAX_FREE_ANSWER_BYTES: usize = 8192;
 pub enum Subject {
     #[default]
     Choice,
+    RemoveNote {
+        project_id: String,
+        note_id: String,
+        sha256: String,
+    },
     GoblinQuestion {
         project_id: String,
         question_id: String,
@@ -168,6 +173,28 @@ impl DecisionRequest {
         bounded(&self.question, MAX_QUESTION_BYTES, "the question")?;
         bounded(&self.evidence, MAX_EVIDENCE_BYTES, "the evidence")?;
         match self.subject {
+            Subject::RemoveNote {
+                ref project_id,
+                ref note_id,
+                ref sha256,
+            } => {
+                if !self.deletes_data
+                    || self.decided != "remove"
+                    || self
+                        .options
+                        .iter()
+                        .map(String::as_str)
+                        .ne(["remove", "keep"])
+                    || crate::projects::validate_id(project_id).is_err()
+                    || crate::projects::validate_id(note_id).is_err()
+                    || sha256.len() != 64
+                    || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err(invalid(
+                        "removing a note requires its project, ID, current digest, remove or keep options and a deletion decision",
+                    ));
+                }
+            }
             Subject::GoblinQuestion { .. } => self.validate_goblin_answer()?,
             Subject::Choice | Subject::Proposal { .. } | Subject::Landing { .. } => {
                 choices(&self.options, &self.decided, "a decision")?
@@ -209,7 +236,8 @@ impl DecisionRequest {
             options: self.options.clone(),
             recommended: self.decided.clone(),
             subject: self.subject.clone(),
-            card: (self.subject == Subject::Choice).then_some(card),
+            card: matches!(self.subject, Subject::Choice | Subject::RemoveNote { .. })
+                .then_some(card),
         }
     }
 

@@ -25,6 +25,7 @@ export function AwayReportFixture({ label, needsYou, problems = [], failure, hel
         decisions={AWAY_DECISIONS}
         acts={AWAY_ACTS}
         underWay={AWAY_UNDER_WAY}
+        spent="USD 1.25. Cost unavailable for 2 turns."
         heldShows={heldShows ?? null}
         changes={{ changed, isBusy: false, failure: failure ?? null, onChange: (seq, text) => setChanged(new Map(changed).set(seq, text)) }}
         onOpenNeeds={noop}

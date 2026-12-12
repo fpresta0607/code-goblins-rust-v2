@@ -4,8 +4,7 @@ use super::{
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-
-pub const SPENT_NOT_REPORTED: &str = "Goblins has no figure for what this stretch spent: an agent reports only a running total for its whole session (the ACP usage_update cost), and the per-turn cost record from a dated price list is not built yet. Goblins never estimates one.";
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskLine {
@@ -395,6 +394,80 @@ fn merge_train(db: &Connection) -> Result<(Vec<NeedsOwner>, i64), AwayError> {
     Ok((waiting, left_out))
 }
 
+pub(super) fn spend(
+    db: &Connection,
+    stretch: &Stretch,
+    ending: &Ending,
+) -> Result<String, AwayError> {
+    let mut totals = BTreeMap::<String, i64>::new();
+    let mut unknown_turns = 0;
+    let mut unknown_calls = 0;
+    let mut turns = db.prepare(
+        "SELECT json_extract(reading,'$.currency'),sum(json_extract(reading,'$.cost_micros')),count(*)
+         FROM turn_ledger_v1 WHERE ended_at_ms BETWEEN ?1 AND ?2 GROUP BY 1 ORDER BY 1"
+    )?;
+    let mut rows = turns.query(params![stretch.since_ms, ending.ended_at_ms])?;
+    while let Some(row) = rows.next()? {
+        if let Some(currency) = row.get::<_, Option<String>>(0)? {
+            totals.insert(currency, row.get(1)?);
+        } else {
+            unknown_turns = row.get::<_, i64>(2)?;
+        }
+    }
+    let mut calls = db.prepare(
+        "SELECT provider_id,model_id,price_dated_ms,cost_source,sum(cost_micros),count(*)
+         FROM decision_calls_v1 WHERE started_at_ms BETWEEN ?1 AND ?2 AND outcome!='not_asked'
+         GROUP BY provider_id,model_id,price_dated_ms,cost_source,cost_micros IS NULL",
+    )?;
+    let mut rows = calls.query(params![stretch.since_ms, ending.ended_at_ms])?;
+    while let Some(row) = rows.next()? {
+        let provider = row.get::<_, Option<String>>(0)?;
+        let model = row.get::<_, Option<String>>(1)?;
+        let date = row.get::<_, Option<i64>>(2)?;
+        if row.get::<_, Option<String>>(3)?.as_deref() == Some("reported_tokens")
+            && let Some(cost) = row.get::<_, Option<i64>>(4)?
+            && let Some(provider) = provider
+                .as_deref()
+                .and_then(|id| crate::decision_model::ModelCatalog::embedded().provider(id))
+            && let Some(model) = model.as_deref().and_then(|id| provider.model(id))
+            && date == Some(model.dated_ms)
+            && let Some(currency) = &provider.currency
+        {
+            let total = totals.entry(currency.clone()).or_default();
+            *total = total
+                .checked_add(cost)
+                .ok_or_else(|| AwayError::Invalid("cost total exceeds its range".into()))?;
+        } else {
+            unknown_calls += row.get::<_, i64>(5)?;
+        }
+    }
+    let mut lines = Vec::new();
+    if !totals.is_empty() {
+        let amounts = totals
+            .into_iter()
+            .map(|(currency, micros)| {
+                let fraction = format!("{:06}", micros % 1_000_000);
+                let digits = fraction.trim_end_matches('0').len().max(2);
+                format!("{currency} {}.{}", micros / 1_000_000, &fraction[..digits])
+            })
+            .collect::<Vec<_>>();
+        lines.push(format!("{}.", amounts.join(", ")));
+    }
+    for (count, item) in [
+        (unknown_turns, "turn"),
+        (unknown_calls, "decision model call"),
+    ] {
+        if count > 0 {
+            let suffix = if count == 1 { "" } else { "s" };
+            lines.push(format!("Cost unavailable for {count} {item}{suffix}."));
+        }
+    }
+    if lines.is_empty() {
+        return Ok("No completed turns or decision model calls recorded.".into());
+    }
+    Ok(lines.join(" "))
+}
+
 pub(super) fn build(
     db: &Connection,
     stretch: &Stretch,
@@ -511,7 +584,21 @@ pub(super) fn build(
             || acts(db, stretch),
         )
         .unwrap_or_default(),
-        spent: SPENT_NOT_REPORTED.into(),
+        spent: section(&mut notes, "spending", || {
+            use rusqlite::OptionalExtension;
+            match db
+                .query_row(
+                    "SELECT spent FROM away_spend_v1 WHERE stretch_id=?1",
+                    [&stretch.id],
+                    |row| row.get(0),
+                )
+                .optional()?
+            {
+                Some(saved) => Ok(saved),
+                None => spend(db, stretch, ending),
+            }
+        })
+        .unwrap_or_else(|| "Cost unavailable for this stretch.".into()),
         needs_owner,
         under_way: section(&mut notes, "work under way", || under_way(db)).unwrap_or_default(),
         notes,

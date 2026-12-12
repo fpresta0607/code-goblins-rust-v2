@@ -107,6 +107,12 @@ async fn take_backup(
         .await
         .map_err(failed)?
         .map_err(failed)?;
+    control
+        .app
+        .away
+        .remember_backup(&written)
+        .await
+        .map_err(failed)?;
     let bytes: u64 = written.manifest.files.iter().map(|file| file.bytes).sum();
     let reply = json!({
         "operation_id": request.operation_id,

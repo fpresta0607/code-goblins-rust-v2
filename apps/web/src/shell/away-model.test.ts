@@ -102,6 +102,7 @@ const decision = (seq: number, subject: "choice" | "goblin_question" | "proposal
 });
 
 const REPORT: AwayReport = {
+  spent: "USD 1.25. Cost unavailable for 2 turns.",
   stretch: { id: "away-2", since_ms: 0 },
   ending: { ended_at_ms: 3 * 3_600_000 + 12 * 60_000 },
   is_reset: false,
@@ -140,6 +141,7 @@ const NAMES: ReportNames = {
 
 test("the report keeps how long Away lasted", () => {
   assert.equal(reportView(REPORT, NAMES).duration, "3h 12m");
+  assert.equal(reportView(REPORT, NAMES).spent, REPORT.spent);
 });
 
 test("the report counts the shows Away held back, and says nothing of them when the engine does not", () => {

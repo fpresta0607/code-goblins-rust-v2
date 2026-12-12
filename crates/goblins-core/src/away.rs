@@ -1,3 +1,4 @@
+mod deletion;
 mod record;
 mod report;
 mod switch;
@@ -6,9 +7,7 @@ pub use record::{
     DecisionRequest, HoldRequest, MAX_RECORDS_PER_STRETCH, OwnerCard, OwnersReason,
     PROPOSAL_OPTIONS, Record, StoredRecord, Subject,
 };
-pub use report::{
-    Act, ActLine, DecisionLine, NeedsOwner, ReturnReport, SPENT_NOT_REPORTED, TaskLine, change_path,
-};
+pub use report::{Act, ActLine, DecisionLine, NeedsOwner, ReturnReport, TaskLine, change_path};
 pub use switch::{
     Ending, Event, MAX_OWNER_WORDS_CHARS, MODE_WORDS, Moment, Refusal, Stretch, Switch, Switcher,
     Transition, mode_word, owner_words, recovery, transition,
@@ -173,6 +172,8 @@ pub(crate) const SCHEMA: Schema = Schema {
          CREATE TABLE IF NOT EXISTS away_held_permissions_v1(chat_id TEXT NOT NULL,request_id TEXT NOT NULL,silence_id TEXT NOT NULL,held TEXT NOT NULL CHECK(json_valid(held)),PRIMARY KEY(chat_id,request_id));
          INSERT OR IGNORE INTO away_switch_v1(singleton,stored)
          SELECT 1,'{"state":"off"}' WHERE NOT EXISTS(SELECT 1 FROM away_switch_log_v1);"#,
+        "CREATE TABLE away_spend_v1(stretch_id TEXT PRIMARY KEY,spent TEXT NOT NULL);
+         CREATE TABLE away_backup_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),directory TEXT NOT NULL,manifest TEXT NOT NULL);",
     ],
 };
 
@@ -342,6 +343,7 @@ pub(crate) struct OwnersMessage {
     pub(crate) chat_id: String,
     pub(crate) turn_id: String,
     pub(crate) words: String,
+    is_exact_quote: bool,
 }
 
 pub(crate) fn owners_newest_message(
@@ -379,6 +381,7 @@ pub(crate) fn owners_newest_message(
         return Err(Refusal::OwnerWordsNotFound.into());
     }
     Ok(OwnersMessage {
+        is_exact_quote: text == quoted,
         chat_id,
         turn_id,
         words,
@@ -402,6 +405,9 @@ fn owners_message(
             |row| row.get(0),
         )
     })?;
+    if !message.is_exact_quote {
+        return Err(Refusal::OwnerWordsNotFound.into());
+    }
     let mode_word = match is_turning_on {
         true => Some(
             mode_word(&message.words)
@@ -901,6 +907,11 @@ impl Away {
                 }
                 Transition::BeginTurningOff { stretch, ending } => {
                     spend_owners_message(&tx, &ending.turned_off_by, &stretch, now)?;
+                    let spent = report::spend(&tx, &stretch, &ending)?;
+                    tx.execute(
+                        "INSERT INTO away_spend_v1 VALUES(?1,?2)",
+                        params![stretch.id, spent],
+                    )?;
                     let next = Switch::TurningOff {
                         stretch: stretch.clone(),
                         ending: ending.clone(),
@@ -979,11 +990,36 @@ impl Away {
         if matches!(request.subject, Subject::Landing { .. }) {
             return Err(AwayError::Invalid(LANDED_ONLY_BY_LAND.into()));
         }
+        let proof = self.restore_for_deletion(&request).await?;
         self.run(move |db, clock| {
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let stretch = read_switch(&tx)?.ceo_may_decide()?.clone();
             let now = clock.now_ms();
-            if request.deletes_data {
+            if let Some(existing) = existing_record(&tx, &stretch, &request.id)? {
+                let repeated = match &existing.record {
+                    Record::Decided { .. }
+                        if request.deletes_data
+                            && !matches!(request.subject, Subject::RemoveNote { .. }) =>
+                    {
+                        return Err(AwayError::Invalid(
+                            "this id already records another decision".into(),
+                        ));
+                    }
+                    Record::Decided { task_id, .. } => request.decided(task_id.clone()),
+                    Record::LeftForOwner { .. } if request.deletes_data => {
+                        request.left_for_owner(owner_card(&tx, &stretch, &request.id)?)
+                    }
+                    Record::LeftForOwner { .. } => {
+                        return Err(AwayError::Invalid(
+                            "this id already records an owner hold".into(),
+                        ));
+                    }
+                };
+                return record_once(&tx, &stretch, &request.id, repeated, now);
+            }
+            if request.deletes_data
+                && !deletion::remove_restored_note(&tx, &stretch, &request, proof)?
+            {
                 let card = owner_card(&tx, &stretch, &request.id)?;
                 let stored = record_once(
                     &tx,
@@ -995,15 +1031,8 @@ impl Away {
                 tx.commit()?;
                 return Ok(stored);
             }
-            if let Some(existing) = existing_record(&tx, &stretch, &request.id)? {
-                let task_id = match &existing.record {
-                    Record::Decided { task_id, .. } => task_id.clone(),
-                    Record::LeftForOwner { .. } => None,
-                };
-                return record_once(&tx, &stretch, &request.id, request.decided(task_id), now);
-            }
             let task_id = match &request.subject {
-                Subject::Choice => None,
+                Subject::Choice | Subject::RemoveNote { .. } => None,
                 Subject::GoblinQuestion {
                     project_id,
                     question_id,
@@ -1049,7 +1078,7 @@ impl Away {
             )));
         }
         self.run(move |db, clock| {
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             read_switch(&tx)?.require_readable()?;
             let record: Option<String> = tx
                 .query_row(

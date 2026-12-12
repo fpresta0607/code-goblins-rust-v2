@@ -32,6 +32,7 @@ export function AwayReturn() {
         decisions={view.decisions}
         acts={view.acts}
         underWay={view.underWay}
+        spent={view.spent}
         heldShows={view.heldShows}
         changes={away.changes}
         onOpenNeeds={() => {

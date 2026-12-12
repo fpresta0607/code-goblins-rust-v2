@@ -637,7 +637,7 @@ const ENGINE_REPORT = {
     { at_ms: 5_400, kind: "decided_connector_call", project_id: "atlas", server_id: "github", operation_id: "o-2", approved: false },
     { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", turn_id: "owner-6", text: "yes" },
   ],
-  spent: "Goblins has no figure for what this stretch spent. Goblins never estimates one.",
+  spent: "USD 1.25. Cost unavailable for 2 turns.",
   needs_owner: [
     { kind: "question", project_id: "atlas", question_id: "q-3", prompt: "Which release first?", waiting_since_ms: 4_000 },
     { kind: "proposal", proposal_id: "export", title: "Export speed", waiting_since_ms: 4_000 },
@@ -679,7 +679,7 @@ test("the return report is read by its stretch and keeps every section the scree
       { at_ms: 5_400, kind: "decided_connector_call", project_id: "atlas", server_id: "github", approved: false },
       { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", text: "yes" },
     ]);
-    assert.equal("spent" in report, false, "the engine reports no figure for what was spent, so none reaches the screen");
+    assert.equal(report.spent, ENGINE_REPORT.spent);
   });
 });
 
