@@ -2,7 +2,7 @@ import { nextTurnRead, readTurnBatch } from "./turn-observation.ts";
 
 type Row = { seq: number; turn_id: string };
 type Stage = { state: string; updated_at_ms: number };
-export type TurnSnapshot<T> = { events: readonly T[]; error: string };
+export type TurnSnapshot<T> = { events: readonly T[]; error: string; isComplete: boolean };
 type Reader<T> = (cursor: number, signal: AbortSignal) => Promise<T[]>;
 type Listener<T> = (snapshot: TurnSnapshot<T>) => void;
 type StreamReader<T> = (cursor: number, signal: AbortSignal, publish: (rows: T[]) => void) => Promise<void>;
@@ -23,7 +23,7 @@ export class TurnObservationPool<T extends Row> {
     const created = !entry;
     if (!entry) {
       entry = {turnId, stage, reader, controller:new AbortController(), cursor:0,
-        snapshot:{events:[],error:""}, listeners:new Set(), reading:false, stream, attemptedStream:false};
+        snapshot:{events:[],error:"",isComplete:false}, listeners:new Set(), reading:false, stream, attemptedStream:false};
       this.entries.set(key,entry);
     }
     if (entry.turnId !== turnId) throw new Error("Turn observation identity mismatch");
@@ -48,6 +48,7 @@ export class TurnObservationPool<T extends Row> {
     const changed = stage.state !== entry.stage.state;
     if (!activeStage(entry.stage.state) && activeStage(stage.state)) entry.attemptedStream = false;
     entry.stage = stage;
+    if (changed && entry.snapshot.isComplete) this.publish(entry, {...entry.snapshot, isComplete:false});
     if (changed && !entry.reading) {
       clearTimeout(entry.timer);
       entry.timer = undefined;
@@ -82,7 +83,7 @@ export class TurnObservationPool<T extends Row> {
           cursor++;
         }
         entry.cursor = cursor;
-        this.publish(entry,{events:[...entry.snapshot.events,...rows],error:""});
+        this.publish(entry,{events:[...entry.snapshot.events,...rows],error:"",isComplete:false});
       });
     } catch {
       // A stream that delivered rows reconnects after the last one; any
@@ -98,23 +99,24 @@ export class TurnObservationPool<T extends Row> {
 
   private async drain(entry: Entry<T>) {
     const stateAtRead = entry.stage.state;
-    let caughtUp = false, succeeded = false;
+    let delay: number | null = null;
     try {
       const batch = await readTurnBatch(entry.turnId, entry.cursor, after => entry.reader(after, entry.controller.signal));
       if (entry.controller.signal.aborted) return;
       entry.cursor = batch.cursor;
-      caughtUp = batch.caughtUp;
-      succeeded = true;
-      if (batch.events.length || entry.snapshot.error) {
-        this.publish(entry,{events:[...entry.snapshot.events,...batch.events],error:""});
+      delay = nextTurnRead(stateAtRead,entry.stage.state,batch.caughtUp,true);
+      const isComplete = delay === null;
+      if (batch.events.length || entry.snapshot.error || entry.snapshot.isComplete !== isComplete) {
+        const events = batch.events.length ? [...entry.snapshot.events,...batch.events] : entry.snapshot.events;
+        this.publish(entry,{events,error:"",isComplete});
       }
     } catch (error) {
-      if (!entry.controller.signal.aborted) this.publish(entry,{events:entry.snapshot.events,error:error instanceof Error ? error.message : String(error)});
+      delay = nextTurnRead(stateAtRead,entry.stage.state,false,false);
+      if (!entry.controller.signal.aborted) this.publish(entry,{events:entry.snapshot.events,error:error instanceof Error ? error.message : String(error),isComplete:false});
     } finally {
       entry.reading = false;
-      if (!entry.controller.signal.aborted && entry.listeners.size) {
-        const delay = nextTurnRead(stateAtRead,entry.stage.state,caughtUp,succeeded);
-        if (delay !== null) entry.timer = setTimeout(() => this.read(entry),delay);
+      if (!entry.controller.signal.aborted && entry.listeners.size && delay !== null) {
+        entry.timer = setTimeout(() => this.read(entry),delay);
       }
     }
   }

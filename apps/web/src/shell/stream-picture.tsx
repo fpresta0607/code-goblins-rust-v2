@@ -21,6 +21,7 @@ export function StreamPicture({ widget, projectId }: StreamPictureProps) {
     isSeen
       ? async (signal) => {
           const read = await client.picture(projectId, widget.path, signal);
+          if (read.blob.type !== "image/png" && read.blob.type !== "image/jpeg") throw new Error("Expected PNG or JPEG");
           if (read.sha256 !== widget.sha256) throw new Error("Changed since the goblin showed it");
           return read;
         }

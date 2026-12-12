@@ -34,7 +34,13 @@ const HOSTILE = [
   fence("a2ui", jsonl(created("remote"), components("remote", { id: "root", component: "Image", url: "https://example.org/shot.png" }))),
   fence("a2ui", jsonl(created("markup"), components("markup", { id: "root", component: "Text", text: MARKUP }))),
 ].join("\n\n");
+const FILE_PICTURES = [
+  ["GIF in PNG", "docs/moving.png", "image/gif", Buffer.from("47494638396101000100800000000000ffffff2c00000000010001000002024401003b", "hex")],
+  ["WebP in JPEG", "docs/photo.jpg", "image/webp", Buffer.from("524946461a000000574542505650384c0d0000002f00000010071011118888fe0700", "hex")],
+];
+const fileWidgets = FILE_PICTURES.map(([title, file, , bytes]) => picture(title, file, bytes));
 const HOSTILE_PICTURES = [
+  ...fileWidgets,
   picture("Served as SVG", "docs/served.png", SVG),
   picture("Too large to draw", "docs/huge.png", HUGE),
   'Inline markup <img src="https://example.org/pixel.png"> and a remote picture ![remote](https://example.org/remote.png) stay words.',
@@ -43,6 +49,7 @@ const OUTSIDE_LINK = { type: "resource_link", uri: "file:///etc/hosts", name: "h
 
 const fixture = fixtureFor("artifacts");
 addEvidenceToQuestion(fixture);
+fixture.question.prompt += "\n\n" + fileWidgets.join("\n\n");
 const ceo = fixture.chats.find((chat) => chat.id === "ceo-chat");
 const errors = [];
 const outsideReads = [];
@@ -68,6 +75,17 @@ const servePicture = (picturePath, bytes, headers) =>
   page.route(`${origin}/v2/projects/atlas/image?path=${encodeURIComponent(picturePath)}`, (route) => route.fulfill({ status: 200, body: bytes, headers: { "x-goblins-sha256": sha256(bytes), ...headers } }));
 await servePicture("docs/served.png", SVG, { "content-type": "image/svg+xml", "x-goblins-image-width": "64", "x-goblins-image-height": "64" });
 await servePicture("docs/huge.png", HUGE, { "content-type": "image/png", "x-goblins-image-width": "20000", "x-goblins-image-height": "64" });
+
+for (const [, file, type, bytes] of FILE_PICTURES) {
+  await servePicture(file, bytes, { "content-type": type, "x-goblins-image-width": "1", "x-goblins-image-height": "1" });
+}
+const checkWidgetTypes = async (scope) => {
+  for (const [title] of FILE_PICTURES) {
+    const refusal = scope.locator("p").filter({ hasText: title });
+    await expect(refusal).toContainText("PNG or JPEG");
+    await expect(scope.getByRole("img", { name: title })).toHaveCount(0);
+  }
+};
 
 const crew = page.getByRole("complementary", { name: "Crew" });
 const chat = page.locator('[data-feature="ceo"]');
@@ -206,6 +224,8 @@ try {
       }
       await expect(shown).toBeInViewport();
       await expect(shown).toContainText("12 s");
+      const header = isPhone ? page.locator("header") : artifact.locator("header");
+      await expect(header.getByText("From CEO", { exact: true })).toBeInViewport();
       await expect(artifact.getByRole("button", { name: /^Open / })).toHaveCount(0);
       await expect(artifact).toHaveCount(1);
     });
@@ -226,7 +246,30 @@ try {
   await chat.getByRole("button", { name: "Open Suite time", exact: true }).click();
   await chat.getByRole("button", { name: "Open Suite times", exact: true }).click();
   await expect(artifact).toHaveCount(2);
-  await page.reload();
+  const turn = ceo.turns[0];
+  const journal = fixture.turnEvents.get(turn.id);
+  const later = journal.splice(1);
+  turn.state = "running";
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname.endsWith("/turns/" + turn.id + "/events"), async (route) => {
+    await held;
+    await route.fallback();
+  }, { times: 1 });
+  try {
+    await page.reload();
+    await chat.getByText("The workshop is open.", { exact: true }).waitFor();
+    await expect(chat.locator('[data-feature="working-line"]')).toBeVisible();
+    const loading = artifact.getByRole("status").filter({ hasText: "Loading" });
+    await expect(loading, "the first event of a running turn need not be the artifact").toHaveCount(2);
+    turn.state = "completed";
+    turn.updated_at_ms++;
+    await expect(chat.locator('[data-feature="message-foot"]')).toBeVisible();
+    await expect(loading, "a settled turn still has to deliver its remaining journal").toHaveCount(2);
+  } finally {
+    journal.push(...later);
+    release();
+  }
   const chartTile = artifact.filter({ has: page.getByRole("img", { name: "Suite time, s", exact: true }) });
   const tableTile = artifact.filter({ has: page.getByRole("table", { name: "Suite times", exact: true }) });
   await expect(chartTile).toBeVisible();
@@ -241,6 +284,11 @@ try {
     if (output) await page.screenshot({ path: path.join(output, `artifact-pair-${theme}-narrow-${engine}.png`) });
   }
   await setTheme("night");
+  fixture.turnEvents.set(turn.id, []);
+  await page.reload();
+  await expect(artifact.getByText("Artifact unavailable", { exact: true }), "an empty, drained journal has no artifact").toHaveCount(2);
+  fixture.turnEvents.set(turn.id, journal);
+  await page.reload();
   await tableTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await closeArtifact();
   await openCeo();
@@ -259,6 +307,7 @@ try {
   await expect(chat.locator('[data-feature="component"]'), "a component whose text is markup is still drawn by the catalog").toHaveCount(3);
   await expect(chat.locator('[data-feature="component"] img'), "and its markup never becomes a picture").toHaveCount(0);
   await expect(chat.getByText(/Inline markup\s+and a remote picture/), "markup and a remote picture in prose stay out of the page").toBeVisible();
+  await checkWidgetTypes(chat);
   for (const title of ["Served as SVG", "Too large to draw"]) {
     const refused = chat.locator("p").filter({ hasText: title });
     await refused.scrollIntoViewIfNeeded();
@@ -276,6 +325,19 @@ try {
   assert.equal(await page.evaluate(() => window.__goblinRan ?? false), false, "nothing a goblin wrote runs");
   await review("artifacts-refused", () => chat.getByText(UNREADABLE, { exact: true }), () => refusedTurn.scrollIntoViewIfNeeded());
 
+  const pipTurn = { ...turn, id: "pip-report", session_id: "pip-session", text: "Summarize the release." };
+  fixture.chats.push({ ...ceo, id: "pip-chat", name: "Pip", title: "Release review", updated_at_ms: Date.now(), turns: [pipTurn] });
+  const table = { version: 1, kind: "table", title: "Command Center", columns: ["Suite", "Time"], rows: [["Login", "12 s"]] };
+  fixture.turnEvents.set(pipTurn.id, [{ ...journal[0], turn_id: pipTurn.id, text: fence("goblin-ui", JSON.stringify(table)) }]);
+  await crew.getByRole("button", { name: /^Release review, Pip/ }).click();
+  const pip = page.locator('[data-feature="goblin"]');
+  await pip.getByRole("button", { name: "Open Command Center", exact: true }).click();
+  await expect(artifact.getByRole("table", { name: "Command Center", exact: true })).toBeVisible();
+  await expect(artifact.locator("header").getByText("From Pip", { exact: true })).toBeInViewport();
+  await expect(artifact).toHaveAccessibleName("Command Center, From Pip");
+  await closeArtifact();
+  await pip.getByRole("button", { name: "Close tile", exact: true }).click();
+
   const openCard = async () => {
     if (page.viewportSize().width === VIEWPORTS.phone.width) await page.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
     else await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
@@ -290,6 +352,8 @@ try {
   await cardPicture.scrollIntoViewIfNeeded();
   await expect(cardPicture).toBeVisible();
   assert.ok((await cardPicture.boundingBox()).height <= SHOW_HEIGHT - MAT + 1, "a picture in a card is bounded the same way");
+  await card.getByText(UNREADABLE, { exact: true }).scrollIntoViewIfNeeded();
+  await checkWidgetTypes(card);
   await review("artifacts-card", () => card.locator('[data-feature="component"]'), async () => {
     if (!(await card.isVisible())) await openCard();
     await card.getByText(UNREADABLE, { exact: true }).scrollIntoViewIfNeeded();
