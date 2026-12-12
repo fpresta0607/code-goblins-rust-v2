@@ -21,6 +21,7 @@ pub(crate) const SCHEMA: Schema = Schema {
             product_digest TEXT NOT NULL, command TEXT NOT NULL, exit_code INTEGER,
             output_digest TEXT, stdout_digest TEXT, stderr_digest TEXT, finished_at_ms INTEGER NOT NULL
         );",
+        "ALTER TABLE product_runs_v1 ADD COLUMN is_memory_capped INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 
@@ -610,7 +611,7 @@ impl GateService {
         path: &str,
         arguments: &[String],
     ) -> Result<Value> {
-        let _run = self.product_runs.begin(chat_id)?;
+        let run = self.product_runs.begin(chat_id)?;
         let gate = self.get(project_id, gate_id).await?;
         ensure!(gate.status == "passed", "gate has not passed");
         let digest = gate
@@ -622,8 +623,11 @@ impl GateService {
             .join(&gate.session_id);
         let checked = snapshot.clone();
         let expected = digest.clone();
-        tokio::task::spawn_blocking(move || product::verify(&checked, &expected)).await??;
+        let (_run, ()) = run
+            .through(move || product::verify(&checked, &expected))
+            .await?;
         let launch = product::command(&snapshot, path, arguments)?;
+        let is_memory_capped = self.chats.sandbox().caps_product_memory();
         let sandbox = self.chats.sandbox().product_launch(&snapshot, launch)?;
         let mut command = crate::agents::async_agent_process(&sandbox.executable);
         command.args(sandbox.args);
@@ -673,7 +677,7 @@ impl GateService {
         self.store
             .call(move |db, clock| {
                 db.execute(
-                    "INSERT INTO product_runs_v1 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    "INSERT INTO product_runs_v1 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                     params![
                         id,
                         project,
@@ -685,7 +689,8 @@ impl GateService {
                         output,
                         stdout,
                         stderr,
-                        clock.now_ms()
+                        clock.now_ms(),
+                        is_memory_capped
                     ],
                 )?;
                 Ok(())
@@ -698,6 +703,7 @@ impl GateService {
             "exit_code": result.status,
             "output": String::from_utf8_lossy(&result.stdout),
             "stderr": String::from_utf8_lossy(&result.stderr),
+            "memory_capped": is_memory_capped,
         }))
     }
 

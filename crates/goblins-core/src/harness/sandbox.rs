@@ -26,6 +26,9 @@ const INSTALL_HOME: &str = "/tmp/home";
 const PRODUCT_TMP_BYTES: u64 = 64 * 1024 * 1024;
 const PRODUCT_PROCESSES: u32 = 64;
 const PRODUCT_ADDRESS_SPACE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const PRODUCT_FILE_BYTES: u64 = PRODUCT_TMP_BYTES;
+const PRODUCT_OPEN_FILES: u32 = 256;
+const PRODUCT_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const LINK_OUTBOX: &str = "/run/goblins/links";
 const TERMINAL_PROGRAM: [&str; 2] = ["/usr/bin/env", "--default-signal=INT,QUIT"];
 const OWNER_VARIABLES: [&str; 6] = [
@@ -56,6 +59,8 @@ pub struct Sandbox {
     session_bus: Option<String>,
     display: Option<String>,
     look: fn() -> Seen,
+    memory_scope: Option<PathBuf>,
+    user_id: u32,
 }
 
 pub(crate) struct Seen {
@@ -132,6 +137,8 @@ impl Sandbox {
             session_bus,
             display,
             look,
+            memory_scope: crate::resources::probe_enforcement().await.systemd_run,
+            user_id: unsafe { libc::geteuid() },
         })
     }
 
@@ -552,31 +559,78 @@ impl Sandbox {
         Ok(args)
     }
 
+    pub(crate) fn caps_product_memory(&self) -> bool {
+        self.memory_scope.is_some()
+    }
+
     pub(crate) fn product_launch(
         &self,
         snapshot: &Path,
         command: Vec<String>,
     ) -> Result<SandboxedCommand> {
         let executable = self.program()?;
+        if self.user_id == 0 && self.memory_scope.is_none() {
+            return Err(HarnessError::Invalid(
+                "product code does not run as root without a systemd user scope, because the process limit does not bind root".into(),
+            ));
+        }
         let mut args = sized_arguments(SandboxNetwork::Disabled, true, Some(PRODUCT_TMP_BYTES));
+        args.extend([
+            "--disable-userns".into(),
+            "--size".into(),
+            PRODUCT_TMP_BYTES.to_string(),
+            "--tmpfs".into(),
+            "/dev/shm".into(),
+        ]);
         args.push("--clearenv".into());
         args.extend(["--dir".into(), INSTALL_HOME.into()]);
         home_arguments(&mut args, Path::new(INSTALL_HOME));
         args.extend(["--setenv".into(), "PATH".into(), "/usr/bin:/bin".into()]);
         bind(&mut args, snapshot, Path::new("/product"), false);
-        args.extend(["--chdir".into(), "/product".into()]);
+        args.extend(
+            [
+                "--chdir",
+                "/product",
+                "--remount-ro",
+                "/dev",
+                "--remount-ro",
+                "/",
+            ]
+            .map(str::to_owned),
+        );
         let limited = [
             "/usr/bin/prlimit".to_owned(),
             format!("--nproc={PRODUCT_PROCESSES}"),
             format!("--as={PRODUCT_ADDRESS_SPACE_BYTES}"),
+            format!("--fsize={PRODUCT_FILE_BYTES}"),
+            format!("--nofile={PRODUCT_OPEN_FILES}"),
             "--".to_owned(),
         ];
-        Ok(SandboxedCommand::contained(
+        let mut launch = SandboxedCommand::contained(
             executable,
             args,
             limited.into_iter().chain(command).collect(),
             false,
-        ))
+        );
+        if let Some(systemd_run) = &self.memory_scope {
+            let scope = [
+                "--user".to_owned(),
+                "--scope".to_owned(),
+                "--quiet".to_owned(),
+                "--collect".to_owned(),
+                "--expand-environment=no".to_owned(),
+                format!("--property=MemoryMax={PRODUCT_MEMORY_BYTES}"),
+                "--property=MemorySwapMax=0".to_owned(),
+                "--property=OOMPolicy=continue".to_owned(),
+                format!("--property=TasksMax={PRODUCT_PROCESSES}"),
+                "--".to_owned(),
+                launch.executable.to_string_lossy().into_owned(),
+            ];
+            launch.options_end += scope.len();
+            launch.args.splice(0..0, scope);
+            launch.executable = systemd_run.clone();
+        }
+        Ok(launch)
     }
 
     pub(crate) fn agent_launch(
@@ -992,7 +1046,7 @@ fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> 
 fn sized_arguments(
     network: SandboxNetwork,
     is_own_session: bool,
-    tmp_bytes: Option<u64>,
+    tmpfs_bytes: Option<u64>,
 ) -> Vec<String> {
     let mut args = [
         "--die-with-parent",
@@ -1009,10 +1063,12 @@ fn sized_arguments(
     ]
     .map(str::to_owned)
     .to_vec();
-    if let Some(bytes) = tmp_bytes {
-        args.extend(["--size".into(), bytes.to_string()]);
+    for target in ["/tmp", "/run"] {
+        if let Some(bytes) = tmpfs_bytes {
+            args.extend(["--size".into(), bytes.to_string()]);
+        }
+        args.extend(["--tmpfs".into(), target.into()]);
     }
-    args.extend(["--tmpfs", "/tmp", "--tmpfs", "/run"].map(str::to_owned));
     if is_own_session {
         args.push("--new-session".into());
     }
@@ -1631,14 +1687,16 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    async fn product_output(script: &str) -> std::process::Output {
-        let root = tempfile::tempdir().unwrap();
-        let snapshot = root.path().join("snapshot");
-        std::fs::create_dir_all(&snapshot).unwrap();
-        let sandbox = Sandbox::start(Path::new("bwrap"), root.path().into()).await;
+    async fn product_sandbox(owner_home: &Path) -> Sandbox {
+        Arc::into_inner(Sandbox::start(Path::new("bwrap"), owner_home.into()).await).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn product_run(sandbox: &Sandbox, script: &str) -> std::process::Output {
+        let snapshot = tempfile::tempdir().unwrap();
         let launch = sandbox
             .product_launch(
-                &snapshot,
+                snapshot.path(),
                 vec!["/usr/bin/python3".into(), "-c".into(), script.into()],
             )
             .unwrap();
@@ -1656,18 +1714,9 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn product_code_cannot_fill_its_tmp_past_the_limit() {
-        let script = "import errno\nchunk = b'x' * (1 << 20)\ntry:\n    with open('/tmp/fill', 'wb') as file:\n        for _ in range(256):\n            file.write(chunk)\n            file.flush()\nexcept OSError as error:\n    raise SystemExit(0 if error.errno == errno.ENOSPC else 2)\nraise SystemExit(1)";
-
-        let ran = product_output(script).await;
-
-        assert_eq!(
-            ran.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
+    async fn product_output(script: &str) -> std::process::Output {
+        let root = tempfile::tempdir().unwrap();
+        product_run(&product_sandbox(root.path()).await, script).await
     }
 
     #[cfg(target_os = "linux")]
@@ -1698,6 +1747,152 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&ran.stderr)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_cannot_fill_a_memory_folder_with_or_without_a_scope() {
+        let script = r"import errno
+for folder in ('/tmp', '/run', '/dev/shm'):
+    try:
+        for number in range(8):
+            with open(f'{folder}/{number}', 'wb') as file:
+                file.write(b'x' * (16 << 20))
+    except OSError as error:
+        if error.errno != errno.ENOSPC:
+            raise SystemExit(f'{folder}: {error}')
+    else:
+        raise SystemExit(f'{folder} took 128 MiB')";
+        let root = tempfile::tempdir().unwrap();
+        let mut sandbox = product_sandbox(root.path()).await;
+
+        let as_found = product_run(&sandbox, script).await;
+        sandbox.memory_scope = None;
+        let without_a_scope = product_run(&sandbox, script).await;
+
+        for ran in [as_found, without_a_scope] {
+            assert!(
+                ran.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_cannot_write_to_its_root_or_devices() {
+        let script = r"import errno
+for path in ('/written', '/dev/written', '/product/written'):
+    try:
+        open(path, 'w')
+    except OSError as error:
+        if error.errno != errno.EROFS:
+            raise SystemExit(f'{path}: {error}')
+    else:
+        raise SystemExit(f'{path} was written')
+with open('/dev/null', 'w') as file:
+    file.write('discarded')";
+
+        let ran = product_output(script).await;
+
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_cannot_create_a_user_namespace() {
+        let script = r"import ctypes
+if ctypes.CDLL(None).unshare(0x10000000) == 0:
+    raise SystemExit('a nested user namespace was created')";
+
+        let ran = product_output(script).await;
+
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_cannot_grow_one_file_or_its_open_files_without_bound() {
+        let script = r"import errno, os
+held = os.memfd_create('held')
+try:
+    for _ in range(128):
+        os.write(held, b'x' * (1 << 20))
+except OSError as error:
+    if error.errno != errno.EFBIG:
+        raise SystemExit(str(error))
+else:
+    raise SystemExit('a file grew past the limit')
+opened = []
+try:
+    for _ in range(512):
+        opened.append(os.open('/dev/null', os.O_RDONLY))
+except OSError as error:
+    if error.errno != errno.EMFILE:
+        raise SystemExit(str(error))
+else:
+    raise SystemExit('open files were not limited')";
+
+        let ran = product_output(script).await;
+
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_past_its_memory_cap_is_killed_and_reported() {
+        let script = r"held = []
+for _ in range(24):
+    held.append(bytearray(b'x') * (64 << 20))
+print('all of it was held')";
+        let root = tempfile::tempdir().unwrap();
+        let sandbox = product_sandbox(root.path()).await;
+        if !sandbox.caps_product_memory() {
+            return;
+        }
+
+        let ran = product_run(&sandbox, script).await;
+
+        assert_eq!(
+            ran.status.code(),
+            Some(128 + libc::SIGKILL),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(ran.stdout.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_runs_as_root_only_inside_a_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let mut sandbox = product_sandbox(root.path()).await;
+
+        for (user_id, scope, is_allowed) in [
+            (0, None, false),
+            (0, Some("/usr/bin/systemd-run"), true),
+            (1000, None, true),
+        ] {
+            sandbox.user_id = user_id;
+            sandbox.memory_scope = scope.map(PathBuf::from);
+
+            let launch = sandbox.product_launch(root.path(), vec!["/bin/true".into()]);
+
+            assert_eq!(launch.is_ok(), is_allowed, "{user_id} {scope:?}");
+        }
     }
 
     #[test]

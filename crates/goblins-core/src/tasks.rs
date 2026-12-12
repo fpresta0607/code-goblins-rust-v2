@@ -108,6 +108,7 @@ pub(crate) const SCHEMA: Schema = Schema {
 
 const MAX_STAGE_TEXT: usize = 64 * 1024;
 pub(crate) const MAX_PRODUCT_STREAM: usize = MAX_STAGE_TEXT - 16 * 1024;
+const MEMORY_NOT_CAPPED: &str = "Memory was not capped by a cgroup on this machine.";
 const MAX_FRESHNESS_RESTARTS: u32 = 3;
 const MAX_STAGES: usize = 48;
 const NEARLY_FULL_PERCENT: u64 = 80;
@@ -2362,7 +2363,7 @@ impl TaskService {
             step.state = TaskStepState::Failed;
             step.summary = Some(error.to_string());
         }
-        let check = task_checks::verified_review_check(
+        let mut check = task_checks::verified_review_check(
             step,
             Some(gate_id.clone()),
             gate.head,
@@ -2371,6 +2372,25 @@ impl TaskService {
                 .map(|_| Some(review.clone()))
                 .map_err(ToString::to_string),
         );
+        if kind == TaskStepKind::ProductTest {
+            let chat = step.chat_id.clone();
+            let is_memory_uncapped: bool = self
+                .store
+                .call(move |db, _| {
+                    Ok(db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM product_runs_v1 WHERE chat_id=?1 AND is_memory_capped=0)",
+                        [chat],
+                        |row| row.get(0),
+                    )?)
+                })
+                .await?;
+            if is_memory_uncapped {
+                check.summary = Some(format!(
+                    "{} {MEMORY_NOT_CAPPED}",
+                    check.summary.unwrap_or_default()
+                ));
+            }
+        }
         self.check_store
             .write(&task.record.id, &step.id, &step.id, &[check])
             .await?;

@@ -5031,6 +5031,50 @@ async fn an_approval_rests_on_a_run_that_exited_zero_and_the_output_it_printed()
 }
 
 #[tokio::test]
+async fn a_product_test_says_in_its_checks_when_no_cgroup_capped_its_memory() {
+    for is_capped in [true, false] {
+        let fixture = Fixture::new().await;
+        fixture.reviewed_at(CheckingTier::Deep).await;
+        let run = fixture.run_product().await.unwrap();
+        let database = Connection::open(&fixture.database).unwrap();
+        let recorded: bool = database
+            .query_row(
+                "SELECT is_memory_capped FROM product_runs_v1 WHERE id=?1",
+                [run["receipt_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        database
+            .execute(
+                "UPDATE product_runs_v1 SET is_memory_capped=?1",
+                [is_capped],
+            )
+            .unwrap();
+        let mut approval: Value = serde_json::from_str(PRODUCT_TESTED).unwrap();
+        approval["attachments"][0]["receipt_id"] = run["receipt_id"].clone();
+
+        fixture
+            .finish_chat(TaskStepKind::ProductTest, Some(&approval.to_string()))
+            .await;
+
+        let product = named_check(
+            &stage_checks(&fixture.checks().await, "product_test", 0),
+            "review:product-test",
+        );
+        assert_eq!(run["memory_capped"], recorded);
+        assert_eq!(product["result"], "passed", "{product}");
+        assert_eq!(
+            product["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Memory was not capped by a cgroup on this machine."),
+            !is_capped,
+            "{product}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_read_only_chat_is_refused_when_the_task_service_is_gone() {
     let Fixture { tasks, bridge, .. } = Fixture::new().await;
     drop(tasks);

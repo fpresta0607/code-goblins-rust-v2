@@ -217,7 +217,13 @@ For a picture, use `goblins_computer` in the same chat to capture the quest's sc
 The check keeps each attachment's name and digest.
 An approval needs at least one attachment or the test counts as not run and the task stops for inspection.
 An approval must also cite a run that exited 0 and carry the output that run printed as `text`, and a picture counts only beside such a text attachment.
-Each run gets a 64 MiB `/tmp`, at most 64 processes and 4 GiB of address space, and a chat has one run at a time with four in all across the engine.
+A chat has one run at a time, with four in all across the engine.
+Each run has no network and a read-only root, and `/tmp`, `/run` and `/dev/shm` hold 64 MiB each.
+It cannot create a user namespace, and one process gets at most 4 GiB of address space, 256 open files and files of 64 MiB, with 64 processes in all.
+Where the engine's user has a systemd user manager with delegated controllers, each run also has its own scope with 1 GiB of memory, no swap and 64 tasks, so a run that goes past it is killed and reports exit code 137.
+On a machine without one, the mounts and limits still apply but nothing caps the run's total memory: the run is recorded with `memory_capped` false and the product test in the Checks section says memory was not capped by a cgroup on this machine.
+The controller looks for the user manager once, when it starts.
+An engine running as root refuses product runs unless that scope is available, because the process limit does not bind root.
 
 This example shows both forms for a program that prints `fixture ok` and a newline.
 Replace `RUN_ID` and `PICTURE_SHA256` with the values returned by the tools.

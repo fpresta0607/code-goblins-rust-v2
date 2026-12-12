@@ -12,7 +12,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 const MAX_ENTRIES: usize = 100_000;
@@ -23,16 +23,16 @@ const MAX_RUNNING: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Runs {
-    chats: Mutex<HashSet<String>>,
+    chats: Arc<Mutex<HashSet<String>>>,
 }
 
-pub(super) struct Run<'a> {
-    runs: &'a Runs,
+pub(super) struct Run {
+    chats: Arc<Mutex<HashSet<String>>>,
     chat: String,
 }
 
 impl Runs {
-    pub(super) fn begin(&self, chat: &str) -> Result<Run<'_>> {
+    pub(super) fn begin(&self, chat: &str) -> Result<Run> {
         let mut chats = self
             .chats
             .lock()
@@ -47,15 +47,24 @@ impl Runs {
         );
         chats.insert(chat.to_owned());
         Ok(Run {
-            runs: self,
+            chats: self.chats.clone(),
             chat: chat.to_owned(),
         })
     }
 }
 
-impl Drop for Run<'_> {
+impl Run {
+    pub(super) async fn through<T: Send + 'static>(
+        self,
+        check: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<(Self, T)> {
+        tokio::task::spawn_blocking(move || check().map(|value| (self, value))).await?
+    }
+}
+
+impl Drop for Run {
     fn drop(&mut self) {
-        if let Ok(mut chats) = self.runs.chats.lock() {
+        if let Ok(mut chats) = self.chats.lock() {
             chats.remove(&self.chat);
         }
     }
@@ -379,6 +388,38 @@ pub(super) fn command(snapshot: &Path, path: &str, arguments: &[String]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_request_keeps_its_slot_until_its_check_ends() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let runs = Runs::default();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (start, started) = tokio::sync::oneshot::channel();
+            let mut request = Box::pin(runs.begin("chat").unwrap().through(move || {
+                start.send(()).unwrap();
+                released.recv_timeout(std::time::Duration::from_secs(30))?;
+                Ok(())
+            }));
+            tokio::select! {
+                _ = &mut request => panic!("the check ended before it was released"),
+                began = started => began.unwrap(),
+            }
+
+            drop(request);
+            let while_checking = runs.begin("chat");
+            release.send(()).unwrap();
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            let after_the_check = runs.begin("chat");
+
+            assert!(while_checking.is_err());
+            assert!(after_the_check.is_ok());
+        });
+    }
 
     #[test]
     fn a_chat_runs_one_product_at_a_time_and_the_engine_a_few() {
