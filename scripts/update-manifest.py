@@ -35,6 +35,7 @@ VERSION =re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Z
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 ED25519_PUBLIC_DER = bytes.fromhex("302a300506032b6570032100")
 TRUSTED_COMMENT = "trusted comment: "
+PLACEHOLDER_KEY = "replace-with-the-owners-tauri-updater-public-key"
 
 
 def require(condition, message):
@@ -64,6 +65,28 @@ def public_key(encoded):
     value = decode_line(lines[1], 42, "the update public key")
     require(value[:2] == b"Ed", "the update public key is not an Ed25519 minisign key")
     return value[2:10], value[10:]
+
+
+def app_update_key(config, encoded_key):
+    try:
+        settings = json.loads(Path(config).read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError(f"{config} is not JSON") from None
+    updater = settings.get("plugins", {}).get("updater", {}) if isinstance(settings, dict) else {}
+    built = updater.get("pubkey") if isinstance(updater, dict) else None
+    require(isinstance(built, str) and built.strip(), f"{config} gives the app no update public key under plugins.updater.pubkey")
+    require(built.strip() != PLACEHOLDER_KEY,
+            f"{config} still holds the placeholder update public key; put the owner's update public key there, the same "
+            "key as the TAURI_UPDATER_PUBLIC_KEY repository variable")
+    try:
+        built_key = public_key(built)
+    except ValueError as error:
+        raise ValueError(f"{config}: {error}") from None
+    require(built_key == public_key(encoded_key),
+            f"{config} holds another update public key than the one this release is signed for, so the app would "
+            "refuse every update it is offered")
+    require(updater.get("requireSignedVersion") is True,
+            f"{config} does not set plugins.updater.requireSignedVersion, so a signature for another version would pass")
 
 
 def ed25519_verifies(key, message, signature):
@@ -245,8 +268,9 @@ def check_release(folder, version, tag, repository, mac):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Write the Tauri update manifest once every update bundle's signature verifies, or check that a "
-                    "release folder holds exactly the files, SHA256SUMS lines and update entries its Mac decision offers.")
+        description="Write the Tauri update manifest once every update bundle's signature verifies, check that a "
+                    "release folder holds exactly the files, SHA256SUMS lines and update entries its Mac decision offers, "
+                    "or check that the app carries the release's update public key.")
     actions = parser.add_subparsers(dest="action", required=True)
     write_action = actions.add_parser(
         "write", help="verify each update bundle's signature against the update public key and write latest.json for "
@@ -261,8 +285,18 @@ def main(argv=None):
         action.add_argument("--repository", required=True)
         action.add_argument("--mac", choices=(MAC_INCLUDED, MAC_ABSENT), required=True)
     write_action.add_argument("--public-key", required=True)
+    key_action = actions.add_parser(
+        "key", help="refuse an app whose update public key is the placeholder or another key than the release's")
+    key_action.add_argument("--config", type=Path, required=True)
+    key_action.add_argument("--public-key", required=True)
     args = parser.parse_args(argv)
-    if args.action == "write":
+    if args.action == "key":
+        try:
+            app_update_key(args.config, args.public_key)
+        except (ValueError, OSError) as error:
+            parser.exit(2, f"App update key refused: {error}\n")
+        print("The app checks updates against the update public key this release is signed for.")
+    elif args.action == "write":
         try:
             target = write(args.folder, args.version, args.tag, args.repository, args.public_key, args.mac,
                            datetime.datetime.now(datetime.timezone.utc))

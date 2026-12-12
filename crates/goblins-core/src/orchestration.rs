@@ -397,10 +397,9 @@ mod tests {
     /// Optional integration test against the same isolated Redis 8 instance as
     /// vector qualification. Bad cache contents must never become current state.
     #[tokio::test]
+    #[ignore = "requires GOBLINS_TEST_REDIS8=1 and Redis 8"]
     async fn live_redis_cache_falls_back_after_expiration_eviction_and_unavailability() {
-        if std::env::var("GOBLINS_TEST_REDIS8").as_deref() != Ok("1") {
-            return;
-        }
+        assert_eq!(std::env::var("GOBLINS_TEST_REDIS8").as_deref(), Ok("1"));
         let root = tempfile::tempdir().unwrap();
         let store = StateStore::open(root.path().join("state.db")).unwrap();
         let projects = fixture(root.path(), store.clone()).await;

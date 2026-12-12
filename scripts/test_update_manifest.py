@@ -80,6 +80,70 @@ class ReferenceSignatureTests(unittest.TestCase):
             MANIFEST.verified_comment(wrap(MINISIGN_VERIFY_PREHASHED_SIGNATURE), digest, self.key())
 
 
+class AppUpdateKeyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.signer = Signer(self.root)
+        self.config = self.root / "tauri.conf.json"
+
+    def app(self, pubkey, require_signed_version=True):
+        updater = {"pubkey": pubkey, "requireSignedVersion": require_signed_version}
+        self.config.write_text(json.dumps({"version": "2.0.0", "plugins": {"updater": updater}}), encoding="utf-8")
+
+    def refuse(self, message):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
+            MANIFEST.main(["key", "--config", str(self.config), "--public-key", self.signer.public])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("App update key refused: ", errors.getvalue())
+        self.assertRegex(errors.getvalue(), message)
+
+    def test_the_app_and_the_desktop_crate_name_the_same_placeholder_key(self):
+        repository = Path(__file__).resolve().parent.parent
+        shipped = json.loads((repository / "apps/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+        crate = (repository / "apps/desktop/update/src/key.rs").read_text(encoding="utf-8")
+
+        self.assertIn(f'"{MANIFEST.PLACEHOLDER_KEY}"', crate)
+        built = shipped["plugins"]["updater"]["pubkey"]
+        if built != MANIFEST.PLACEHOLDER_KEY:
+            MANIFEST.public_key(built)
+        self.assertIs(shipped["plugins"]["updater"]["requireSignedVersion"], True)
+
+    def test_refuses_to_ship_an_app_that_still_holds_the_placeholder_key(self):
+        self.app(MANIFEST.PLACEHOLDER_KEY)
+
+        self.refuse("still holds the placeholder update public key")
+
+    def test_refuses_an_app_whose_key_is_another_than_the_release_is_signed_for(self):
+        self.app(Signer(self.root).public)
+
+        self.refuse("another update public key than the one this release is signed for")
+
+    def test_refuses_an_app_with_no_key_or_a_key_that_is_not_minisign(self):
+        for pubkey, message in (("", "no update public key"), (None, "no update public key"),
+                                (wrap("not a key\n"), "is not a minisign public key")):
+            with self.subTest(pubkey=pubkey):
+                self.app(pubkey)
+
+                self.refuse(message)
+
+    def test_refuses_an_app_that_would_accept_a_signature_for_another_version(self):
+        self.app(self.signer.public, require_signed_version=False)
+
+        self.refuse("requireSignedVersion")
+
+    def test_accepts_an_app_that_carries_the_key_the_release_is_signed_for(self):
+        self.app(self.signer.public)
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            MANIFEST.main(["key", "--config", str(self.config), "--public-key", self.signer.public])
+
+        self.assertIn("update public key this release is signed for", output.getvalue())
+
+
 class UpdateManifestTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

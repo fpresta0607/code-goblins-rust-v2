@@ -82,6 +82,17 @@ jobs:
             echo "manifest=$manifest"
             echo "msi_version=${version/-/.}"
           } >> "$GITHUB_OUTPUT"
+      - name: Refuse to build an app whose update public key is the placeholder or another key than the release's
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAURI_UPDATER_PUBLIC_KEY" ]]; then
+            echo "::error::The repository variable TAURI_UPDATER_PUBLIC_KEY is empty, so the app's update key cannot be checked."
+            exit 1
+          fi
+          python3 -I scripts/update-manifest.py key --config apps/desktop/src-tauri/tauri.conf.json \
+            --public-key "$TAURI_UPDATER_PUBLIC_KEY"
       - name: Find whether a published stable release already carries the Mac app, which every later stable release must then carry too
         id: published
         env:

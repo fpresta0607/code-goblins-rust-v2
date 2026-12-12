@@ -243,7 +243,7 @@
     "crates/goblins-core/src/worker_ledger/inventory.rs": 1,
     "crates/goblins-core/src/workflow.rs": 21,
     "crates/goblins-core/src/workspace.rs": 19,
-    "crates/goblins-core/tests/agent_branch_ratchet.rs": 6,
+    "crates/goblins-core/tests/agent_branch_ratchet.rs": 2,
     "crates/goblins-core/tests/agents/failures.rs": 5,
     "crates/goblins-core/tests/agents/install.rs": 2,
     "crates/goblins-core/tests/agents/main.rs": 26,

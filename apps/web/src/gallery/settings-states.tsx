@@ -43,6 +43,15 @@ export function SettingsStates() {
       <StateTile icon="settings" name="Settings" detail="storage">
         <StorageFixture />
       </StateTile>
+      <StateTile icon="settings" name="Settings" detail="archived chat">
+        <StorageFixture isArchiveOpen />
+      </StateTile>
+      <StateTile icon="settings" name="Settings" detail="backup">
+        <StorageFixture backup="taken" />
+      </StateTile>
+      <StateTile icon="settings" name="Settings" detail="backing up">
+        <StorageFixture backup="running" />
+      </StateTile>
       <StateTile isBare icon="spark" name="Help" detail="no CEO to ask">
         <HelpPanel onIdea={noop} onStart={noop} />
       </StateTile>

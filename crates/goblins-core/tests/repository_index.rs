@@ -238,10 +238,9 @@ async fn an_opted_in_project_reindexes_when_head_moves() {
 }
 
 #[tokio::test]
+#[ignore = "requires GOBLINS_TEST_EMBEDDING=1 and Ollama and Redis 8"]
 async fn live_hybrid_search_keeps_semantic_hits_when_keyword_results_are_full() {
-    if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
-        return;
-    }
+    assert_eq!(std::env::var("GOBLINS_TEST_EMBEDDING").as_deref(), Ok("1"));
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("alpha");

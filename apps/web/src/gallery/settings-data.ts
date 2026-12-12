@@ -16,7 +16,11 @@ import {
   MODELS,
   PLAYBOOKS,
   PROJECTS,
+  ARCHIVE_LISTING,
+  ARCHIVED_CHAT,
+  BACKUP_TAKEN,
   STORAGE,
+  UNINSTALL_PLAN,
   UPDATES_NONE,
   UPDATES_TWO,
 } from "./settings-fixtures";
@@ -40,6 +44,10 @@ const everySection = <State extends Loadable<never>>(state: State): SettingsData
   connectors: state,
   playbooks: state,
   storage: state,
+  archive: state,
+  archivedItem: state,
+  backup: state,
+  uninstallPlan: state,
   diagnostics: state,
 });
 
@@ -58,6 +66,10 @@ export const SETTINGS_FULL: SettingsData = {
   connectors: ready(CONNECTORS),
   playbooks: ready(PLAYBOOKS),
   storage: ready(STORAGE),
+  archive: ready(ARCHIVE_LISTING),
+  archivedItem: ready(ARCHIVED_CHAT),
+  backup: ready(BACKUP_TAKEN),
+  uninstallPlan: ready(UNINSTALL_PLAN),
   diagnostics: ready(DOCTOR),
 };
 
@@ -76,6 +88,10 @@ export const SETTINGS_EMPTY: SettingsData = {
   connectors: ready([]),
   playbooks: ready([]),
   storage: ready({ ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0 })) }),
+  archive: ready({ chat: { units: [], next: null }, turns: { units: [], next: null } }),
+  archivedItem: LOADING,
+  backup: ready(null),
+  uninstallPlan: ready({ ...UNINSTALL_PLAN, install_dir: null, remove_data: false, removes: [], keeps: [{ path: UNINSTALL_PLAN.state_dir, why: "all engine data stays; --remove-data removes what the backup holds" }] }),
   diagnostics: ready({ ...DOCTOR, harnesses: [] }),
 };
 

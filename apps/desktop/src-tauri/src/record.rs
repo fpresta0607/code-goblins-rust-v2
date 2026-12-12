@@ -94,6 +94,19 @@ pub fn serves(record: &Connection, page: &Url) -> bool {
     page.origin().ascii_serialization() == format!("http://{}", record.address)
 }
 
+pub fn post(record: &Connection, path: &str, body: &str) -> Result<()> {
+    let origin = format!("http://{}", record.address);
+    connection::client()?
+        .post(format!("{origin}{path}"))
+        .header("x-goblins-token", &record.instance)
+        .header("origin", &origin)
+        .header("content-type", "application/json")
+        .body(body.to_owned())
+        .send()?
+        .error_for_status()?;
+    Ok(())
+}
+
 pub fn home(record: &Connection) -> Result<Url> {
     let origin = format!("http://{}", record.address);
     let response = connection::client()?
@@ -156,6 +169,52 @@ mod tests {
         assert!(request.starts_with("post /v2/launch-code "), "{request}");
         assert!(request.contains(&format!("\r\norigin: http://{address}\r\n")));
         assert!(request.contains(&format!("\r\nx-goblins-token: {instance}\r\n")));
+    }
+
+    #[test]
+    fn a_post_carries_the_owner_token_the_origin_and_the_json_body() {
+        const BODY: &str = r#"{"version":"2.1.0","previous_version":"2.0.0","outcome":"switched"}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let engine = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            while !request.ends_with(BODY.as_bytes()) {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let instance = "11111111-1111-4111-8111-111111111111";
+        let record = Connection {
+            protocol_version: 1,
+            address,
+            instance: instance.into(),
+            pid: 1,
+        };
+        let body = BODY;
+
+        post(&record, "/v2/updates/app/report", body).unwrap();
+
+        let request = engine.join().unwrap();
+        let lowered = request.to_lowercase();
+        assert!(
+            lowered.starts_with("post /v2/updates/app/report "),
+            "{request}"
+        );
+        assert!(lowered.contains(&format!("\r\norigin: http://{address}\r\n")));
+        assert!(lowered.contains(&format!("\r\nx-goblins-token: {instance}\r\n")));
+        assert!(lowered.contains("\r\ncontent-type: application/json\r\n"));
+        assert!(request.ends_with(body), "{request}");
     }
 
     #[test]

@@ -363,7 +363,7 @@ try {
   await machineCard.getByText("This computer", { exact: true }).waitFor();
   await expect(machineCard.getByRole("img", { name: "7 of 9 ready", exact: true }), "an optional program no step prepares is not counted").toBeVisible();
   await expect(machineCard.getByText(/^(Bubblewrap|pasta|Browser)$/)).toHaveText(["Bubblewrap", "pasta", "Browser"]);
-  await expect(machineCard.getByText("optional", { exact: true })).toBeVisible();
+  await expect(machineCard.getByText(/^optional: GOBLINS_CHROMIUM is not set; this build carries no pinned browser/)).toBeVisible();
   await expect(machineCard.getByText("Git", { exact: true }), "a program that is ready is a lit block, not a row").toHaveCount(0);
   const install = machineCard.getByRole("button", { name: "Install", exact: true });
   await expect(install).toHaveAttribute("data-keycap", "");
@@ -410,17 +410,40 @@ try {
 
   const herdr = machine.setup.dependencies.find((dependency) => dependency.id === "herdr_core");
   Object.assign(herdr, { version: "0.1.20", is_current: false, detail: "requires 0.1.23; it answered, but got version 0.1.20" });
-  machine.setup.preparation = [{ id: "herdr_core", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again" }];
+  machine.setup.preparation = [{ id: "parts", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: null }];
+  const SHA_REFUSED = "Herdr Core was not installed: the download does not match its pinned SHA-256";
+  machine.setup.partsOutcomes.push({ outcome: "failed", reason: SHA_REFUSED });
+  const partsPresses = () => machine.requests.filter((request) => request.path === "/v2/setup/parts");
   await machinePage.reload();
   await machineCard.getByText("Update Herdr Core", { exact: true }).waitFor();
   await expect(machineCard.getByText("out of date, 0.1.20", { exact: true })).toBeVisible();
-  await expect(machineCard.getByText(/update Code Goblins/)).toBeVisible();
-  await expect(machineCard.getByRole("button", { name: "Install", exact: true }), "nothing here installs Herdr Core").toHaveCount(0);
+  await expect(machineCard.getByText(/no pinned browser with a published checksum/), "the card says what is missing for the browser").toBeVisible();
+  const update = machineCard.getByRole("button", { name: "Update", exact: true });
+  await expect(update).toHaveAttribute("data-keycap", "");
+  await expect(machineCard.getByRole("button", { name: "Install", exact: true }), "no administrator press for Herdr Core").toHaveCount(0);
   await machinePage.mouse.move(0, 0);
   await review("first-run-machine-herdr", machinePage);
+  await update.click();
+  await machineCard.getByText(`Not installed: ${SHA_REFUSED}`, { exact: true }).waitFor();
+  await expect(update, "a refused download can be pressed again").toBeEnabled();
+  let releaseParts;
+  machine.setup.gate = new Promise((resolve) => {
+    releaseParts = resolve;
+  });
+  await update.click();
+  await expect(machineCard.getByRole("status")).toHaveText("Downloading, checking its SHA-256 and installing");
+  await expect(update, "a download in flight is not sent twice").toBeDisabled();
+  machine.setup.gate = null;
+  releaseParts();
+  await machineCard.getByText("Open Code Goblins again", { exact: true }).waitFor();
+  await expect(machineCard.getByText(/close Code Goblins and open it again/)).toBeVisible();
+  await expect(update).toHaveCount(0);
+  const [refusedPress, secondPress] = partsPresses().map((request) => request.body.operation_id);
+  assert.equal(partsPresses().length, 2, "each press sends the download once");
+  assert.notEqual(refusedPress, secondPress, "a press after a plain refusal is a new operation");
   await machineCard.getByRole("button", { name: "Continue", exact: true }).click();
   await machinePage.getByText("First, your agents", { exact: true }).waitFor();
-  assert.equal(machinePresses().length, 2, "an out-of-date Herdr Core is never pressed for");
+  assert.equal(machinePresses().length, 2, "Herdr Core is never pressed for through the administrator install");
 
   machine.setup.isRefused = true;
   const refusedReads = machine.setup.reads;

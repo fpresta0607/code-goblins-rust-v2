@@ -21,6 +21,8 @@ const FOUND: readonly (readonly [string, string, string | null])[] = [
   ["tailscale", "phone", null],
   ["disk", "storage", null],
   ["storage limit", "storage", "storage-limit"],
+  ["backup", "storage", "back-up"],
+  ["uninstall", "storage", "uninstall"],
   ["daily cap", "decision-model", "decision-cap"],
   ["router", "decision-model", null],
   ["who runs", "ceo", "ceo-runner"],

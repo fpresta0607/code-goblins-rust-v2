@@ -14,7 +14,9 @@ export function FirstRun() {
         isInstalling={firstRun.isInstalling}
         isBusy={firstRun.isBusy}
         failure={firstRun.failureOn("machine")}
+        progress={firstRun.progress}
         onInstall={firstRun.install}
+        onInstallParts={firstRun.installParts}
         onRetry={firstRun.reloadMachine}
         onContinue={() => firstRun.go("agents")}
       />

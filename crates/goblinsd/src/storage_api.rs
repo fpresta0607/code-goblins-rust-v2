@@ -27,6 +27,7 @@ pub fn routes() -> Router<Control> {
             "/v2/storage/retention",
             get(retention).post(change_retention),
         )
+        .merge(crate::storage_backup::routes())
 }
 
 pub(crate) enum Failure {

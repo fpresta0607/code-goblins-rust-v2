@@ -1,34 +1,28 @@
-//! Ratchet: outside the native fallback drivers, engine code must not gain a
-//! branch on a specific agent. ACP reports what an agent can do.
-
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
-const AGENT_VARIANTS: [&str; 3] = [
-    "HarnessKind::ClaudeCode",
-    "HarnessKind::Codex",
-    "HarnessKind::Pi",
-];
+use proc_macro2::{TokenStream, TokenTree};
+use syn::{ItemUse, Token, UseTree, parse::ParseStream, parse::Parser};
 
-/// The native fallback, relative to a crate's `src`. A trailing slash exempts
-/// the whole directory.
-const NATIVE_FALLBACK: [&str; 6] = [
-    "harness/wrapper.rs",
-    "harness/pi_rpc.rs",
-    "harness/types.rs",
-    "harness/mcp_config.rs",
-    "harness/sandbox.rs",
-    "integrations/",
-];
+const AGENTS: [&str; 3] = ["ClaudeCode", "Codex", "Pi"];
 
 /// Occurrences that existed when the ratchet was added. Lower a number when a
 /// branch is removed; never raise one and never add a file.
-const RECORDED: [(&str, usize); 2] = [
-    ("goblins-core/src/harness/service.rs", 2),
-    ("goblins-core/src/tasks.rs", 9),
+const RECORDED: [(&str, [usize; 2]); 11] = [
+    ("goblins-core/src/delivery_policy.rs", [0, 2]),
+    ("goblins-core/src/harness/mcp_config.rs", [3, 0]),
+    ("goblins-core/src/harness/sandbox.rs", [1, 0]),
+    ("goblins-core/src/harness/service.rs", [2, 0]),
+    ("goblins-core/src/harness/wrapper.rs", [29, 0]),
+    ("goblins-core/src/integrations/dispatch.rs", [4, 7]),
+    ("goblins-core/src/integrations/mod.rs", [0, 3]),
+    ("goblins-core/src/integrations/route.rs", [0, 1]),
+    ("goblins-core/src/integrations/types.rs", [0, 3]),
+    ("goblins-core/src/tasks.rs", [9, 0]),
+    ("goblinsd/src/application.rs", [0, 10]),
 ];
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -42,59 +36,166 @@ fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-fn agent_branches(source: &str) -> usize {
-    AGENT_VARIANTS
-        .iter()
-        .map(|variant| {
-            source
-                .match_indices(variant)
-                .filter(|(index, _)| {
-                    !source[index + variant.len()..]
-                        .starts_with(|next: char| next.is_alphanumeric() || next == '_')
-                })
-                .count()
-        })
-        .sum()
+#[derive(Clone, Default)]
+struct Imports {
+    types: BTreeSet<String>,
+    variants: BTreeSet<String>,
 }
 
-fn slashed(path: &Path) -> String {
-    path.to_str().unwrap().replace('\\', "/")
+impl Imports {
+    fn register(&mut self, tree: &UseTree, from_agent: bool) {
+        match tree {
+            UseTree::Path(path) => {
+                self.register(&path.tree, self.types.contains(&path.ident.to_string()));
+            }
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.register(item, from_agent);
+                }
+            }
+            UseTree::Glob(_) if from_agent => self.variants.extend(AGENTS.map(String::from)),
+            UseTree::Rename(name)
+                if self.types.contains(&name.ident.to_string())
+                    || (from_agent && name.ident == "self") =>
+            {
+                self.types.insert(name.rename.to_string());
+            }
+            UseTree::Rename(name)
+                if from_agent && AGENTS.contains(&name.ident.to_string().as_str()) =>
+            {
+                self.variants.insert(name.rename.to_string());
+            }
+            UseTree::Name(name)
+                if from_agent && AGENTS.contains(&name.ident.to_string().as_str()) =>
+            {
+                self.variants.insert(name.ident.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    fn count(&self, stream: TokenStream) -> usize {
+        let mut scope = self.clone();
+        let mut tokens = Vec::new();
+        let collect = |input: ParseStream| {
+            while !input.is_empty() {
+                if input.peek(Token![use]) && !input.peek2(Token![<]) {
+                    scope.register(&input.parse::<ItemUse>()?.tree, false);
+                } else {
+                    tokens.push(input.parse::<TokenTree>()?);
+                }
+            }
+            Ok(())
+        };
+        collect.parse2(stream).unwrap();
+
+        let mut count = 0;
+        for (index, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => count += scope.count(group.stream()),
+                TokenTree::Ident(name) => {
+                    let name = name.to_string();
+                    let is_branch = match &tokens[..index] {
+                        [
+                            ..,
+                            TokenTree::Ident(owner),
+                            TokenTree::Punct(left),
+                            TokenTree::Punct(right),
+                        ] if left.as_char() == ':' && right.as_char() == ':' => {
+                            AGENTS.contains(&name.as_str())
+                                && scope.types.contains(&owner.to_string())
+                        }
+                        _ => scope.variants.contains(&name),
+                    };
+                    count += usize::from(is_branch);
+                }
+                _ => {}
+            }
+        }
+        count
+    }
+}
+
+fn agent_branches(source: &str) -> [usize; 2] {
+    ["HarnessKind", "HarnessVendor"].map(|name| {
+        if !source.contains(name) {
+            return 0;
+        }
+        let mut imports = Imports::default();
+        imports.types.insert(name.into());
+        imports.count(source.parse().unwrap())
+    })
 }
 
 #[test]
-fn no_new_branch_on_a_specific_agent_outside_the_native_fallback() {
-    assert_eq!(
-        agent_branches("HarnessKind::Pi | HarnessKind::PiRpc => HarnessKind::Codex"),
-        2
-    );
+fn counts_each_concrete_agent_in_paths_patterns_and_imports() {
+    for (source, expected) in [
+        (
+            "HarnessKind::Pi | HarnessKind::PiRpc => HarnessKind::Codex",
+            [2, 0],
+        ),
+        (
+            "matches!(v, crate::integrations::HarnessVendor::Codex | HarnessVendor::Pi)",
+            [0, 2],
+        ),
+        (
+            "use crate::HarnessVendor as Vendor; if let Vendor::ClaudeCode = v {}",
+            [0, 1],
+        ),
+        (
+            "use HarnessVendor::*; matches!(v, Pi | Codex | Custom)",
+            [0, 2],
+        ),
+        (
+            "use HarnessVendor::{Pi as Agent, Codex}; match v { Agent | Codex => Agent, _ => v }",
+            [0, 3],
+        ),
+        (
+            "use crate::{HarnessKind as K, HarnessVendor::Pi}; if let K::Pi = k { Pi }",
+            [1, 1],
+        ),
+    ] {
+        let found = agent_branches(source);
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+#[test]
+fn ignores_comments_strings_and_similar_names() {
+    let source = r##"
+        // HarnessKind::Codex
+        /* HarnessVendor::ClaudeCode */
+        "HarnessVendor::Pi"; r#"HarnessKind::Pi"#;
+        OtherHarnessKind::Pi; HarnessKind::PiRpc; HarnessVendor::Custom;
+        { use HarnessVendor::*; Other::Pi; } Pi;
+    "##;
+
+    let found = agent_branches(source);
+
+    assert_eq!(found, [0, 0]);
+}
+
+#[test]
+fn no_new_branch_on_a_specific_agent() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let recorded: BTreeMap<&str, usize> = RECORDED.into_iter().collect();
-    let mut grown = Vec::new();
-    for entry in fs::read_dir(crates).unwrap() {
-        let source = entry.unwrap().path().join("src");
-        if !source.is_dir() {
-            continue;
-        }
-        let mut files = Vec::new();
-        rust_files(&source, &mut files);
-        for file in files {
-            let inside = slashed(file.strip_prefix(&source).unwrap());
-            if NATIVE_FALLBACK.iter().any(|exempt| {
-                inside == *exempt || (exempt.ends_with('/') && inside.starts_with(exempt))
-            }) {
-                continue;
-            }
-            let name = slashed(file.strip_prefix(crates).unwrap());
-            let found = agent_branches(&fs::read_to_string(&file).unwrap());
-            let allowed = recorded.get(name.as_str()).copied().unwrap_or(0);
-            if found > allowed {
-                grown.push(format!("{name} has {found}, recorded {allowed}"));
-            }
+    let mut files = Vec::new();
+    for name in ["goblins-core", "goblinsd"] {
+        rust_files(&crates.join(name).join("src"), &mut files);
+    }
+
+    let mut found = BTreeMap::new();
+    for file in files {
+        let counts = agent_branches(&fs::read_to_string(&file).unwrap());
+        if counts != [0, 0] {
+            let name = file.strip_prefix(crates).unwrap().to_str().unwrap();
+            found.insert(name.replace('\\', "/"), counts);
         }
     }
-    assert!(
-        grown.is_empty(),
-        "engine code gained a branch on a specific agent: {grown:?}. Use a capability the agent \
-         reports over ACP instead of naming the agent; only the native fallback may name one."
+
+    let recorded = BTreeMap::from(RECORDED.map(|(name, counts)| (name.to_owned(), counts)));
+    assert_eq!(
+        found, recorded,
+        "Counts are [HarnessKind, HarnessVendor]. Lower the record for removed branches. \
+         Use ACP capabilities for new behavior."
     );
 }

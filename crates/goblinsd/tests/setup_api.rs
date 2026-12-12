@@ -6,19 +6,26 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::AgentConfig, resources::ResourcePolicy, secrets::StoreChoice, session::SessionService,
+    agents::{AgentConfig, Fetch, FetchFuture},
+    herdr::PINNED_VERSION,
+    resources::ResourcePolicy,
+    secrets::StoreChoice,
+    session::SessionService,
     workflow::WorkflowService,
 };
 use goblinsd::{
     control::{ConnectionInfo, Control, router},
-    setup::{Installer, Machine, Platform},
+    setup::{Installer, Machine, Parts, Pinned, Platform},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -53,9 +60,56 @@ fn executable(path: &Path, body: &str) {
     written(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
+#[derive(Default)]
+struct FileFetch {
+    fetched: AtomicUsize,
+}
+
+impl Fetch for FileFetch {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            self.fetched.fetch_add(1, Ordering::SeqCst);
+            let source = url
+                .strip_prefix("file://")
+                .ok_or_else(|| anyhow::anyhow!("the fixture serves only file addresses"))?;
+            fs::copy(source, destination)?;
+            Ok(())
+        })
+    }
+}
+
+fn pinned_herdr(root: &Path) -> Pinned {
+    let packed = root.join("herdr-content");
+    fs::create_dir(&packed).unwrap();
+    executable(
+        &packed.join("herdr-core"),
+        &format!("echo herdr-core {PINNED_VERSION}"),
+    );
+    let archive = root.join("herdr.tar.gz");
+    let made = std::process::Command::new("tar")
+        .args(["--format=ustar", "-czf"])
+        .arg(&archive)
+        .arg("-C")
+        .arg(&packed)
+        .arg("herdr-core")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    Pinned {
+        version: PINNED_VERSION.into(),
+        url: format!("file://{}", archive.display()),
+        sha256: hex::encode(aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            &fs::read(&archive).unwrap(),
+        )),
+        program: PathBuf::from("herdr-core"),
+    }
+}
+
 struct Fixture {
     root: TempDir,
     app: Router,
+    fetch: Arc<FileFetch>,
 }
 
 impl Fixture {
@@ -78,6 +132,8 @@ impl Fixture {
             &path("tools/apt-get"),
             &PLACES_PACKAGES.replace("BIN", &path("bin").display().to_string()),
         );
+        let fetch = Arc::new(FileFetch::default());
+        let herdr = pinned_herdr(root.path());
         let service = SessionService::open(
             &path("state"),
             &path("tools/hc"),
@@ -109,6 +165,7 @@ impl Fixture {
                     apt_get: path("tools/apt-get"),
                     pkexec: path("tools/pkexec"),
                 }),
+                parts: Parts::new(path("parts"), Some(herdr), None, fetch.clone()),
             },
         )
         .await
@@ -126,7 +183,7 @@ impl Fixture {
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         });
-        Self { root, app }
+        Self { root, app, fetch }
     }
 
     async fn send(
@@ -266,14 +323,43 @@ async fn a_step_that_is_not_offered_or_a_caller_without_the_owner_token_is_refus
 }
 
 #[tokio::test]
-async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_installs_it() {
+async fn an_out_of_date_herdr_core_is_one_press_that_installs_the_pinned_one_and_then_asks_to_open_again()
+ {
     let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
     let older = PEER.replace("'version': '0.1.23'", "'version': '0.1.20'");
     assert_ne!(older, PEER, "the fixture peer names its version");
     let fixture = Fixture::with_herdr(&present, RUNS_WHAT_IT_IS_GIVEN, &older).await;
 
     let (listed_status, setup) = fixture.call("GET", "/v2/setup", None).await;
-    let (pressed, refused) = fixture.press("herdr_core").await;
+    let (old_step, refused) = fixture.press("herdr_core").await;
+    let (without_token, _) = fixture
+        .send(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "press-1"})),
+            None,
+        )
+        .await;
+    let (unknown_field, _) = fixture
+        .call(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "press-1", "url": "https://example.invalid/x.tar.gz"})),
+        )
+        .await;
+    let body = json!({"operation_id": "press-1"});
+    let (pressed, answer) = fixture
+        .call("POST", "/v2/setup/parts", Some(body.clone()))
+        .await;
+    let (repeated, again) = fixture.call("POST", "/v2/setup/parts", Some(body)).await;
+    let (fresh, nothing) = fixture
+        .call(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "press-2"})),
+        )
+        .await;
+    let (_, after) = fixture.call("GET", "/v2/setup", None).await;
 
     assert_eq!(listed_status, StatusCode::OK, "{setup}");
     let herdr = dependency(&setup, "herdr_core");
@@ -283,16 +369,42 @@ async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_insta
         herdr["detail"].as_str().unwrap().contains("0.1.20"),
         "{herdr}"
     );
-    assert_eq!(setup["preparation"].as_array().unwrap().len(), 1, "{setup}");
-    assert_eq!(setup["preparation"][0]["id"], "herdr_core");
-    assert_eq!(setup["preparation"][0]["title"], "Update Herdr Core");
-    assert_eq!(setup["preparation"][0]["needs_administrator"], false);
-    assert!(
-        setup["preparation"][0]["by_hand"]
-            .as_str()
-            .unwrap()
-            .contains("update Code Goblins")
+    assert_eq!(
+        setup["preparation"],
+        json!([{
+            "id": "parts",
+            "title": "Update Herdr Core",
+            "prepares": ["herdr_core"],
+            "needs_administrator": false,
+            "by_hand": null
+        }])
     );
-    assert_eq!(pressed, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(old_step, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(without_token, StatusCode::FORBIDDEN);
+    assert_eq!(unknown_field, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(pressed, StatusCode::OK, "{answer}");
+    assert_eq!(answer["prepared"], json!({"outcome": "installed"}));
+    assert_eq!(answer["preparation"][0]["id"], "open_again", "{answer}");
+    assert_eq!(
+        dependency(&answer, "herdr_core")["installed"],
+        PINNED_VERSION,
+        "the machine check runs again after the press"
+    );
+    assert_eq!(
+        (repeated, &again["prepared"]),
+        (StatusCode::OK, &answer["prepared"])
+    );
+    assert_eq!(fresh, StatusCode::CONFLICT, "{nothing}");
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+    assert_eq!(after["preparation"], answer["preparation"]);
+    assert!(
+        fixture
+            .root
+            .path()
+            .join("parts/herdr-core")
+            .join(PINNED_VERSION)
+            .join("herdr-core")
+            .is_file()
+    );
     assert_eq!(fixture.asked_for_the_password(), "");
 }

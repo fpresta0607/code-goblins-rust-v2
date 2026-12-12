@@ -19,7 +19,7 @@ type SettingsFixtureProps = {
 /** The whole Settings panel on fixture data, with the presses that only change what is shown wired up. */
 export function SettingsFixture({ data, initialSection = null, failures = {}, openAccountId, hasVariables = false, slots }: SettingsFixtureProps) {
   const [section, setSection] = useState(initialSection);
-  const [view, setView] = useState<SettingsView>({ openAccountId: openAccountId ?? null, isMoreAgentsOpen: false, scope: { kind: "all_projects" } });
+  const [view, setView] = useState<SettingsView>({ openAccountId: openAccountId ?? null, isMoreAgentsOpen: false, scope: { kind: "all_projects" }, openArchived: null, isRemovingData: false });
   const [isAutoUpdate, setIsAutoUpdate] = useState(data.isAutoUpdate);
   const [models, setModels] = useState(data.models);
   const actions: SettingsActions = {
@@ -45,6 +45,11 @@ export function SettingsFixture({ data, initialSection = null, failures = {}, op
     onRemoveVariable: noop,
     onSetStorageLimit: noop,
     onClearStorage: noop,
+    onOpenArchived: (ref) => setView((current) => ({ ...current, openArchived: ref })),
+    onMoreArchive: noop,
+    onDeleteArchive: noop,
+    onBackUp: noop,
+    onRemoveDataChange: (isRemoving) => setView((current) => ({ ...current, isRemovingData: isRemoving })),
   };
   const environment: SettingsData["environment"] = hasVariables ? { status: "ready", data: environmentFor(view.scope) } : data.environment;
   return (
