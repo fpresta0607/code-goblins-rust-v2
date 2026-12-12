@@ -2365,7 +2365,11 @@ mod tests {
                 if is_moved {
                     let read = archive.read("task", id).await.unwrap();
                     assert_eq!(read.record["state"], "ready");
-                    assert_eq!(live_rows(&store, id).await["tables"][24]["rows"], json!([]));
+                    let live = live_rows(&store, id).await;
+                    assert_eq!(
+                        archived_table(&live, "autonomous_task_events_v1")["rows"],
+                        json!([])
+                    );
                 } else {
                     assert_eq!(
                         &live_rows(&store, id).await,
@@ -2541,8 +2545,9 @@ mod tests {
             "unheard",
         ] {
             assert_eq!(index_state(&store, id).await, None, "{id}");
+            let live = live_rows(&store, id).await;
             assert_eq!(
-                live_rows(&store, id).await["tables"][24]["rows"]
+                archived_table(&live, "autonomous_task_events_v1")["rows"]
                     .as_array()
                     .map(Vec::len),
                 Some(1)
