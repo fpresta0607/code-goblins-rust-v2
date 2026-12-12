@@ -185,48 +185,38 @@ impl Engine {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let pid = child.id();
+        let deadline = Instant::now() + limit;
         let mut stdout = child.stdout.take()?;
         let (sender, receiver) = mpsc::channel();
-        let output = sender.clone();
         thread::spawn(move || {
             let mut answer = Vec::new();
-            let _ = (&mut stdout)
+            let read = (&mut stdout)
                 .take(MAX_ANSWER_BYTES + 1)
                 .read_to_end(&mut answer);
-            let is_complete = answer.len() as u64 <= MAX_ANSWER_BYTES;
+            let is_complete = read.is_ok() && answer.len() as u64 <= MAX_ANSWER_BYTES;
             let _ = io::copy(&mut stdout, &mut io::sink());
-            let _ = output.send(Finished::Output(is_complete.then_some(answer)));
+            let _ = sender.send(is_complete.then_some(answer));
         });
-        thread::spawn(move || {
-            let _ = sender.send(Finished::Exit(
-                child.wait().ok().and_then(|status| status.code()),
-            ));
-        });
-        let deadline = Instant::now() + limit;
-        let (mut answer, mut exit) = (None, None);
-        while answer.is_none() || exit.is_none() {
-            match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Finished::Output(read)) => answer = Some(read),
-                Ok(Finished::Exit(code)) => exit = Some(code),
-                Err(_) => {
-                    if exit.is_none() {
-                        // SAFETY: the child has not been reaped, so its pid still names it.
-                        unsafe {
-                            libc::kill(pid as libc::pid_t, libc::SIGKILL);
-                        }
-                    }
+        let answer = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some((status.code(), answer.ok()??)),
+                Ok(None) if Instant::now() < deadline => {
+                    thread::park_timeout(
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(10)),
+                    );
+                }
+                Ok(None) => {
+                    child.kill().ok()?;
+                    let _ = child.wait();
                     return None;
                 }
+                Err(_) => return None,
             }
         }
-        Some((exit?, answer??))
     }
-}
-
-enum Finished {
-    Output(Option<Vec<u8>>),
-    Exit(Option<i32>),
 }
 
 fn herdr_missing() -> Problem {
@@ -337,6 +327,20 @@ mod tests {
                 engine_with(name, client).stop_when_quiet(),
                 expected,
                 "{name}"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let abandoned = engine_with(
+                "abandoned",
+                Some("#!/bin/sh\necho $$ > \"$2/pid\"\nexec >&-\nexec tail -f /dev/null\n"),
+            );
+            let result = abandoned.stop_within(Duration::from_secs(1));
+            let pid = fs::read_to_string(abandoned.state.join("pid")).unwrap();
+            assert_eq!(result, Quiet::Unconfirmed);
+            assert!(
+                !std::path::Path::new("/proc").join(pid.trim()).exists(),
+                "the timeout must finish reaping its own client"
             );
         }
         let hung = engine_with("hung", Some("#!/bin/sh\nexec sleep 60\n"));
