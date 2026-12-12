@@ -885,20 +885,7 @@ impl TaskService {
             .chain(request.repairer.iter_mut())
             .chain(request.adversary.iter_mut())
         {
-            ensure!(
-                profile.cwd.canonicalize()? == project.cwd,
-                "task harness template must refer to the registered source project"
-            );
-            profile.cwd = project.cwd.clone();
-            profile.executable = executable_path(&profile.executable, &project.cwd)?;
-            profile.resources.validate()?;
-            ensure!(
-                (-1000..=1000).contains(&profile.priority),
-                "harness priority is out of bounds"
-            );
-            if let Some(bridge) = &mut profile.options.mcp_bridge {
-                bridge.command = executable_path(&bridge.command, &project.cwd)?;
-            }
+            prepare_profile(profile, &project.cwd)?;
         }
         ensure_independent(&request)?;
         for reviewer in [&mut request.reviewer]
@@ -3528,6 +3515,24 @@ fn ensure_independent(request: &CreateTask) -> Result<()> {
             .is_some_and(|adversary| is_same_agent(adversary, &request.reviewer)),
         "the adversary must run on a different harness or model than the reviewer"
     );
+    Ok(())
+}
+
+fn prepare_profile(profile: &mut ChatCreateRequest, source: &Path) -> Result<()> {
+    ensure!(
+        profile.cwd.canonicalize()? == source,
+        "task harness template must refer to the registered source project"
+    );
+    profile.cwd = source.to_owned();
+    profile.executable = executable_path(&profile.executable, source)?;
+    profile.resources.validate()?;
+    ensure!(
+        (-1000..=1000).contains(&profile.priority),
+        "harness priority is out of bounds"
+    );
+    if let Some(bridge) = &mut profile.options.mcp_bridge {
+        bridge.command = executable_path(&bridge.command, source)?;
+    }
     Ok(())
 }
 

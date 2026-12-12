@@ -99,7 +99,7 @@ impl TaskService {
         operation: &str,
         step_id: &str,
         fingerprint: &str,
-        replacement: ChatCreateRequest,
+        mut replacement: ChatCreateRequest,
     ) -> Result<super::TaskRecord> {
         validate_id(operation)?;
         let _guard = self.operations.lock().await;
@@ -135,6 +135,8 @@ impl TaskService {
         else {
             anyhow::bail!("the paused stage has no writer");
         };
+        let project = self.projects.get(&task.record.project_id).await?;
+        super::prepare_profile(&mut replacement, &project.cwd)?;
         ensure!(
             !is_same_agent(previous, &replacement),
             "choose a different agent"
