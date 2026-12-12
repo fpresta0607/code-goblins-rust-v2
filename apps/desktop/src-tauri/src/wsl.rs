@@ -1865,6 +1865,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn an_update_checks_the_running_installation_before_stop_or_report() {
+        for (action, owner, version, expected) in [
+            ("update-engine", "desktop", "2.0.0-3", "update=waiting"),
+            ("update-engine", "desktop", "2.0.0-4", "update=current"),
+            ("update-engine", "desktop", "2.0.0-5", "error="),
+            ("update-engine", "other", "2.0.0-3", "error="),
+            ("update-report", "desktop", "2.0.0-4", "update=reported"),
+            ("update-report", "desktop", "2.0.0-3", "error="),
+            ("update-report", "other", "2.0.0-4", "error="),
+        ] {
+            let text = format!(
+                r#"{}
+locate() {{ engine=found; owner={owner}; binary=client; }}
+timeout() {{
+    case "$3" in
+      --version) echo "goblinsd {version}" ;;
+      --state-dir)
+        case "$5" in
+          stop) [ "$6" = --when-quiet ] && [ "{version}" = "$PREVIOUS" ] ;;
+          internal-update-report) [ "$(cat)" = "$REPORT" ] ;;
+          *) return 1 ;;
+        esac ;;
+      *) return 1 ;;
+    esac
+}}
+EXPECTED=2.0.0-4
+PREVIOUS=2.0.0-3
+REPORT='{{"outcome":"switched"}}'
+ACTION={action}
+main"#,
+                HOST_SCRIPT.trim_end().strip_suffix("main").unwrap()
+            );
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &text])
+                .output()
+                .unwrap();
+            let reply = String::from_utf8(output.stdout).unwrap();
+            assert!(reply.contains(expected), "{reply}");
+            assert_eq!(output.status.success(), expected != "error=");
+            assert!(!reply.contains("outcome"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn quit_checks_ownership_and_asks_the_engine_about_waiting_messages() {
         for (owner, expected) in [("desktop", "quiet=busy"), ("other", "quiet=not-owned")] {
             let script = format!(

@@ -14,6 +14,7 @@ use crate::{
     status::{Checked, Problem, Quiet, Step},
     wsl::{self, Answers, EngineState, Layout, Outcome, Plan, Wsl},
 };
+use goblins_desktop_update::{Event as UpdateEvent, Update, recorded::Recorded, report::Report};
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -22,7 +23,11 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -64,6 +69,7 @@ pub struct Engine {
     reached: Mutex<Option<Target>>,
     /// A shipped version that failed to start and was rolled back in this run.
     rolled_back: Mutex<Option<String>>,
+    watching: AtomicBool,
 }
 
 /// A Windows program by its full path, so nothing else on the search path can stand in.
@@ -433,6 +439,7 @@ impl Engine {
             plan_lines: Mutex::new(Vec::new()),
             reached: Mutex::new(None),
             rolled_back: Mutex::new(None),
+            watching: AtomicBool::new(false),
         })
     }
 
@@ -752,6 +759,111 @@ cwd = next(item["cwd"] for item in listed["projects"] if item["id"] == project_i
         })
     }
 
+    pub fn reconcile_update(
+        self: &Arc<Self>,
+        recorded: &Recorded,
+        refresh: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
+        let current = recorded.update()?;
+        if matches!(current, Update::Idle { .. }) {
+            return Ok(());
+        }
+        let target = self
+            .reached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or("No verified Ubuntu engine")?;
+        let shell = recorded.shell();
+        let previous = match &current {
+            Update::Pending {
+                upgrade,
+                preparing: goblins_desktop_update::Preparing::Engine,
+            }
+            | Update::WaitingForQuiet { upgrade }
+            | Update::Switching { upgrade }
+                if upgrade.to() == shell =>
+            {
+                Some(upgrade)
+            }
+            _ => None,
+        };
+        let mut outcome = current.clone();
+        if let Some(upgrade) = previous {
+            let previous = upgrade.from();
+            if self
+                .rolled_back
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+            {
+                outcome = recorded.set(Update::Returned {
+                    upgrade: upgrade.clone(),
+                    reason: "The new engine exited before it answered".into(),
+                })?;
+            } else {
+                let answer = self
+                    .host(
+                        &target,
+                        "update-engine",
+                        &[
+                            ("EXPECTED", &shell.to_string()),
+                            ("PREVIOUS", &previous.to_string()),
+                        ],
+                        QUIET_STOP,
+                    )
+                    .map_err(|why| {
+                        why.unwrap_or_else(|| "The engine did not confirm its version".into())
+                    })?;
+                match answer.get("update").map(String::as_str) {
+                    Some("current") => outcome = recorded.mark_engine_answered()?,
+                    Some("waiting") => {
+                        recorded.apply(UpdateEvent::Probed)?;
+                        if !self.watching.swap(true, Ordering::AcqRel) {
+                            let engine = self.clone();
+                            thread::spawn(move || {
+                                loop {
+                                    match engine.state(&target, ANSWER) {
+                                        Ok(EngineState::Running { is_ours: true, .. }) => {
+                                            thread::park_timeout(Duration::from_secs(2))
+                                        }
+                                        Ok(EngineState::Stopped) => {
+                                            refresh();
+                                            break;
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                                engine.watching.store(false, Ordering::Release);
+                            });
+                        }
+                        return Ok(());
+                    }
+                    _ => return Err("The engine update was not confirmed".into()),
+                }
+            }
+        }
+        if let Some(report) = Report::of(&outcome, shell) {
+            let answer = self
+                .host(
+                    &target,
+                    "update-report",
+                    &[
+                        ("EXPECTED", &outcome.selected().to_string()),
+                        ("REPORT", &report.body()),
+                    ],
+                    ANSWER,
+                )
+                .map_err(|why| {
+                    why.unwrap_or_else(|| "The engine did not accept the update record".into())
+                })?;
+            if answer.get("update").is_none_or(|value| value != "reported") {
+                return Err("The update report was not confirmed".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn work(&self) -> Checked {
         let Some(target) = self
             .reached
@@ -833,6 +945,7 @@ mod live {
             plan_lines: Mutex::new(Vec::new()),
             reached: Mutex::new(None),
             rolled_back: Mutex::new(None),
+            watching: AtomicBool::new(false),
         }
     }
 

@@ -201,6 +201,26 @@ work() {
   echo "work=unconfirmed"
 }
 
+update_engine() {
+  locate
+  [ "$engine" = found ] && [ "$owner" = desktop ] || fail "the installed engine could not be identified"
+  version=$(timeout 10 "$binary" --version 2>/dev/null </dev/null) || fail "the installed version did not answer"
+  if [ "$ACTION" = update-report ]; then
+    [ "$version" = "goblinsd $EXPECTED" ] || fail "the engine version changed"
+    printf '%s' "$REPORT" | timeout 10 "$binary" --state-dir "$state" internal-update-report >/dev/null 2>&1 ||
+      fail "the engine did not accept the update record"
+    echo "update=reported"
+  elif [ "$version" = "goblinsd $EXPECTED" ]; then
+    echo "update=current"
+  elif [ -n "$PREVIOUS" ] && [ "$version" = "goblinsd $PREVIOUS" ]; then
+    timeout 40 "$binary" --state-dir "$state" stop --when-quiet >/dev/null 2>&1 </dev/null ||
+      fail "the previous engine did not accept the quiet stop"
+    echo "update=waiting"
+  else
+    fail "the installed engine has an unexpected version"
+  fi
+}
+
 quiet_stop() {
   locate
   if [ "$engine" = stopped ]; then
@@ -248,6 +268,7 @@ main() {
     herdr) place_herdr ;;
     rollback) rollback ;;
     start) start ;;
+    update-engine|update-report) update_engine ;;
     stop) quiet_stop ;;
     quiet-stop) quiet_stop ;;
     work) work ;;

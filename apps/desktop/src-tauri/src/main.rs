@@ -322,7 +322,14 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
     );
     #[cfg(windows)]
     if result.is_ok() {
-        app_update::engine_answered(app);
+        let again = app.clone();
+        let updates = app.state::<app_update::AppUpdate>();
+        if let Err(problem) = shell
+            .engine
+            .reconcile_update(&updates.recorded, move || refresh(&again, false))
+        {
+            eprintln!("app update: {problem}");
+        }
     }
     #[cfg(unix)]
     if result.is_ok() {

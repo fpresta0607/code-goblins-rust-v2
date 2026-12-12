@@ -55,6 +55,8 @@ enum Command {
     InternalAgentLogin { descriptor: PathBuf },
     #[command(hide = true)]
     InternalOpenLink { link: String },
+    #[command(hide = true)]
+    InternalUpdateReport,
     #[command(hide = true, name = "internal-browser-relay")]
     InternalBrowserRelay,
     /// Serve project-scoped MCP over stdio using a private bridge descriptor.
@@ -607,6 +609,20 @@ async fn run() -> Result<()> {
         } => show(
             state_commands::uninstall(state_dir, install_dir, remove_data, backup, confirm).await?,
         )?,
+        Command::InternalUpdateReport => {
+            use std::io::Read;
+
+            let report: goblins_core::updates::AppReport =
+                serde_json::from_reader(std::io::stdin().take(8192))?;
+            report.check(env!("CARGO_PKG_VERSION"))?;
+            call(
+                &state_dir,
+                "POST",
+                "/v2/updates/app/report",
+                Some(serde_json::to_value(report)?),
+            )
+            .await?;
+        }
         Command::Stop { if_quiet: true, .. } => stop_if_quiet(&state_dir).await?,
         Command::Stop { when_quiet, .. } => {
             ensure!(when_quiet, "choose --when-quiet or --if-quiet");

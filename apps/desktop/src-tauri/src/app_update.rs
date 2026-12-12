@@ -79,15 +79,6 @@ pub fn press(app: &AppHandle) {
     });
 }
 
-#[cfg(windows)]
-pub fn engine_answered(app: &AppHandle) {
-    if let Some(update) = app.try_state::<AppUpdate>()
-        && let Err(problem) = update.recorded.mark_engine_answered()
-    {
-        eprintln!("app update: {problem}");
-    }
-}
-
 fn refuse(recorded: &Recorded, event: Event, line: String) -> String {
     match recorded.apply(event).and_then(|_| recorded.tidy()) {
         Ok(()) => line,
