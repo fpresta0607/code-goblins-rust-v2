@@ -182,7 +182,22 @@ async fn drafts_and_the_tile_layout_survive_an_engine_restart_on_a_new_port() {
     let root = root();
     let first = Engine::start(root.path()).await;
     let drafts = json!([["ceo", "half a thought"]]).to_string();
-    let layout = json!({"tiles": ["ceo", "git"]}).to_string();
+    let layout = json!({
+        "root": {
+            "type": "tile",
+            "tile": {
+                "id": "report",
+                "content": {
+                    "kind": "artifact",
+                    "chatId": "ceo",
+                    "turnId": "release",
+                    "blockId": "release:2:1"
+                }
+            }
+        },
+        "maximizedId": "report"
+    })
+    .to_string();
     for (key, value) in [("goblins-drafts", &drafts), ("goblins-tiles", &layout)] {
         let (kept, body) = first
             .call(

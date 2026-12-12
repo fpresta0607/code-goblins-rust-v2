@@ -246,6 +246,13 @@ try {
   await chat.getByRole("button", { name: "Open Suite time", exact: true }).click();
   await chat.getByRole("button", { name: "Open Suite times", exact: true }).click();
   await expect(artifact).toHaveCount(2);
+  const layoutKey = "goblins-tiles";
+  const tileIds = await artifact.evaluateAll((tiles) => tiles.map((tile) => tile.dataset.tileId));
+  await expect.poll(() => JSON.parse(fixture.uiState.get(layoutKey) ?? "{}").root?.children?.map(({ tile }) => tile.id), {
+    message: "the engine has acknowledged both artifact references before reload",
+  }).toEqual(tileIds);
+  const saved = fixture.uiVersions.get(layoutKey);
+  await page.evaluate((key) => localStorage.removeItem(key), layoutKey);
   const turn = ceo.turns[0];
   const journal = fixture.turnEvents.get(turn.id);
   const later = journal.splice(1);
@@ -284,6 +291,33 @@ try {
     if (output) await page.screenshot({ path: path.join(output, `artifact-pair-${theme}-narrow-${engine}.png`) });
   }
   await setTheme("night");
+  const restarted = fixtureFor("artifacts");
+  restarted.uiState.set(layoutKey, saved.value);
+  restarted.uiVersions.set(layoutKey, saved);
+  const fresh = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", reducedMotion: "reduce" });
+  fresh.on("pageerror", (error) => errors.push(error.message));
+  await restarted.install(fresh);
+  await fresh.goto(origin);
+  const restored = fresh.locator('[data-feature="artifact"]');
+  await expect(restored.getByRole("img", { name: "Suite time, s", exact: true })).toBeVisible();
+  await expect(restored.getByRole("table", { name: "Suite times", exact: true })).toContainText("12 s");
+  assert.deepEqual(await restored.evaluateAll((tiles) => tiles.map((tile) => tile.dataset.tileId)), tileIds);
+  assert.equal(restarted.uiVersions.get(layoutKey), saved, "hydration does not overwrite the engine layout");
+  await restored.first().getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect.poll(() => restarted.uiVersions.get(layoutKey)?.base, { message: "the first edit uses the restored revision" }).toBe(saved.writer + ":" + saved.sequence);
+
+  const stale = JSON.parse(saved.value);
+  stale.root.children[0].tile.content.chatId = "unknown-chat";
+  stale.root.children[1].tile.content.turnId = "unknown-turn";
+  const changed = { ...saved, value: JSON.stringify(stale), sequence: saved.sequence + 1 };
+  restarted.uiState.set(layoutKey, changed.value);
+  restarted.uiVersions.set(layoutKey, changed);
+  await fresh.reload();
+  await expect(restored.getByText("Artifact unavailable", { exact: true })).toHaveCount(2);
+  await expect(restored.locator("table, [role=img]")).toHaveCount(0);
+  assert.deepEqual(restarted.reads.filter(({ path }) => path.includes("/unknown-chat/") || path.includes("/unknown-turn/")), []);
+  await fresh.context().close();
+
   fixture.turnEvents.set(turn.id, []);
   await page.reload();
   await expect(artifact.getByText("Artifact unavailable", { exact: true }), "an empty, drained journal has no artifact").toHaveCount(2);
