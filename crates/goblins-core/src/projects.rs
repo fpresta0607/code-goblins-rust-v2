@@ -44,9 +44,12 @@ pub(crate) const SCHEMA: Schema = Schema {
               UPDATE context_entries_v1 SET author='agent' WHERE id GLOB 'agent-*';
               CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_task_v1 ON context_entries_v1(project_id,task_id) WHERE author='agent' AND task_id IS NOT NULL;
               CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_chat_v1 ON context_entries_v1(project_id,chat_id) WHERE author='agent' AND task_id IS NULL AND chat_id IS NOT NULL;",
+        "ALTER TABLE project_notes_v1 ADD COLUMN end_line INTEGER CHECK(end_line BETWEEN line AND line+199);",
     ],
 };
 
+const MAX_NOTE_LINES: u32 = 200;
+const MAX_NOTE_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_NOTES: usize = 64;
 pub const MAX_CEO_NOTES: usize = 16;
 const NAMED_FOR_MERGING: usize = 5;
@@ -374,6 +377,8 @@ pub struct AddNote {
     pub operation_id: String,
     pub path: String,
     pub line: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
     pub head: Option<String>,
     pub text: String,
 }
@@ -382,6 +387,8 @@ pub struct ProjectNote {
     pub id: String,
     pub path: String,
     pub line: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
     pub text: String,
     pub head: Option<String>,
     pub created_at_ms: i64,
@@ -693,6 +700,7 @@ fn note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectNote> {
         id: row.get(0)?,
         path: row.get(1)?,
         line: row.get(2)?,
+        end_line: row.get(6)?,
         text: row.get(3)?,
         head: row.get(4)?,
         created_at_ms: row.get(5)?,
@@ -1313,36 +1321,8 @@ impl ProjectService {
         let relative = relative.to_owned();
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
-            let mut root_options = std::fs::OpenOptions::new();
-            root_options.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
-            }
-            let root = root_options
-                .open(&project.cwd)
-                .context("open registered project root")?;
-            ensure!(
-                root.metadata()?.is_dir(),
-                "project root must be a directory"
-            );
-            let directory = cap_std::fs::Dir::from_std_file(root);
-            let mut options = cap_std::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            {
-                use cap_std::fs::OpenOptionsExt;
-                // Opening a FIFO must not block before we can reject its type.
-                options.custom_flags(libc::O_NONBLOCK);
-            }
-            // Directory capabilities keep symlink resolution beneath this root,
-            // including when another process changes a path during the open.
-            let mut file = directory
-                .open_with(&relative, &options)
-                .context("file must stay inside the selected project")?;
+            let mut file = open_project_file(&project.cwd, &relative)?;
             let metadata = file.metadata()?;
-            ensure!(metadata.is_file(), "only regular project files can be read");
             ensure!(
                 metadata.len() <= limit as u64,
                 "file exceeds the preview size limit"
@@ -1530,7 +1510,7 @@ impl ProjectService {
         Ok(History { commits, truncated })
     }
 
-    pub async fn commit_diff(&self, id: &str, commit: &str) -> Result<CommitDiff> {
+    async fn history_commit(&self, id: &str, commit: &str) -> Result<(Repo, String)> {
         ensure!(
             is_commit_id(commit),
             "a commit is named by 7 to 64 lowercase hexadecimal digits"
@@ -1559,6 +1539,25 @@ impl ProjectService {
             .status
             == 0;
         ensure!(is_ancestor, "that commit is not in the project's history");
+        Ok((repo, full))
+    }
+
+    pub async fn commit_file(&self, id: &str, commit: &str, path: &str) -> Result<String> {
+        validate_relative(path, false)?;
+        let (repo, full) = self.history_commit(id, commit).await?;
+        let content = git_read(
+            &repo,
+            &["cat-file", "blob", &format!("{full}:{path}")],
+            MAX_TEXT,
+        )
+        .await?
+        .checked()?;
+        ensure!(!content.contains(&0), "file is binary");
+        String::from_utf8(content).context("file is not UTF-8 text")
+    }
+
+    pub async fn commit_diff(&self, id: &str, commit: &str) -> Result<CommitDiff> {
+        let (repo, full) = self.history_commit(id, commit).await?;
         let commit = read_commits(&repo, &["-1", &full])
             .await?
             .0
@@ -1623,7 +1622,7 @@ impl ProjectService {
             .store
             .call(move |db, _| {
                 let mut statement = db.prepare(
-                    "SELECT id,path,line,text,head,created_at_ms FROM project_notes_v1 WHERE project_id=?1 AND head IS ?2 ORDER BY seq LIMIT ?3",
+                    "SELECT id,path,line,text,head,created_at_ms,end_line FROM project_notes_v1 WHERE project_id=?1 AND head IS ?2 ORDER BY seq LIMIT ?3",
                 )?;
                 Ok(statement
                     .query_map(
@@ -1644,11 +1643,39 @@ impl ProjectService {
         );
         bounded_text(&request.text, MAX_NOTE_BYTES, false)?;
         ensure!(request.line >= 1, "a note's line counts from 1");
+        let end = request.end_line.unwrap_or(request.line);
+        ensure!(end >= request.line, "a note must end at or after its start");
+        ensure!(
+            end - request.line < MAX_NOTE_LINES,
+            "a note can cover at most {MAX_NOTE_LINES} lines"
+        );
         ensure!(
             request.head.as_deref().is_none_or(is_commit_id),
             "a note's head is a commit id"
         );
         let project = self.get(id).await?;
+        let cwd = project.cwd.clone();
+        let path = request.path.clone();
+        let is_in_file = tokio::task::spawn_blocking(move || -> Result<bool> {
+            use std::io::{BufRead, BufReader, Read};
+            let file = open_project_file(&cwd, &path)?;
+            let mut reader = BufReader::new(file.take(MAX_NOTE_SCAN_BYTES));
+            for _ in 1..end {
+                if reader.skip_until(b'\n')? == 0 {
+                    break;
+                }
+            }
+            if !reader.fill_buf()?.is_empty() {
+                return Ok(true);
+            }
+            let limited = reader.into_inner();
+            ensure!(
+                limited.limit() > 0 || limited.get_ref().metadata()?.len() <= MAX_NOTE_SCAN_BYTES,
+                "a note must stay within the first 64 MiB of the file"
+            );
+            Ok(false)
+        })
+        .await?;
         let head = self.head(&project.cwd).await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let project_id = id.to_owned();
@@ -1658,21 +1685,9 @@ impl ProjectService {
                 let tx = db.transaction()?;
                 let recorded = tx
                     .query_row(
-                        "SELECT digest,id,path,line,text,head,created_at_ms FROM project_notes_v1 WHERE project_id=?1 AND id=?2",
+                        "SELECT id,path,line,text,head,created_at_ms,end_line,digest FROM project_notes_v1 WHERE project_id=?1 AND id=?2",
                         params![project_id, request.operation_id],
-                        |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                ProjectNote {
-                                    id: row.get(1)?,
-                                    path: row.get(2)?,
-                                    line: row.get(3)?,
-                                    text: row.get(4)?,
-                                    head: row.get(5)?,
-                                    created_at_ms: row.get(6)?,
-                                },
-                            ))
-                        },
+                        |row| Ok((row.get::<_, String>(7)?, note_row(row)?)),
                     )
                     .optional()?;
                 if let Some((recorded_digest, note)) = recorded {
@@ -1689,6 +1704,11 @@ impl ProjectService {
                             .into(),
                     ));
                 }
+                if !is_in_file.map_err(|error| StateError::InvalidInput(error.to_string()))? {
+                    return Err(StateError::InvalidInput(
+                        "a note must stay inside the file".into(),
+                    ));
+                }
                 let held: i64 = tx.query_row(
                     "SELECT count(*) FROM project_notes_v1 WHERE project_id=?1 AND head IS ?2",
                     params![project_id, head],
@@ -1703,12 +1723,13 @@ impl ProjectService {
                     id: request.operation_id,
                     path: request.path,
                     line: request.line,
+                    end_line: request.end_line,
                     text: request.text,
                     head,
                     created_at_ms: clock.now_ms(),
                 };
                 tx.execute(
-                    "INSERT INTO project_notes_v1(project_id,id,digest,path,line,head,text,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    "INSERT INTO project_notes_v1(project_id,id,digest,path,line,head,text,created_at_ms,end_line) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                     params![
                         project_id,
                         note.id,
@@ -1717,7 +1738,8 @@ impl ProjectService {
                         note.line,
                         note.head,
                         note.text,
-                        note.created_at_ms
+                        note.created_at_ms,
+                        note.end_line
                     ],
                 )?;
                 tx.commit()?;
@@ -2378,7 +2400,44 @@ pub(crate) fn bounded_text(value: &str, max: usize, allow_empty: bool) -> Result
     );
     Ok(())
 }
-fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
+
+fn open_project_file(cwd: &Path, relative: &str) -> Result<cap_std::fs::File> {
+    let mut root_options = std::fs::OpenOptions::new();
+    root_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let root = root_options
+        .open(cwd)
+        .context("open registered project root")?;
+    ensure!(
+        root.metadata()?.is_dir(),
+        "project root must be a directory"
+    );
+    let directory = cap_std::fs::Dir::from_std_file(root);
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        // Opening a FIFO must not block before we can reject its type.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    // Directory capabilities keep symlink resolution beneath this root,
+    // including when another process changes a path during the open.
+    let file = directory
+        .open_with(relative, &options)
+        .context("file must stay inside the selected project")?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "only regular project files can be read"
+    );
+    Ok(file)
+}
+
+pub(crate) fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
     bounded_text(value, 4096, allow_empty)?;
     ensure!(
         !Path::new(value).is_absolute()

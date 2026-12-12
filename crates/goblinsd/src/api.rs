@@ -176,6 +176,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/changes", get(changes))
         .route("/v2/projects/{id}/history", get(history))
         .route("/v2/projects/{id}/history/{commit}", get(commit_diff))
+        .route("/v2/projects/{id}/history/{commit}/file", get(commit_file))
         .route(
             "/v2/projects/{id}/notes",
             get(project_notes).post(add_project_note),
@@ -1047,8 +1048,17 @@ async fn orchestration_stream(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
 }
 
-async fn questions(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"questions": c.app.questions.cards().await?})))
+async fn questions(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let mut questions = c.app.questions.cards().await?;
+    if client != Client::Desktop {
+        for card in &mut questions {
+            card.can_attach = false;
+        }
+    }
+    Ok(Json(json!({"questions": questions})))
 }
 async fn ask_question(
     State(c): State<Control>,
@@ -1062,9 +1072,13 @@ async fn answer_question(
     State(c): State<Control>,
     Path((project, id)): Path<(String, String)>,
     Extension(client): Extension<Client>,
-    Json(answer): Json<goblins_core::questions::Answer>,
+    Json(answer): Json<goblins_core::questions::Response>,
 ) -> ApiResult<Json<Value>> {
-    let decided_by = c.app.questions.answer(project, id, answer, client).await?;
+    let decided_by = c
+        .app
+        .questions
+        .respond(&c.app.chats, project, id, answer, client)
+        .await?;
     Ok(Json(json!({"recorded":true,"decided_by":decided_by})))
 }
 
@@ -1156,6 +1170,15 @@ async fn commit_diff(
     Ok(Json(serde_json::to_value(
         c.app.projects.commit_diff(&id, &commit).await?,
     )?))
+}
+async fn commit_file(
+    State(c): State<Control>,
+    Path((id, commit)): Path<(String, String)>,
+    Query(q): Query<FileQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"content":c.app.projects.commit_file(&id, &commit, &q.path).await?}),
+    ))
 }
 async fn project_notes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"notes": c.app.projects.notes(&id).await?})))

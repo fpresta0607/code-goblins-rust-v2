@@ -439,6 +439,16 @@ async fn an_installed_agent_lists_its_adapter_update_and_never_reads_as_current_
     fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
     let (status, offered) = fixture.get("/v2/updates").await;
 
+    let (_, cards) = fixture.get("/v2/cards").await;
+    let updates = cards["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|card| card["kind"] == "update_ready")
+        .collect::<Vec<_>>();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["version"], "1.1.0");
+    assert_eq!(fixture.get("/v2/cards").await.1, cards);
     assert_eq!(current["updates"], json!([]), "{current}");
     assert_eq!(
         parts(&current, "agent", "fixture-agent"),
@@ -484,6 +494,27 @@ async fn an_update_the_automatic_pass_refused_shows_on_its_row_with_the_reason()
         report["updates"][0]["reason"],
         "Not updated by itself: the new version did not pass its check"
     );
+}
+
+#[tokio::test]
+async fn a_failed_card_refresh_does_not_undo_a_successful_update() {
+    let fixture = Fixture::installed("agent-ready").await;
+    fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+    fixture
+        .state_database()
+        .execute("DROP TABLE ready_updates_v1", [])
+        .unwrap();
+
+    let (status, reply) = fixture
+        .post(
+            "/v2/updates/agent/fixture-agent/apply",
+            json!({"operation_id":"press-2"}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["is_adapter_current"], true);
+    assert_eq!(reply["update"]["installed_version"], "1.1.0");
 }
 
 #[tokio::test]
