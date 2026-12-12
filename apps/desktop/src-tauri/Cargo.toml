@@ -14,7 +14,15 @@ description = "Thin native client for the local Code Goblins controller"
 tauri-build = "=2.8.0"
 
 [dependencies]
-tauri = { version = "=2.13.0", features = ["tray-icon"] }
+# GTK handles our X11 windows. Tao's optional raw key thread can outlive XFreeThreads.
+tauri = { version = "=2.13.0", default-features = false, features = [
+  "wry",
+  "compression",
+  "common-controls-v6",
+  "dynamic-acl",
+  "dbus",
+  "tray-icon",
+] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.156"
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking"] }
@@ -49,7 +57,7 @@ windows-sys = { version = "=0.61.2", features = [
 
 [dev-dependencies]
 tempfile = "=3.27.0"
-tauri = { version = "=2.13.0", features = ["tray-icon", "test"] }
+tauri = { version = "=2.13.0", default-features = false, features = ["test"] }
 
 [profile.release]
 strip = true

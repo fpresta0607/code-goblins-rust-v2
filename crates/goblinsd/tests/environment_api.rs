@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -184,9 +186,7 @@ impl Fixture {
             1,
         );
         for (name, source) in [("hc", script(PEER)), ("npm", npm)] {
-            fs::write(path("tools").join(name), source).unwrap();
-            fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
-                .unwrap();
+            support::write_executable(&path("tools").join(name), source, "700");
         }
         fs::create_dir(path("project")).unwrap();
         let agent = json!({

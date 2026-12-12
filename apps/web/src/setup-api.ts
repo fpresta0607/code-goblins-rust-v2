@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { ApiError, createRequester } from "./client.ts";
 
 const id = z.string().min(1);
@@ -17,15 +18,15 @@ export type SetupDependency = z.infer<typeof dependencySchema>;
 const stepSchema = z.object({
   id,
   title: z.string().min(1),
-  prepares: z.array(id),
+  prepares: boundedArray(id, 64),
   needs_administrator: z.boolean(),
   by_hand: z.string().min(1).nullable(),
 });
 export type SetupStep = z.infer<typeof stepSchema>;
 
 export const setupReportSchema = z.object({
-  dependencies: z.array(dependencySchema),
-  preparation: z.array(stepSchema),
+  dependencies: boundedArray(dependencySchema, 64),
+  preparation: boundedArray(stepSchema, 64),
 });
 export type SetupReport = z.infer<typeof setupReportSchema>;
 
