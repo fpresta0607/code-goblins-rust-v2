@@ -231,7 +231,7 @@ const box = async (locator) => locator.boundingBox();
 try {
   await page.goto(origin);
   await page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
-  await crew.getByRole("button", { name: /^Login timeout fix/ }).waitFor();
+  await expect(crew.getByRole("button", { name: /^Login timeout fix,/ })).toHaveCount(3);
   if (output) {
     await mkdir(output, { recursive: true });
     for (const theme of ["night", "light"]) {

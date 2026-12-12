@@ -29,7 +29,6 @@ export function CrewTile({ tileId }: { tileId: string }) {
             label="Crew"
             isPhone={isPhone}
             squares={squares.map(({ member, face, step }) => {
-              const { chatId, questId } = member;
               const portrait = <Goblin persona={member.persona} state={member.state} size="lg" />;
               return {
                 id: member.id,
@@ -40,7 +39,7 @@ export function CrewTile({ tileId }: { tileId: string }) {
                 step,
                 label: crewLabel(member),
                 face: face && (face.kind === "picture" ? <SquarePicture picture={face.picture} alt={member.title} fallback={portrait} /> : <CrewFace face={face} />),
-                onOpen: () => (chatId !== null ? openGoblin(chatId) : tiles.open({ kind: "quests", questId })),
+                onOpen: () => openGoblin(member.chatId),
               };
             })}
           />
