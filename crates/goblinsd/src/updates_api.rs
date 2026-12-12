@@ -11,7 +11,10 @@ use goblins_core::{
     herdr::{HerdrError, PINNED_VERSION},
     owner_cards::record_updates,
     state::now_ms,
-    updates::{self, AutomaticPass, Kind, Sources, TerminalService, UpdatesReport},
+    updates::{
+        self, AppReport, AppReportRefused, AutomaticPass, Kind, Sources, TerminalService,
+        UpdatesReport,
+    },
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -21,6 +24,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/updates", get(report))
         .route("/v2/updates/apply", post(apply_all))
         .route("/v2/updates/{kind}/{id}/apply", post(apply))
+        .route("/v2/updates/app/report", post(app_report))
 }
 
 #[derive(Deserialize)]
@@ -128,8 +132,24 @@ pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass>
 async fn report(State(c): State<Control>) -> ApiResult<Json<UpdatesReport>> {
     let mut report = check(&c).await?;
     c.app.automatic_refusals.note(&mut report);
+    c.app.last_app_update.note(&mut report);
     record_updates(&c.sessions.store, &report).await?;
     Ok(Json(report))
+}
+
+async fn app_report(State(c): State<Control>, Json(record): Json<AppReport>) -> Response {
+    match record.check(env!("CARGO_PKG_VERSION")) {
+        Ok(()) => {
+            c.app.last_app_update.record(record.clone());
+            Json(json!({ "recorded": record })).into_response()
+        }
+        Err(refusal @ AppReportRefused::Invalid(_)) => {
+            refused(StatusCode::UNPROCESSABLE_ENTITY, refusal.to_string())
+        }
+        Err(refusal @ AppReportRefused::OtherEngine(_)) => {
+            refused(StatusCode::CONFLICT, refusal.to_string())
+        }
+    }
 }
 
 async fn apply_all(
