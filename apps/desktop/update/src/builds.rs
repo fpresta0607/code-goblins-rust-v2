@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn the_kept_shell_engine_and_web_files_survive_replacement_together() {
         let folder = TempDir::new().unwrap();
-        let bundled = runtime(&folder, "old engine");
+        let bundled = runtime(folder.path(), "old engine");
         let executable = folder.path().join("desktop");
         fs::write(&executable, "old shell").unwrap();
         let builds = Builds::new(folder.path().join("updates"));
