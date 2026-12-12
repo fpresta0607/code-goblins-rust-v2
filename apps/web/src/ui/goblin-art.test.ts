@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GOBLIN_STATES, PERSONAS, PORTRAIT_ANCHORS, animationKey, playsLoop, portraitKey, portraitPlacement, resolvePersona, stateMarkKind } from "./goblin-art.ts";
+import { readFileSync } from "node:fs";
+import { DONE_LOOP_MS, GOBLIN_STATES, PERSONAS, PORTRAIT_ANCHORS, animationKey, playsLoop, portraitKey, portraitPlacement, resolvePersona, stateMarkKind } from "./goblin-art.ts";
 
 test("resolvePersona keeps every roster persona", () => {
   for (const persona of PERSONAS) assert.equal(resolvePersona(persona), persona);
@@ -37,15 +38,28 @@ test("an unknown role is framed exactly as the neutral goblin", () => {
   assert.deepEqual(portraitPlacement("wizard"), portraitPlacement("general"));
 });
 
-test("playsLoop rests idle and done unless the goblin is live", () => {
+test("only ordinary idle portraits start at rest", () => {
   assert.equal(playsLoop("idle", false), false);
-  assert.equal(playsLoop("done", false), false);
   assert.equal(playsLoop("idle", true), true);
 });
 
 test("playsLoop plays every other state", () => {
-  for (const state of GOBLIN_STATES.filter((entry) => entry !== "idle" && entry !== "done")) {
+  for (const state of GOBLIN_STATES.filter((entry) => entry !== "idle")) {
     assert.equal(playsLoop(state, false), true, state);
+  }
+});
+
+test("the done duration matches one complete eight-frame WebP for every persona", () => {
+  for (const persona of PERSONAS) {
+    const image = readFileSync(new URL(animationKey(persona, "done"), import.meta.url));
+    const durations = [];
+    for (let offset = 12; offset < image.length; ) {
+      const size = image.readUInt32LE(offset + 4);
+      if (image.toString("ascii", offset, offset + 4) === "ANMF") durations.push(image.readUIntLE(offset + 20, 3));
+      offset += 8 + size + (size % 2);
+    }
+    assert.equal(durations.length, 8, persona);
+    assert.equal(durations.reduce((sum, duration) => sum + duration, 0), DONE_LOOP_MS, persona);
   }
 });
 

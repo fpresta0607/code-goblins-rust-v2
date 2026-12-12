@@ -24,6 +24,15 @@ export function askedLine(decision: Decision): string {
       return `Plan: ${decision.proposal.title}`;
     case "decision-model":
       return "Decision model change";
+    case "event": {
+      const { card } = decision;
+      switch (card.kind) {
+        case "review": return `Review: ${card.title}`;
+        case "shipped": return `Shipped: ${card.title}`;
+        case "update_ready": return `Update ready: ${card.name}`;
+        case "ceo_stopped": return "CEO stopped";
+      }
+    }
     case "landing":
       return `Landing: ${entryTitle(decision.landing.entry)}`;
     case "sign-in":
@@ -50,16 +59,24 @@ export function speakerOf(askedBy: Asker, sources: CrewSources): { persona: stri
   return member ? { persona: member.persona, name: nameOrRole(member) } : { persona: "general", name: "Goblin" };
 }
 
-/** Who a card is from and what it wants, from what the controller reports.
- * A question carries no asker, so it is named for its project and wears the neutral goblin. */
+/** Who a card is from and what it wants, from what the controller reports. */
 export function summarizeDecision(decision: Decision, sources: CrewSources): DecisionSummary {
   switch (decision.kind) {
     case "permission": {
       const member = memberForChat(decision.permission.chat_id, sources);
       return { persona: member?.persona ?? "general", title: member?.title ?? "Goblin", detail: "Asks to run a tool" };
     }
-    case "question":
-      return { persona: "general", title: projectTitle(decision.question.project_id, sources), detail: "Needs your call" };
+    case "question": {
+      const member = decision.question.chat_id && memberForChat(decision.question.chat_id, sources);
+      return { persona: member ? member.persona : "general", title: member ? nameOrRole(member) : projectTitle(decision.question.project_id, sources), detail: "Needs your call" };
+    }
+    case "event": {
+      const { card } = decision;
+      if (card.kind === "ceo_stopped") return { persona: "ceo", title: "CEO", detail: "CEO stopped" };
+      if (card.kind === "update_ready") return { persona: "general", title: card.name, detail: "Update ready" };
+      const task = sources.tasks.find((item) => item.id === card.task_id);
+      return { persona: task ? questMember(task, sources).persona : "general", title: card.title, detail: card.kind === "review" ? "Ready for review" : "Quest shipped" };
+    }
     case "approval":
       return { persona: "general", title: projectTitle(decision.approval.project_id, sources), detail: "Asks to run a tool" };
     case "plan":

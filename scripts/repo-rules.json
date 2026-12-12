@@ -69,7 +69,7 @@
     "apps/web/src/shell/crew-model.ts": 3,
     "apps/web/src/shell/crew-sidebar.tsx": 1,
     "apps/web/src/shell/decision-alert.tsx": 1,
-    "apps/web/src/shell/decision-copy.ts": 2,
+    "apps/web/src/shell/decision-copy.ts": 1,
     "apps/web/src/shell/goblin-tile.tsx": 1,
     "apps/web/src/shell/home-composer.tsx": 1,
     "apps/web/src/shell/home-stage.tsx": 1,
