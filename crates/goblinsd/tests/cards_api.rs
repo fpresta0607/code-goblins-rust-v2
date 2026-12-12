@@ -454,3 +454,74 @@ async fn a_reason_with_marks_stacked_over_one_letter_raises_no_card() {
     assert!(accented.is_ok(), "{accented:?}");
     assert_eq!(f.cards().await.len(), 1);
 }
+
+#[tokio::test]
+async fn a_review_tracks_the_exact_waiting_head_and_only_a_landed_quest_is_shipped() {
+    let f = Fixture::new().await;
+    let db = Connection::open(f.root.path().join("state/state.sqlite3")).unwrap();
+    let head = "a".repeat(40);
+    let entry =
+        json!({"title":"Login fix","head":head,"gate_id":"receipt","reason":"Critical change"});
+    db.execute(
+        "INSERT INTO merge_train_v1 VALUES('train','project',1,'login','awaiting_owner',?1)",
+        [entry.to_string()],
+    )
+    .unwrap();
+    let cards = f.cards().await;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["kind"], "review");
+    assert_eq!(cards[0]["head"], head);
+    assert_eq!(cards, f.cards().await);
+    let digest = goblins_core::rules::critical_merge_digest("project", "login", "receipt", &head);
+    assert_eq!(cards[0]["sha256"], digest);
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/projects/project/rules/decisions",
+            Some(json!({"sha256":digest})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(f.cards().await.is_empty());
+    db.execute("UPDATE merge_train_v1 SET state='requested'", [])
+        .unwrap();
+    assert!(f.cards().await.is_empty());
+    db.execute("UPDATE merge_train_v1 SET state='landed'", [])
+        .unwrap();
+    let shipped = f.cards().await;
+    assert_eq!(shipped.len(), 1);
+    assert_eq!(shipped[0]["kind"], "shipped");
+    assert_eq!(shipped, f.cards().await);
+    f.decline(&shipped[0]).await;
+    assert!(f.cards().await.is_empty());
+}
+
+#[tokio::test]
+async fn only_the_bound_ceos_latest_stopped_turn_raises_one_card() {
+    let f = Fixture::new().await;
+    let db = Connection::open(f.root.path().join("state/state.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO portfolio_ceo_v1 VALUES(1,'project','goblin-chat')",
+        [],
+    )
+    .unwrap();
+    let turn = |ordinal, state| {
+        let stored = json!({"record":{"state":state,"updated_at_ms":ordinal}});
+        db.execute(
+            "INSERT INTO harness_turns VALUES('goblin-chat',?1,?2,?3)",
+            params![format!("turn-{ordinal}"), ordinal, stored.to_string()],
+        )
+        .unwrap();
+    };
+    turn(1, "failed");
+    let stopped = f.cards().await;
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["kind"], "ceo_stopped");
+    assert_eq!(stopped, f.cards().await);
+    f.decline(&stopped[0]).await;
+    assert!(f.cards().await.is_empty());
+    turn(2, "cancelled");
+    assert_ne!(f.cards().await[0]["id"], stopped[0]["id"]);
+    turn(3, "completed");
+    assert!(f.cards().await.is_empty());
+}

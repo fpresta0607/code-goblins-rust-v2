@@ -904,7 +904,35 @@ try {
   assert.ok(titleLines < 1.5, "a narrow tile keeps its name on one line");
   await page.mouse.move(0, 0);
   await review("command-center");
-  await commandCenter.getByRole("radio", { name: "Review changes", exact: true }).click();
+  const other = commandCenter.getByRole("radio", { name: "Other", exact: true });
+  await recommended.focus();
+  await page.keyboard.press("3");
+  await expect(other).toHaveAttribute("aria-checked", "true");
+  const written = commandCenter.getByLabel("Your answer", { exact: true });
+  await written.press("2");
+  await expect(written).toHaveValue("2");
+  await pipTile.getByRole("textbox", { name: "Message Pip", exact: true }).press("1");
+  await expect(other).toHaveAttribute("aria-checked", "true");
+  await pipTile.getByRole("textbox", { name: "Message Pip", exact: true }).fill("");
+  for (const editor of ["contenteditable", "monaco-editor", "cm-editor", "xterm"]) {
+    await commandCenter.evaluate((center, kind) => {
+      const target = document.createElement("div");
+      if (kind === "contenteditable") target.contentEditable = "true";
+      else target.className = kind;
+      target.tabIndex = 0;
+      target.dataset.testEditor = kind;
+      center.append(target);
+      target.focus();
+    }, editor);
+    await page.keyboard.press("2");
+    await expect(other).toHaveAttribute("aria-checked", "true");
+    await commandCenter.locator("[data-test-editor]").evaluate((target) => target.remove());
+  }
+  await other.focus();
+  await page.keyboard.press("Control+2");
+  await expect(other).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("2");
+  await expect(commandCenter.getByRole("radio", { name: "Review changes", exact: true })).toHaveAttribute("aria-checked", "true");
   await commandCenter.getByRole("button", { name: "Send decision", exact: true }).click();
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
   assert.deepEqual(question.answer, { kind: "choice", index: 1 });
@@ -916,7 +944,7 @@ try {
   // The last card needs no pager. Run allows the request once, through the permission API.
   await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
-  await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
+  await page.keyboard.press("2");
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
@@ -950,19 +978,15 @@ try {
   await page.mouse.move(0, 0);
   await review("plan-card");
   await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
-  await commandCenter.getByRole("status").filter({ hasText: "Approved" }).waitFor();
+  await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
-  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
-  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toHaveCount(0);
+  await expect(commandCenter.getByRole("heading", { name: "Checkout retry", exact: true })).toHaveCount(0);
   assert.deepEqual(posts("/portfolio/proposals/retry/approve").map((request) => request.body), [{}]);
   assert.equal(posts("/portfolio/plans").length, 0, "an approval is recorded on the proposal, never as a separately submitted plan");
   assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "approved");
   assert.deepEqual(fixture.plans.map((plan) => plan.id), ["plan-retry"]);
   await page.mouse.move(0, 0);
-  await review("plan-approved");
-
-  await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
-  await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
+  await review("plan-advanced");
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
   await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
   const declineNote = commandCenter.getByRole("textbox", { name: "Decline note", exact: true });

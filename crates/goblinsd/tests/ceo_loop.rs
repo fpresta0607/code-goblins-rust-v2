@@ -2367,6 +2367,56 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn attached_answer_survives_restart_and_a_correction_is_a_new_turn() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let request = json!({"id":"layout","prompt":"Which layout?","choices":[]});
+    let (status, _) = f.ceo_tool("goblins_ask_owner", request).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, listed) = f.call("GET", "/v2/questions", None).await;
+    let id = listed["questions"][0]["id"].as_str().unwrap();
+    let path = format!("/v2/projects/project/questions/{id}/answer");
+    let picture = f.uploaded("example", "layout.png", &png(4, 3, 0)).await;
+    let answer = json!({"kind":"custom","text":"The first layout"});
+    let attached = json!({"answer":answer,"attachments":[picture]});
+    f.ok("POST", &path, attached.clone()).await;
+    let f = f.restart().await;
+    f.ok("POST", &path, attached).await;
+    let turn = format!("answer-{id}-1");
+    let files = f.launched_files(&turn).await;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["id"], picture);
+    assert_eq!(files[0]["is_current"], true);
+    f.settle_turn("ceo", &turn, "Noted.").await;
+
+    let correction = json!({"expected_revision":1,"correction":"The second layout"});
+    f.ok("POST", &path, correction.clone()).await;
+    f.ok("POST", &path, correction).await;
+    let next = format!("answer-{id}-2");
+    let previous_files = f.launched_files(&next).await;
+    assert!(
+        previous_files
+            .iter()
+            .all(|file| file["is_current"] == false)
+    );
+    f.settle_turn("ceo", &next, "Changed.").await;
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    let messages = chat
+        .turns
+        .iter()
+        .filter(|turn| turn.id.starts_with("answer-"))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0].text.contains("The first layout"));
+    assert!(messages[1].text.contains("The second layout"));
+    assert!(f.wakes().await.is_empty());
+    let (_, original) = f
+        .ceo_tool("goblins_owner_decision", json!({"id":"layout"}))
+        .await;
+    assert_eq!(original["answer"], answer);
+}
+
+#[tokio::test]
 async fn test_queue_keeps_attachments() {
     let f = Fixture::new().await;
     let picture = f.uploaded("upload-1", "diagram.png", &png(3, 2, 0)).await;

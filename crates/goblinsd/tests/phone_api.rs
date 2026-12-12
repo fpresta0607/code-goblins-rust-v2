@@ -1469,6 +1469,179 @@ async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
 }
 
 #[tokio::test]
+async fn a_phone_and_desktop_correction_append_once_to_the_asking_chat() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    f.assign_ceo().await;
+    assert_eq!(f.ceo_asks("ship-it").await.0, StatusCode::OK);
+    let (_, cards) = f.owner("GET", "/v2/questions", None).await;
+    let question = &cards["questions"][0];
+    let path = format!(
+        "/v2/projects/project/questions/{}/answer",
+        question["id"].as_str().unwrap()
+    );
+    let original = json!({"kind":"choice","index":1});
+    assert_eq!(
+        f.owner("POST", &path, Some(original.clone())).await.0,
+        StatusCode::OK
+    );
+    let correction = |text: &str| json!({"expected_revision":1,"correction":text});
+    let credential = phone.credential();
+    let ((mobile, _, _), (desktop, _)) = tokio::join!(
+        f.phone("POST", &path, &credential, Some(correction("Ship Monday"))),
+        f.owner("POST", &path, Some(correction("Ship Tuesday")))
+    );
+    assert_ne!(
+        mobile.is_success(),
+        desktop.is_success(),
+        "{mobile} {desktop}"
+    );
+    let winner = if mobile.is_success() {
+        "Ship Monday"
+    } else {
+        "Ship Tuesday"
+    };
+    assert_eq!(
+        f.owner("POST", &path, Some(correction(winner))).await.0,
+        StatusCode::OK
+    );
+    let (_, _, history) = f.phone("GET", "/v2/questions", &credential, None).await;
+    let card = &json_of(&history)["questions"][0];
+    assert_eq!(card["answer"], original);
+    assert_eq!(card["corrections"].as_array().unwrap().len(), 1);
+    assert_eq!(card["corrections"][0]["text"], winner);
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert_eq!(
+        chat.message_queue
+            .iter()
+            .filter(|message| message.text.contains(winner))
+            .count(),
+        1
+    );
+    let second = json!({"expected_revision":2,"correction":"Wait for review"});
+    assert_eq!(
+        f.phone("POST", &path, &credential, Some(second)).await.0,
+        StatusCode::OK
+    );
+    assert!(
+        !f.owner("POST", &path, Some(correction("Stale")))
+            .await
+            .0
+            .is_success()
+    );
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn an_attached_answer_requires_the_asking_chats_upload_and_is_delivered_once() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    f.assign_ceo().await;
+    let other = json!({"id":"other","project_id":"project","selection":{"mode":"explicit","profile_id":"ceo"}});
+    assert!(
+        f.owner("POST", "/v2/chats", Some(other))
+            .await
+            .0
+            .is_success()
+    );
+    assert_eq!(f.ceo_asks("ship-it").await.0, StatusCode::OK);
+    let (_, cards) = f.owner("GET", "/v2/questions", None).await;
+    let question = &cards["questions"][0];
+    assert_eq!(question["chat_id"], "ceo");
+    let path = format!(
+        "/v2/projects/project/questions/{}/answer",
+        question["id"].as_str().unwrap()
+    );
+    let upload = |chat| {
+        f.application
+            .attachments
+            .upload(chat, "project", "draft", "notes.txt", b"release notes")
+    };
+    let file = upload("other").await.unwrap();
+    let attached = json!({"answer":{"kind":"custom","text":"See notes"},"attachments":[file.id]});
+    assert!(
+        !f.owner("POST", &path, Some(attached.clone()))
+            .await
+            .0
+            .is_success()
+    );
+    upload("ceo").await.unwrap();
+    let picture = f
+        .application
+        .attachments
+        .upload(
+            "ceo",
+            "project",
+            "shot",
+            "login.png",
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0\0\0\0\0",
+        )
+        .await
+        .unwrap();
+    let attached =
+        json!({"answer":{"kind":"custom","text":"See notes"},"attachments":[file.id,picture.id]});
+    let mut oversized = attached.clone();
+    oversized["attachments"] = json!(vec![picture.id.clone(); 9]);
+    assert_eq!(
+        f.owner("POST", &path, Some(oversized)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        !f.phone("POST", &path, &phone.credential(), Some(attached.clone()))
+            .await
+            .0
+            .is_success()
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            f.owner("POST", &path, Some(attached.clone())).await.0,
+            StatusCode::OK
+        );
+    }
+    assert!(
+        !f.owner("POST", &path, Some(attached["answer"].clone()))
+            .await
+            .0
+            .is_success()
+    );
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert_eq!(chat.message_queue.len(), 1);
+    assert_eq!(
+        chat.message_queue[0].attachments,
+        [file.id, picture.id.clone()]
+    );
+    assert!(
+        f.application
+            .attachments
+            .picture("other", "project", &picture.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let stolen = json!({"id":"foreign","text":"Read","attachments":[picture.id]});
+    assert_eq!(
+        f.owner("POST", "/v2/chats/other/queue", Some(stolen))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        f.application
+            .chats
+            .status("other")
+            .await
+            .unwrap()
+            .message_queue
+            .is_empty()
+    );
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
 async fn a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once() {
     let f = Fixture::new().await;
     f.set_up_phone().await;

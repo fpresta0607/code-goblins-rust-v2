@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, SIGN_IN_LINK, SIGN_IN_REASON, VIEWPORTS } from "./feature-driver.mjs";
-import { elicitationCard, isUnservedRoute, keyCard, origin, signInCard } from "./fixture-controller.mjs";
+import { serveOwnerCards, elicitationCard, isUnservedRoute, keyCard, origin, signInCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -90,6 +90,71 @@ const review = async (page, name, shown) => {
 };
 
 try {
+  const events = fixtureFor("crew");
+  const digest = "a".repeat(64);
+  serveOwnerCards(events, ["waiting-review", "waiting-update", "shipped", "ceo-stopped"].flatMap((state) => fixtureFor(state).ownerCards.cards));
+  const eventPage = await openPage(events);
+  await eventPage.emulateMedia({ reducedMotion: "reduce" });
+  await openCommandCenter(eventPage);
+  const eventCenter = eventPage.locator('[data-feature="command-center"]');
+  await expect(eventPage).toHaveTitle("(4) Goblins");
+  const reviewCard = eventCenter.locator('[data-feature="review-card"]');
+  await expect(reviewCard).toContainText("verify-login");
+  await review(eventPage, "review", reviewCard);
+  await reviewCard.getByRole("button", { name: "Merge" }).focus();
+  await eventPage.keyboard.press("3");
+  for (const [kind, text] of [["update", "1.2.0"], ["shipped", "Search ranking"], ["stopped", "Turn failed"]]) {
+    const card = eventCenter.locator(`[data-frame][data-feature="notice-${kind}"]`);
+    await expect(card).toContainText(text);
+    await review(eventPage, kind, card);
+    await card.getByRole("button", { name: "Dismiss" }).focus();
+    await eventPage.keyboard.press("1");
+  }
+  await expect(eventPage).toHaveTitle("Goblins");
+  assert.equal(events.ownerCards.cards.length, 0);
+  assert.deepEqual(events.requests.filter((request) => request.path.endsWith("/rules/decisions")).map((request) => request.body), [{ sha256: digest }]);
+  await eventPage.close();
+
+  const asking = fixtureFor("crew");
+  Object.assign(asking.question, { answer: null, chat_id: "pip-chat", choices: Array.from({ length: 9 }, (_, index) => `Option ${index + 1}`) });
+  const answers = await openPage(asking);
+  await openCommandCenter(answers);
+  const inbox = answers.locator('[data-feature="command-center"]');
+  const question = inbox.locator('[data-feature="question-card"]');
+  await question.getByRole("radio").first().focus();
+  await answers.keyboard.press("9");
+  await expect(question.getByRole("radio", { name: "Option 9" })).toHaveAttribute("aria-checked", "true");
+  await question.getByRole("radio", { name: "Other" }).click();
+  await question.getByLabel("Your answer").fill("Check the screenshot.");
+  await question.locator('input[type="file"]').setInputFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Check the login form") },
+    { name: "login.png", mimeType: "image/png", buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]) },
+  ]);
+  await expect(question.getByRole("button", { name: "Remove login.png" })).toBeVisible();
+  await expect(question.getByRole("button", { name: "Send decision" })).toBeEnabled();
+  if (output) await question.screenshot({ path: path.join(output, "question-files-night-desktop.png") });
+  await question.getByRole("button", { name: "Send decision" }).click();
+  await inbox.getByRole("button", { name: "Answer history" }).click();
+  assert.equal(asking.attachmentUploads.length, 2);
+  assert.ok(asking.attachmentUploads.every((file) => file.chat === "pip-chat"));
+  const first = asking.requests.find((request) => request.path.endsWith("/release-order/answer")).body;
+  assert.deepEqual(first.attachments.toSorted(), asking.attachmentUploads.map((file) => file.id).toSorted());
+  await inbox.getByRole("button", { name: "Correct", exact: true }).click();
+  await inbox.getByLabel("Correction").fill("Check the header first.");
+  await inbox.getByRole("button", { name: "Send correction" }).click();
+  await expect(inbox).toContainText("Correction 1: Check the header first.");
+  await expect(inbox).toContainText("Check the screenshot.");
+  assert.deepEqual(asking.question.answer, { kind: "custom", text: "Check the screenshot." });
+  const history = inbox.getByRole("region", { name: "Answer history" });
+  if (output) await history.screenshot({ path: path.join(output, "answer-history-night-desktop.png") });
+  await history.getByRole("button", { name: "Correct", exact: true }).click();
+  await history.getByLabel("Correction").fill("Unsent draft");
+  asking.question.corrections.push({ revision: 3, text: "Follow the updated design.", decided_by: { kind: "desktop" }, created_at_ms: Date.now() });
+  await expect(history).toContainText("The answer changed");
+  await expect(history.getByRole("button", { name: "Send correction" })).toBeDisabled();
+  await expect(history.getByLabel("Correction")).toHaveValue("Unsent draft");
+  await answers.close();
+
   const signing = fixtureFor("waiting-sign-in");
   signing.ownerCards.cards.push(signInCard("gemini", "Gemini CLI"), signInCard("lantern", "Lantern"), signInCard("pi", "Pi"));
   signing.signInLinks.set("lantern", { url: SIGN_IN_LINK, at_ms: Date.now() });

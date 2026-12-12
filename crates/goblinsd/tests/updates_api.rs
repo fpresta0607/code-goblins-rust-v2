@@ -428,6 +428,16 @@ async fn an_installed_agent_lists_its_adapter_update_and_never_reads_as_current_
     fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
     let (status, offered) = fixture.get("/v2/updates").await;
 
+    let (_, cards) = fixture.get("/v2/cards").await;
+    let updates = cards["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|card| card["kind"] == "update_ready")
+        .collect::<Vec<_>>();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["version"], "1.1.0");
+    assert_eq!(fixture.get("/v2/cards").await.1, cards);
     assert_eq!(current["updates"], json!([]), "{current}");
     assert_eq!(
         parts(&current, "agent", "fixture-agent"),

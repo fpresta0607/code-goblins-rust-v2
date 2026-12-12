@@ -1379,20 +1379,25 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        call(
-            &gateway,
-            "POST",
-            "/api/projects/other/questions/confirm/answer",
-            host,
-            origin,
-            Some(cookie),
-            Some(json!({"kind":"choice","index":0}))
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
+    for answer in [
+        json!({"kind":"choice","index":0}),
+        json!({"expected_revision":1,"correction":"Wait"}),
+    ] {
+        assert_eq!(
+            call(
+                &gateway,
+                "POST",
+                "/api/projects/other/questions/confirm/answer",
+                host,
+                origin,
+                Some(cookie),
+                Some(answer)
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
     assert_eq!(
         call(
             &gateway,
