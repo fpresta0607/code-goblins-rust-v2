@@ -214,10 +214,10 @@ struct Captured {
 }
 
 pub struct SiteService {
-    store: StateStore,
+    pub(crate) store: StateStore,
     sessions: Arc<SessionService>,
     projects: Arc<ProjectService>,
-    chromium: Arc<Chromium>,
+    chromium: Chromium,
     kernel: Arc<dyn Kernel>,
     known: tokio::sync::Mutex<Known>,
     pictures: SitePictures,
@@ -229,7 +229,7 @@ impl SiteService {
         store: StateStore,
         sessions: Arc<SessionService>,
         projects: Arc<ProjectService>,
-        chromium: Arc<Chromium>,
+        chromium: Chromium,
     ) -> Arc<Self> {
         Self::with_kernel(store, sessions, projects, chromium, Arc::new(Proc))
     }
@@ -238,14 +238,14 @@ impl SiteService {
         store: StateStore,
         sessions: Arc<SessionService>,
         projects: Arc<ProjectService>,
-        chromium: Arc<Chromium>,
+        chromium: Chromium,
         kernel: Arc<dyn Kernel>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            chromium: chromium.with_store(&store),
             store,
             sessions,
             projects,
-            chromium,
             kernel,
             known: tokio::sync::Mutex::new(Known::default()),
             pictures: SitePictures::default(),
@@ -257,7 +257,7 @@ impl SiteService {
         self.store.now_ms()
     }
 
-    pub fn chromium(&self) -> &Arc<Chromium> {
+    pub fn chromium(&self) -> &Chromium {
         &self.chromium
     }
 
@@ -349,9 +349,11 @@ impl SiteService {
         let pids: Vec<u32> = roots.iter().map(|root| root.pid).collect();
         let reader = self.kernel.clone();
         let engine = std::process::id();
-        let scanned =
-            tokio::task::spawn_blocking(move || kernel::scan(reader.as_ref(), &pids, engine))
-                .await?;
+        let scanned = self
+            .store
+            .tasks
+            .spawn_blocking(move || kernel::scan(reader.as_ref(), &pids, engine))
+            .await?;
         known.scanned_at_ms = Some(now);
         let owned = scanned.unwrap_or_else(|over| {
             eprintln!("local sites: the scan passed its {over:?} cap, so no site is listed");
@@ -486,10 +488,14 @@ impl SiteService {
             return;
         };
         let service = self.clone();
-        tokio::spawn(async move {
+        self.store.tasks.spawn(async move {
             let _turn = turn;
             for site in wanted {
-                let captured = service.capture(&site).await;
+                let captured = tokio::select! {
+                    biased;
+                    () = service.store.shutdown.cancelled() => break,
+                    captured = service.capture(&site) => captured,
+                };
                 service.remember(&site.id, captured).await;
             }
         });
@@ -604,26 +610,28 @@ impl SiteService {
         .await?
         .checked()?;
         let folder = site.folder.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut digest = Sha256::new();
-            digest.update(&status);
-            for entry in status.split(|byte| *byte == 0) {
-                let Some(path) = std::str::from_utf8(entry).ok().and_then(changed_path) else {
-                    continue;
-                };
-                if let Ok(seen) = std::fs::symlink_metadata(folder.join(path)) {
-                    digest.update(seen.len().to_le_bytes());
-                    if let Ok(modified) = seen.modified()
-                        && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
-                    {
-                        digest.update(since.as_nanos().to_le_bytes());
+        self.store
+            .tasks
+            .spawn_blocking(move || {
+                let mut digest = Sha256::new();
+                digest.update(&status);
+                for entry in status.split(|byte| *byte == 0) {
+                    let Some(path) = std::str::from_utf8(entry).ok().and_then(changed_path) else {
+                        continue;
+                    };
+                    if let Ok(seen) = std::fs::symlink_metadata(folder.join(path)) {
+                        digest.update(seen.len().to_le_bytes());
+                        if let Ok(modified) = seen.modified()
+                            && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
+                        {
+                            digest.update(since.as_nanos().to_le_bytes());
+                        }
                     }
                 }
-            }
-            hex::encode(digest.finalize())
-        })
-        .await
-        .context("the folder digest stopped")
+                hex::encode(digest.finalize())
+            })
+            .await
+            .context("the folder digest stopped")
     }
 }
 

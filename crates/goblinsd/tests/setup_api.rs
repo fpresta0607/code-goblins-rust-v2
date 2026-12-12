@@ -68,12 +68,18 @@ fn executable(path: &Path, body: &str) {
 #[derive(Default)]
 struct FileFetch {
     fetched: AtomicUsize,
+    is_blocked: AtomicBool,
+    requested: tokio::sync::Notify,
 }
 
 impl Fetch for FileFetch {
     fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
         Box::pin(async move {
             self.fetched.fetch_add(1, Ordering::SeqCst);
+            if self.is_blocked.load(Ordering::SeqCst) {
+                self.requested.notify_one();
+                std::future::pending::<()>().await;
+            }
             let source = url
                 .strip_prefix("file://")
                 .ok_or_else(|| anyhow::anyhow!("the fixture serves only file addresses"))?;
@@ -115,6 +121,8 @@ struct Fixture {
     root: TempDir,
     app: Router,
     fetch: Arc<FileFetch>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    store: goblins_core::state::StateStore,
 }
 
 impl Fixture {
@@ -180,6 +188,8 @@ impl Fixture {
         )
         .await
         .unwrap();
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let store = service.store.clone();
         let app = router(Control {
             app: application,
             sessions: service.clone(),
@@ -193,7 +203,13 @@ impl Fixture {
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         });
-        Self { root, app, fetch }
+        Self {
+            root,
+            app,
+            fetch,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            store,
+        }
     }
 
     async fn send(
@@ -436,6 +452,34 @@ async fn an_out_of_date_herdr_core_is_one_press_that_installs_the_pinned_one_and
             .is_file()
     );
     assert_eq!(fixture.asked_for_the_password(), "");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn shutdown_tracks_a_browser_install_after_the_owner_disconnects() {
+    let fixture = Fixture::new(&[], RUNS_WHAT_IT_IS_GIVEN).await;
+    fixture.fetch.is_blocked.store(true, Ordering::SeqCst);
+    let store = &fixture.store;
+    let deadline = std::time::Duration::from_secs(5);
+    let before = store.tasks.len();
+
+    tokio::select! {
+        _ = fixture.call("POST", "/v2/setup/parts", Some(json!({"operation_id": "blocked"}))) => panic!("the download did not block"),
+        requested = tokio::time::timeout(deadline, fixture.fetch.requested.notified()) => requested.unwrap(),
+    }
+    let during = store.tasks.len();
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(deadline, store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert!(during > before);
+    assert!(store.tasks.is_empty());
+    fs::File::open(fixture.root.path().join("state/browser/.lock"))
+        .unwrap()
+        .try_lock()
+        .unwrap();
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -234,18 +234,24 @@ impl Drop for ProjectView {
         {
             task.abort();
         }
+        if self.sites.store.shutdown.is_cancelled() {
+            return;
+        }
         let cdp = self.cdp.clone();
         let context = self.context.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = cdp
-                    .call(
-                        "Target.disposeBrowserContext",
-                        json!({"browserContextId": context}),
-                        None,
-                    )
-                    .await;
-            });
+            self.sites.store.tasks.spawn_on(
+                async move {
+                    let _ = cdp
+                        .call(
+                            "Target.disposeBrowserContext",
+                            json!({"browserContextId": context}),
+                            None,
+                        )
+                        .await;
+                },
+                &runtime,
+            );
         }
     }
 }
@@ -911,7 +917,7 @@ impl Drop for Viewing {
         };
         let views = self.views.clone();
         let view = self.view.clone();
-        runtime.spawn(async move {
+        self.view.sites.store.tasks.spawn_on(async move {
             let project_id = view.project_id.clone();
             let generation = {
                 let mut kept = views.kept.lock().await;
@@ -928,7 +934,10 @@ impl Drop for Viewing {
                 }
                 kept.generation
             };
-            let _ = tokio::time::timeout(KEPT_AFTER_LAST_VIEWER, views.returned.notified()).await;
+            tokio::select! {
+                () = view.sites.store.shutdown.cancelled() => {}
+                _ = tokio::time::timeout(KEPT_AFTER_LAST_VIEWER, views.returned.notified()) => {}
+            }
             let mut kept = views.kept.lock().await;
             if kept
                 .get(&project_id)
@@ -936,7 +945,7 @@ impl Drop for Viewing {
             {
                 kept.remove(&project_id);
             }
-        });
+        }, &runtime);
     }
 }
 
@@ -955,6 +964,10 @@ impl SiteTabs {
 
     pub async fn view(&self, project_id: &str) -> Result<Viewing> {
         let mut views = self.views.kept.lock().await;
+        anyhow::ensure!(
+            !self.sites.store.shutdown.is_cancelled(),
+            "the engine is stopping"
+        );
         if let Some(kept) = views.get_mut(project_id)
             && !kept.view.cdp.is_closed()
             && kept
@@ -1001,17 +1014,20 @@ impl SiteTabs {
         });
         let mut heard = cdp.events();
         let listening = Arc::downgrade(&view);
-        let listen = tokio::spawn(async move {
+        let shutdown = self.sites.store.shutdown.clone();
+        let listen = self.sites.store.tasks.spawn(async move {
             loop {
                 let event = tokio::select! {
                     biased;
-                    _ = cdp.closed() => {
-                        if let Some(view) = listening.upgrade() {
-                            view.stop("the browser stopped");
-                        }
-                        break;
+                    () = shutdown.cancelled() => None,
+                    _ = cdp.closed() => None,
+                    event = heard.recv() => Some(event),
+                };
+                let Some(event) = event else {
+                    if let Some(view) = listening.upgrade() {
+                        view.stop("the browser stopped");
                     }
-                    event = heard.recv() => event,
+                    break;
                 };
                 let event = match event {
                     Ok(event) => event,
@@ -1042,15 +1058,22 @@ impl SiteTabs {
             }
         });
         let following = Arc::downgrade(&view);
-        let follow = tokio::spawn(async move {
+        let shutdown = self.sites.store.shutdown.clone();
+        let follow = self.sites.store.tasks.spawn(async move {
             let mut said = String::new();
             let mut checks = tokio::time::interval(RELOAD_CHECK_EVERY);
             loop {
-                checks.tick().await;
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    _ = checks.tick() => {}
+                }
                 let Some(view) = following.upgrade() else {
                     break;
                 };
-                let failure = match view.follow_edits().await {
+                let failure = match tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    result = view.follow_edits() => result,
+                } {
                     Ok(()) => String::new(),
                     Err(error) => format!("{error:#}"),
                 };

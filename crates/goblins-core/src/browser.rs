@@ -37,6 +37,7 @@ use std::{
     time::Duration,
 };
 use tokio::net::unix::pipe;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub const INTERNAL_COMMAND: &str = "internal-browser-relay";
 const RELAY_PORT: u16 = 1080;
@@ -54,7 +55,14 @@ struct Running {
     proxy: Proxy,
 }
 
+#[derive(Default)]
+struct Lifecycle {
+    tasks: TaskTracker,
+    shutdown: CancellationToken,
+}
+
 pub struct Chromium {
+    lifecycle: Lifecycle,
     install: Install,
     sandbox: BrowserSandbox,
     relay: Relay,
@@ -90,7 +98,7 @@ impl Lease {
 }
 
 impl Chromium {
-    pub fn new(state_dir: &Path) -> Arc<Self> {
+    pub fn new(state_dir: &Path) -> Self {
         Self::open(
             state_dir,
             PINNED_CHROMIUM,
@@ -105,7 +113,7 @@ impl Chromium {
         release: ChromiumRelease,
         fetch: Arc<dyn Fetch>,
         relay: Relay,
-    ) -> Arc<Self> {
+    ) -> Self {
         Self::open(state_dir, release, fetch, relay)
     }
 
@@ -114,20 +122,29 @@ impl Chromium {
         release: ChromiumRelease,
         fetch: Arc<dyn Fetch>,
         relay: Relay,
-    ) -> Arc<Self> {
+    ) -> Self {
         if cfg!(target_os = "linux")
             && let Err(error) = proxy::remove_abandoned()
         {
             eprintln!("clean up browser proxy folders: {error}");
         }
-        Arc::new(Self {
+        Self {
+            lifecycle: Lifecycle::default(),
             install: Install::new(state_dir, release, fetch),
             sandbox: BrowserSandbox::default(),
             relay,
             install_gate: tokio::sync::RwLock::new(()),
             last_failure: Mutex::new(None),
             running: tokio::sync::Mutex::default(),
-        })
+        }
+    }
+
+    pub(crate) fn with_store(mut self, store: &crate::state::StateStore) -> Self {
+        self.lifecycle = Lifecycle {
+            tasks: store.tasks.clone(),
+            shutdown: store.shutdown.clone(),
+        };
+        self
     }
 
     #[cfg(feature = "test-support")]
@@ -154,7 +171,7 @@ impl Chromium {
     }
 
     async fn installed_status(&self) -> InstallStatus {
-        match self.install.verify().await {
+        match self.install.verify(&self.lifecycle).await {
             Ok(InstallStatus::Missing) => self
                 .last_failure
                 .lock()
@@ -175,9 +192,13 @@ impl Chromium {
     }
 
     async fn install_if_needed(&self) -> InstallStatus {
-        let status = match self.install.verify().await {
+        let status = match self.install.verify(&self.lifecycle).await {
             Ok(InstallStatus::Ready) => InstallStatus::Ready,
-            Ok(_) => self.install.download().await.unwrap_or_else(failed),
+            Ok(_) => self
+                .install
+                .download(&self.lifecycle)
+                .await
+                .unwrap_or_else(failed),
             Err(error) => failed(error),
         };
         let mut failure = self
@@ -191,6 +212,10 @@ impl Chromium {
 
     pub async fn lease(&self, project: &str) -> Result<(Arc<Cdp>, Lease)> {
         let mut projects = self.running.lock().await;
+        anyhow::ensure!(
+            !self.lifecycle.shutdown.is_cancelled(),
+            "the engine is stopping"
+        );
         for (name, browser) in projects.iter_mut() {
             if let Some(running) = browser.running.upgrade()
                 && !running.cdp.is_closed()
@@ -229,11 +254,17 @@ impl Chromium {
         if status != InstallStatus::Ready {
             bail!(status.detail().to_owned());
         }
-        let proxy = Proxy::new(IDLE_LIMIT)?;
+        anyhow::ensure!(
+            !self.lifecycle.shutdown.is_cancelled(),
+            "the engine is stopping"
+        );
+        let proxy = Proxy::new(IDLE_LIMIT, &self.lifecycle.tasks)?;
         let (browser_reads, engine_writes) = std::io::pipe()?;
         let (engine_reads, browser_writes) = std::io::pipe()?;
         let child_in = OwnedFd::from(browser_reads);
         let child_out = OwnedFd::from(browser_writes);
+        let reader = pipe::Receiver::from_owned_fd(OwnedFd::from(engine_reads))?;
+        let writer = pipe::Sender::from_owned_fd(OwnedFd::from(engine_writes))?;
         let mut child = sandbox
             .launch(
                 &self.install.folder(),
@@ -243,41 +274,42 @@ impl Chromium {
             )
             .context("start the sandboxed browser")?;
         drop((child_in, child_out));
-        let cdp = Cdp::new(
-            pipe::Receiver::from_owned_fd(OwnedFd::from(engine_reads))?,
-            pipe::Sender::from_owned_fd(OwnedFd::from(engine_writes))?,
-        );
+        let cdp = Cdp::new(reader, writer, &self.lifecycle.tasks);
+        let (lifetime, released) = tokio::sync::oneshot::channel();
+        let (finished, mut stopped) = tokio::sync::watch::channel(false);
+        let shutdown = self.lifecycle.shutdown.clone();
+        let listener = cdp.clone();
+        let stop_proxy = proxy.abort_handle();
+        self.lifecycle.tasks.spawn(async move {
+            tokio::select! {
+                _ = released => {}
+                _ = listener.closed() => {}
+                () = shutdown.cancelled() => {}
+            }
+            stop_proxy.abort();
+            let signal = child.start_kill();
+            wait_for_exit(&mut child, signal, finished).await;
+        });
         let ready = tokio::time::timeout(START_LIMIT, async {
             cdp.call("Browser.getVersion", json!({}), None).await?;
             cdp.call("Target.setDiscoverTargets", json!({"discover": true}), None)
                 .await
         })
-        .await;
-        match ready {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                child.kill().await?;
-                return Err(error).context("the browser did not start");
-            }
-            Err(_) => {
-                child.kill().await?;
-                bail!("the browser did not start in time")
-            }
+        .await
+        .context("the browser did not start in time")
+        .and_then(|response| response.context("the browser did not start"));
+        if let Err(error) = ready {
+            drop(lifetime);
+            stopped
+                .wait_for(|stopped| *stopped)
+                .await
+                .context("the browser sandbox did not stop")?;
+            return Err(error);
         }
-        let (lifetime, released) = tokio::sync::oneshot::channel();
-        let (finished, stopped) = tokio::sync::watch::channel(false);
         let running = Arc::new(Running {
             _lifetime: lifetime,
-            cdp: cdp.clone(),
+            cdp,
             proxy,
-        });
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = released => {}
-                _ = cdp.closed() => {}
-            }
-            let signal = child.start_kill();
-            wait_for_exit(&mut child, signal, finished).await;
         });
         let browser = ProjectBrowser {
             running: Arc::downgrade(&running),
@@ -321,7 +353,7 @@ mod tests {
     async fn a_missing_sandbox_refuses_a_lease_even_before_installation() {
         let directory = tempfile::tempdir().unwrap();
         let mut chromium = Chromium::new(directory.path());
-        Arc::get_mut(&mut chromium).unwrap().sandbox.bwrap = directory.path().join("missing");
+        chromium.sandbox.bwrap = directory.path().join("missing");
 
         let Err(error) = chromium.lease("atlas").await else {
             panic!("a preview started without a sandbox");
@@ -350,7 +382,7 @@ mod tests {
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
-        let digest = crate::agents::tree_digest(&installed).unwrap();
+        let digest = crate::agents::tree_digest(&installed, &Default::default()).unwrap();
         let mut chromium = Chromium::with_source(
             directory.path(),
             ChromiumRelease {
@@ -360,9 +392,9 @@ mod tests {
             Arc::new(HttpsFetch),
             Relay::new("/nonexistent", Vec::new()),
         );
-        Arc::get_mut(&mut chromium).unwrap().sandbox.bwrap = directory.path().join("missing");
+        chromium.sandbox.bwrap = directory.path().join("missing");
         assert_eq!(
-            chromium.install.verify().await.unwrap(),
+            chromium.install.verify(&chromium.lifecycle).await.unwrap(),
             InstallStatus::Ready
         );
 

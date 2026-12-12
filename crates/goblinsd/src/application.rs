@@ -77,6 +77,7 @@ pub struct Application {
     pub computer: Arc<goblins_core::computer::ComputerService>,
     pub storage: Arc<goblins_core::storage::Storage>,
     pub housekeeping: goblins_core::housekeeping::Housekeeping,
+    pub engine_stop: crate::engine_api::EngineStop,
     pub backups: crate::storage_backup::Backups,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
@@ -342,7 +343,7 @@ impl Application {
         agent_config: AgentConfig,
         secrets: StoreChoice,
         machine: crate::setup::Machine,
-        chromium: Arc<goblins_core::browser::Chromium>,
+        chromium: goblins_core::browser::Chromium,
     ) -> Result<Arc<Self>> {
         Self::open_with_chromium(
             sessions,
@@ -363,7 +364,7 @@ impl Application {
         agent_config: AgentConfig,
         secrets: StoreChoice,
         machine: crate::setup::Machine,
-        chromium: Arc<goblins_core::browser::Chromium>,
+        chromium: goblins_core::browser::Chromium,
     ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
@@ -543,6 +544,7 @@ impl Application {
             projects.clone(),
             chromium,
         );
+        let engine_stop = crate::engine_api::EngineStop::new(&sessions.store);
         Ok(Arc::new(Self {
             github: GitHubReads::new(sessions.store.clone(), projects.clone()),
             site_tabs: goblins_core::site_tabs::SiteTabs::new(sites.clone()),
@@ -557,7 +559,10 @@ impl Application {
             mobile,
             phone: crate::phone_listener::PhoneListener::new(sessions.store.clone()),
             phone_devices: goblins_core::phone_devices::PhoneDevices::new(sessions.store.clone()),
-            phone_sessions: crate::phone_sessions::PhoneSessions::new(Arc::new(SystemClock)),
+            phone_sessions: crate::phone_sessions::PhoneSessions::new(
+                Arc::new(SystemClock),
+                engine_stop.clone(),
+            ),
             catalog,
             agents,
             environment,
@@ -576,6 +581,7 @@ impl Application {
             computer,
             storage,
             housekeeping,
+            engine_stop,
             backups: Default::default(),
             executable,
             dispatch_policy_path,
@@ -759,7 +765,7 @@ impl Application {
 
     fn start_index_upkeep(&self) {
         let projects = self.projects.clone();
-        tokio::spawn(async move {
+        self.engine_stop.tasks.spawn(async move {
             if let Err(error) = projects.run_index_upkeep().await {
                 eprintln!("index upkeep: {error:#}");
             }

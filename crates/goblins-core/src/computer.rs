@@ -337,14 +337,16 @@ impl ComputerService {
         };
         let acting = Arc::clone(self);
         let (project, chat) = (project_id.to_owned(), chat_id.to_owned());
-        tokio::spawn(async move {
-            let acted = acting
-                .acted(&project, &chat, &operation_id, &digest, &screen, &action)
-                .await;
-            drop(turn);
-            acted
-        })
-        .await?
+        self.store
+            .tasks
+            .spawn(async move {
+                let acted = acting
+                    .acted(&project, &chat, &operation_id, &digest, &screen, &action)
+                    .await;
+                drop(turn);
+                acted
+            })
+            .await?
     }
 
     async fn acted(

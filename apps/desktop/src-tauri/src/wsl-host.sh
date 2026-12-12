@@ -171,21 +171,66 @@ start() {
     --state-dir "$state" --hc "$herdr" >>"$state/desktop-engine.log" 2>&1 </dev/null
 }
 
-# SIGTERM is the controller's own clean shutdown: it removes its record and
-# leaves Herdr-owned terminals alone.
-stop() {
+read_counts() {
+  python3 -c 'import json, sys
+value = json.load(sys.stdin)
+print(*(int(value[name]) for name in ("turns", "queued_messages", "active_jobs", "queued_jobs")))' 2>/dev/null
+}
+
+work() {
   locate
-  if [ "$engine" != found ] || [ "$owner" != desktop ]; then
-    echo "stopped=no"
+  if [ "$engine" = stopped ]; then
+    echo "work=not-running"
     return
   fi
-  kill -TERM "$pid" 2>/dev/null
-  tries=0
-  while [ -e "/proc/$pid" ] && [ "$tries" -lt 50 ]; do
-    sleep 0.2
-    tries=$((tries + 1))
-  done
-  if [ -e "/proc/$pid" ]; then echo "stopped=timeout"; else echo "stopped=yes"; fi
+  if [ "$engine" != found ]; then
+    echo "work=unconfirmed"
+    return
+  fi
+  answer=$(timeout 40 "$binary" --state-dir "$state" work 2>/dev/null </dev/null)
+  code=$?
+  if [ "$code" -eq 0 ] && counts=$(printf '%s' "$answer" | read_counts); then
+    set -- $counts
+    echo "work=running"
+    echo "turns=$1"
+    echo "queued_messages=$2"
+    echo "active_jobs=$3"
+    echo "queued_jobs=$4"
+    return
+  fi
+  echo "work=unconfirmed"
+}
+
+quiet_stop() {
+  locate
+  if [ "$engine" = stopped ]; then
+    echo "quiet=not-running"
+    return
+  fi
+  if [ "$engine" != found ]; then
+    echo "quiet=unconfirmed"
+    return
+  fi
+  if [ "$ACTION" = stop ] && [ "$owner" != desktop ]; then
+    echo "quiet=not-owned"
+    return
+  fi
+  answer=$(timeout 40 "$binary" --state-dir "$state" stop --if-quiet 2>/dev/null </dev/null)
+  code=$?
+  if [ "$code" -eq 0 ]; then
+    echo "quiet=stopped"
+    return
+  fi
+  if [ "$code" -eq 75 ] && counts=$(printf '%s' "$answer" | read_counts); then
+    set -- $counts
+    echo "quiet=busy"
+    echo "turns=$1"
+    echo "queued_messages=$2"
+    echo "active_jobs=$3"
+    echo "queued_jobs=$4"
+    return
+  fi
+  echo "quiet=unconfirmed"
 }
 
 main() {
@@ -203,7 +248,9 @@ main() {
     herdr) place_herdr ;;
     rollback) rollback ;;
     start) start ;;
-    stop) stop ;;
+    stop) quiet_stop ;;
+    quiet-stop) quiet_stop ;;
+    work) work ;;
     *) fail "unknown action" ;;
   esac
 }

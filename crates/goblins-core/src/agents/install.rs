@@ -352,10 +352,16 @@ async fn package(
     Ok(Path::new("node_modules").join(".bin").join(program))
 }
 
-pub(crate) fn sha256(reader: &mut impl Read) -> Result<String> {
+pub(crate) fn sha256(
+    reader: &mut impl Read,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
+        if shutdown.is_cancelled() {
+            return Err(AgentError::Install("the engine is stopping".into()));
+        }
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             return Ok(hex::encode(hasher.finalize()));
@@ -370,16 +376,17 @@ fn checked_unpack(
     packing: Packing,
     staging: &Path,
     deadline: std::time::Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<String> {
     let mut file = std::fs::File::open(download)?;
-    let digest = sha256(&mut file)?;
+    let digest = sha256(&mut file, &shutdown)?;
     if !expected.eq_ignore_ascii_case(&digest) {
         return Err(AgentError::Install(format!(
             "the archive does not match the registry checksum: expected {expected}, downloaded {digest}"
         )));
     }
     file.rewind()?;
-    archive::unpack(packing, file, staging, deadline)?;
+    archive::unpack(packing, file, staging, deadline, shutdown)?;
     Ok(digest)
 }
 
@@ -389,6 +396,7 @@ async fn archive(
     expected: &str,
     staging: &Path,
     deadline: Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<String> {
     let download = staging.join(".download");
     match tokio::time::timeout_at(deadline, config.fetch.fetch(url, &download, MAX_ARCHIVE)).await {
@@ -406,7 +414,14 @@ async fn archive(
         let (download, expected, staging) =
             (download.clone(), expected.to_owned(), staging.to_owned());
         tokio::task::spawn_blocking(move || {
-            checked_unpack(&download, &expected, packing, &staging, deadline.into_std())
+            checked_unpack(
+                &download,
+                &expected,
+                packing,
+                &staging,
+                deadline.into_std(),
+                shutdown,
+            )
         })
         .await
         .map_err(|error| AgentError::Other(error.into()))??
@@ -415,10 +430,18 @@ async fn archive(
     Ok(digest)
 }
 
-fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
+fn tree_entries(
+    root: &Path,
+    folder: &Path,
+    hasher: &mut Sha256,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(folder)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
+        if shutdown.is_cancelled() {
+            return Err(AgentError::Install("the engine is stopping".into()));
+        }
         let path = entry.path();
         let relative = path
             .strip_prefix(root)
@@ -431,13 +454,13 @@ fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
             hasher.update(format!("link\0{relative}\0{}\0", target.to_string_lossy()));
         } else if metadata.is_dir() {
             hasher.update(format!("folder\0{relative}\0"));
-            tree_entries(root, &path, hasher)?;
+            tree_entries(root, &path, hasher, shutdown)?;
         } else if metadata.is_file() {
             #[cfg(unix)]
             let mode = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111;
             #[cfg(not(unix))]
             let mode = 0;
-            let content = sha256(&mut std::fs::File::open(&path)?)?;
+            let content = sha256(&mut std::fs::File::open(&path)?, shutdown)?;
             hasher.update(format!("file\0{relative}\0{mode:o}\0{content}\0"));
         } else {
             return Err(AgentError::Install(format!(
@@ -454,12 +477,16 @@ pub fn unpack_tar_gz(archive: &Path, into: &Path, deadline: std::time::Instant) 
         std::fs::File::open(archive)?,
         into,
         deadline,
+        Default::default(),
     )
 }
 
-pub(crate) fn tree_digest(root: &Path) -> Result<String> {
+pub(crate) fn tree_digest(
+    root: &Path,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<String> {
     let mut hasher = Sha256::new();
-    tree_entries(root, root, &mut hasher)?;
+    tree_entries(root, root, &mut hasher, shutdown)?;
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -527,6 +554,7 @@ pub(super) async fn fetch(
     version: &str,
     staging: &Path,
     deadline: Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<Fetched> {
     match plan {
         Plan::Package { package: name, .. } => Ok(Fetched {
@@ -544,7 +572,7 @@ pub(super) async fn fetch(
             program,
             ..
         } => Ok(Fetched {
-            checksum: Some(archive(config, url, sha256, staging, deadline).await?),
+            checksum: Some(archive(config, url, sha256, staging, deadline, shutdown).await?),
             program: program.clone(),
         }),
     }

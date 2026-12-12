@@ -29,7 +29,7 @@ sha2.workspace = true
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "linux-tmpfs"] }
 thiserror.workspace = true
 tokio.workspace = true
-tokio-util = { version = "0.7", features = ["compat"] }
+tokio-util = { version = "0.7", features = ["compat", "rt"] }
 uuid.workspace = true
 url = "2"
 x11rb = { version = "0.13", features = ["xtest"] }

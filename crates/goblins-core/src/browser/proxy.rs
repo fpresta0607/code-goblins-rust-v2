@@ -17,6 +17,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::Instant,
 };
+use tokio_util::task::TaskTracker;
 
 use crate::{controller::ensure_private_dir, sites::kernel};
 
@@ -97,7 +98,7 @@ pub(super) fn remove_abandoned() -> io::Result<()> {
 }
 
 impl Proxy {
-    pub(super) fn new(idle: Duration) -> anyhow::Result<Self> {
+    pub(super) fn new(idle: Duration, tasks: &TaskTracker) -> anyhow::Result<Self> {
         let directory = tempfile::Builder::new()
             .prefix(DIRECTORY_PREFIX)
             .permissions(fs::Permissions::from_mode(0o700))
@@ -115,11 +116,13 @@ impl Proxy {
             tables: Default::default(),
         });
         let served = grants.clone();
-        let task = tokio::spawn(async move {
+        let clients = tasks.clone();
+        let task = tasks.spawn(async move {
             serve_connections(
                 || async { listener.accept().await.map(|(client, _)| client) },
                 served,
                 idle,
+                clients,
             )
             .await;
         });
@@ -130,6 +133,10 @@ impl Proxy {
             grants,
             task,
         })
+    }
+
+    pub(super) fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.task.abort_handle()
     }
 
     pub(super) fn allow(&self, address: SocketAddr, listeners: &[u64]) -> anyhow::Result<Permit> {
@@ -156,6 +163,7 @@ async fn serve_connections<F: Future<Output = io::Result<tokio::net::UnixStream>
     mut accept: impl FnMut() -> F,
     served: Arc<Grants>,
     idle: Duration,
+    tasks: TaskTracker,
 ) {
     let mut connections = JoinSet::new();
     loop {
@@ -177,7 +185,7 @@ async fn serve_connections<F: Future<Output = io::Result<tokio::net::UnixStream>
                 };
                 let grants = served.clone();
                 let pending = grants.changed.subscribe();
-                connections.spawn(serve(client, grants, pending, idle));
+                connections.spawn(tasks.track_future(serve(client, grants, pending, idle)));
             }
             _ = connections.join_next(), if !connections.is_empty() => {}
         }
@@ -479,12 +487,13 @@ mod tests {
     #[tokio::test]
     async fn transient_accept_errors_leave_the_proxy_serving() {
         for code in [libc::ECONNABORTED, libc::EMFILE, libc::ENFILE] {
-            let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+            let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
             let (mut client, server) = UnixStream::pair().unwrap();
             let mut results = [Err(io::Error::from_raw_os_error(code)), Ok(server)].into_iter();
             let accept = || next_connection(results.next());
 
-            let serving = serve_connections(accept, proxy.grants.clone(), IDLE_LIMIT);
+            let serving =
+                serve_connections(accept, proxy.grants.clone(), IDLE_LIMIT, TaskTracker::new());
             client.write_all(&[5, 1, 0]).await.unwrap();
             let mut answer = [0; 2];
             tokio::select! {
@@ -499,14 +508,14 @@ mod tests {
     #[tokio::test]
     async fn a_project_accepts_only_thirty_two_simultaneous_connections() {
         use futures_util::FutureExt;
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let (clients, servers): (Vec<_>, Vec<_>) =
             (0..33).map(|_| UnixStream::pair().unwrap()).unzip();
         let mut servers = servers.into_iter();
         let accept = || next_connection(servers.next().map(Ok));
 
         assert!(
-            serve_connections(accept, proxy.grants.clone(), IDLE_LIMIT)
+            serve_connections(accept, proxy.grants.clone(), IDLE_LIMIT, TaskTracker::new())
                 .now_or_never()
                 .is_none()
         );
@@ -540,7 +549,7 @@ mod tests {
     async fn concurrent_connections_share_a_single_listener_read() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let _permit = proxy
             .allow(address, &listeners(address).await.unwrap())
             .unwrap();
@@ -563,7 +572,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_removes_only_abandoned_proxy_directories() {
-        let active = Proxy::new(IDLE_LIMIT).unwrap();
+        let active = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let abandoned = tempfile::Builder::new()
             .prefix("goblins-proxy-")
             .permissions(fs::Permissions::from_mode(0o700))
@@ -605,7 +614,7 @@ mod tests {
             return;
         }
         unsafe { libc::umask(0) };
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
 
         for (path, mode) in [
             (proxy._directory.path(), 0o700),
@@ -621,7 +630,7 @@ mod tests {
     async fn the_last_permit_closes_open_and_pending_connections() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let permit = proxy
             .allow(address, &listeners(address).await.unwrap())
             .unwrap();
@@ -654,7 +663,7 @@ mod tests {
     async fn a_new_listener_cannot_inherit_a_live_grant() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let _permit = proxy
             .allow(address, &listeners(address).await.unwrap())
             .unwrap();
@@ -691,7 +700,7 @@ mod tests {
     async fn the_proxy_forwards_only_a_granted_loopback_address() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
 
         assert_eq!(request(&proxy, [127, 0, 0, 1], address.port()).await.0, 2);
         let permit = proxy
@@ -719,8 +728,8 @@ mod tests {
     async fn a_grant_to_one_project_never_opens_another_projects_proxy() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let owner = Proxy::new(IDLE_LIMIT).unwrap();
-        let other = Proxy::new(IDLE_LIMIT).unwrap();
+        let owner = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
+        let other = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let _permit = owner
             .allow(address, &listeners(address).await.unwrap())
             .unwrap();
@@ -739,7 +748,7 @@ mod tests {
     async fn two_grants_for_one_address_stay_open_until_both_are_released() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let first = proxy
             .allow(address, &listeners(address).await.unwrap())
             .unwrap();
@@ -757,7 +766,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_project_removes_its_socket() {
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT, &TaskTracker::new()).unwrap();
         let path = proxy.path.clone();
 
         drop(proxy);
@@ -769,7 +778,7 @@ mod tests {
     async fn a_connection_with_no_traffic_is_closed_after_the_idle_limit() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let proxy = Proxy::new(Duration::from_millis(100)).unwrap();
+        let proxy = Proxy::new(Duration::from_millis(100), &TaskTracker::new()).unwrap();
         let _permit = proxy
             .allow(address, &listeners(address).await.unwrap())
             .unwrap();

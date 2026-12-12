@@ -154,41 +154,44 @@ impl Install {
         self.root.join(self.release.version)
     }
 
-    pub(super) async fn verify(&self) -> Result<InstallStatus> {
+    pub(super) async fn verify(&self, lifecycle: &super::Lifecycle) -> Result<InstallStatus> {
         let root = self.root.clone();
         let folder = self.folder();
         let expected = self.release.install_sha256;
         let verified = self.verified.clone();
         let digest_runs = self.digest_runs.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Some(status) = missing_or_odd(&root)? {
-                return Ok(status);
-            }
-            if ensure_private_dir(&root).is_err() {
-                return Ok(InstallStatus::Failed(Problem::FolderNotPrivate.to_string()));
-            }
-            if let Some(status) = missing_or_odd(&folder)? {
-                return Ok(status);
-            }
-            let current = stamps(&folder).map_err(|_| Problem::Unreadable)?;
-            let mut verified = verified.lock().unwrap_or_else(PoisonError::into_inner);
-            if verified.as_ref() == Some(&current) {
-                return Ok(InstallStatus::Ready);
-            }
-            *verified = None;
-            digest_runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let digest = tree_digest(&folder).map_err(|_| Problem::Unreadable)?;
-            if digest == expected && folder.join(PROGRAM).is_file() {
-                *verified = Some(current);
-                Ok(InstallStatus::Ready)
-            } else {
-                Ok(InstallStatus::DigestMismatch)
-            }
-        })
-        .await?
+        let shutdown = lifecycle.shutdown.clone();
+        lifecycle
+            .tasks
+            .spawn_blocking(move || {
+                if let Some(status) = missing_or_odd(&root)? {
+                    return Ok(status);
+                }
+                if ensure_private_dir(&root).is_err() {
+                    return Ok(InstallStatus::Failed(Problem::FolderNotPrivate.to_string()));
+                }
+                if let Some(status) = missing_or_odd(&folder)? {
+                    return Ok(status);
+                }
+                let current = stamps(&folder).map_err(|_| Problem::Unreadable)?;
+                let mut verified = verified.lock().unwrap_or_else(PoisonError::into_inner);
+                if verified.as_ref() == Some(&current) {
+                    return Ok(InstallStatus::Ready);
+                }
+                *verified = None;
+                digest_runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let digest = tree_digest(&folder, &shutdown).map_err(|_| Problem::Unreadable)?;
+                if digest == expected && folder.join(PROGRAM).is_file() {
+                    *verified = Some(current);
+                    Ok(InstallStatus::Ready)
+                } else {
+                    Ok(InstallStatus::DigestMismatch)
+                }
+            })
+            .await?
     }
 
-    pub(super) async fn download(&self) -> Result<InstallStatus> {
+    pub(super) async fn download(&self, lifecycle: &super::Lifecycle) -> Result<InstallStatus> {
         private_dir(&self.root).map_err(|_| Problem::FolderNotPrivate)?;
         let lock = File::create(self.root.join(LOCK_FILE)).map_err(|_| Problem::Other)?;
         match lock.try_lock() {
@@ -198,44 +201,52 @@ impl Install {
         }
         let staging = tempfile::tempdir_in(&self.root).map_err(|_| Problem::Other)?;
         let archive = staging.path().join("download.zip");
-        self.fetch
-            .fetch(self.release.url, &archive, MAX_ARCHIVE)
-            .await
-            .map_err(|_| Problem::Download)?;
+        tokio::select! {
+            () = lifecycle.shutdown.cancelled() => return Err(Problem::Download.into()),
+            result = self.fetch.fetch(self.release.url, &archive, MAX_ARCHIVE) => result.map_err(|_| Problem::Download)?,
+        }
         let destination = self.folder();
         let release = self.release;
         let digest_runs = self.digest_runs.clone();
-        let status = tokio::task::spawn_blocking(move || {
-            let mut archive = File::open(archive).map_err(|_| Problem::Other)?;
-            if sha256(&mut archive).map_err(|_| Problem::Other)? != release.archive_sha256 {
-                return Ok(InstallStatus::DigestMismatch);
-            }
-            archive.rewind().map_err(|_| Problem::Other)?;
-            let unpacked = staging.path().join("unpacked");
-            private_dir(&unpacked).map_err(|_| Problem::Other)?;
-            unpack_archive(
-                Packing::Zip,
-                archive,
-                &unpacked,
-                Instant::now() + INSTALL_LIMIT,
-            )
-            .map_err(|_| Problem::Unpack)?;
-            digest_runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if tree_digest(&unpacked).map_err(|_| Problem::Unreadable)? != release.install_sha256 {
-                return Ok(InstallStatus::DigestMismatch);
-            }
-            if !unpacked.join(PROGRAM).is_file() {
-                return Err(Problem::NoShell.into());
-            }
-            match fs::rename(&destination, staging.path().join("previous")) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(_) => return Err(Problem::Other.into()),
-            }
-            fs::rename(unpacked, destination).map_err(|_| Problem::Other)?;
-            Ok::<_, anyhow::Error>(InstallStatus::Ready)
-        })
-        .await?;
+        let shutdown = lifecycle.shutdown.clone();
+        let status = lifecycle
+            .tasks
+            .spawn_blocking(move || {
+                let mut archive = File::open(archive).map_err(|_| Problem::Other)?;
+                if sha256(&mut archive, &shutdown).map_err(|_| Problem::Other)?
+                    != release.archive_sha256
+                {
+                    return Ok(InstallStatus::DigestMismatch);
+                }
+                archive.rewind().map_err(|_| Problem::Other)?;
+                let unpacked = staging.path().join("unpacked");
+                private_dir(&unpacked).map_err(|_| Problem::Other)?;
+                unpack_archive(
+                    Packing::Zip,
+                    archive,
+                    &unpacked,
+                    Instant::now() + INSTALL_LIMIT,
+                    shutdown.clone(),
+                )
+                .map_err(|_| Problem::Unpack)?;
+                digest_runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if tree_digest(&unpacked, &shutdown).map_err(|_| Problem::Unreadable)?
+                    != release.install_sha256
+                {
+                    return Ok(InstallStatus::DigestMismatch);
+                }
+                if !unpacked.join(PROGRAM).is_file() {
+                    return Err(Problem::NoShell.into());
+                }
+                match fs::rename(&destination, staging.path().join("previous")) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(_) => return Err(Problem::Other.into()),
+                }
+                fs::rename(unpacked, destination).map_err(|_| Problem::Other)?;
+                Ok::<_, anyhow::Error>(InstallStatus::Ready)
+            })
+            .await?;
         drop(lock);
         status
     }
@@ -258,7 +269,7 @@ mod tests {
             version: "fixture",
             url: "https://example.invalid/chromium.zip",
             archive_sha256: "",
-            install_sha256: tree_digest(&folder).unwrap().leak(),
+            install_sha256: tree_digest(&folder, &Default::default()).unwrap().leak(),
         };
         let install = Install::new(state.path(), release, Arc::new(HttpsFetch));
         (state, install, program)
@@ -267,18 +278,19 @@ mod tests {
     #[tokio::test]
     async fn a_verified_install_is_hashed_once_and_again_only_after_a_file_changes() {
         let (_state, install, program) = installed();
+        let lifecycle = Default::default();
         let original = fs::read(&program).unwrap();
         let mut changed = original.clone();
         let last = changed.len() - 1;
         changed[last] ^= 1;
 
-        let first = install.verify().await.unwrap();
-        let second = install.verify().await.unwrap();
+        let first = install.verify(&lifecycle).await.unwrap();
+        let second = install.verify(&lifecycle).await.unwrap();
         let hashed_for_two_readings = install.digest_runs.load(Ordering::Relaxed);
         fs::write(&program, &changed).unwrap();
-        let after_change = install.verify().await.unwrap();
+        let after_change = install.verify(&lifecycle).await.unwrap();
         fs::write(&program, &original).unwrap();
-        let after_restore = install.verify().await.unwrap();
+        let after_restore = install.verify(&lifecycle).await.unwrap();
 
         assert_eq!(
             (first, second),

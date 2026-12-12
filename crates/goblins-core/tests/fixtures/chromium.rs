@@ -55,6 +55,7 @@ const STAND_IN: &str = r#"#!/chromium/python3 -S
 import base64, json, os, socket, sys
 calls = []
 contexts = {}
+hold_picture = False
 incoming = os.fdopen(3, 'rb', buffering=0)
 outgoing = os.fdopen(4, 'wb', buffering=0)
 picture = bytes([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]) + (400).to_bytes(2, 'big') + (640).to_bytes(2, 'big') + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
@@ -186,12 +187,13 @@ while True:
     result = {}
     if method == 'Browser.getVersion':
         result = {'product': 'Stand-in/1'}
-    elif method == 'Probe.garbage':
+    elif method in ('Probe.garbage', 'Probe.lock'):
         import fcntl
         locked = open('/chromium/dash', 'rb')
         fcntl.flock(locked, fcntl.LOCK_EX)
-        outgoing.write(b'invalid\0')
-        continue
+        if method == 'Probe.garbage':
+            outgoing.write(b'invalid\0')
+            continue
     elif method == 'Probe.restrictions':
         import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
@@ -213,6 +215,8 @@ while True:
         paused['p%d' % count] = (params['session'], params['url'])
         event(params['session'], 'Fetch.requestPaused', {'requestId': 'p%d' % count, 'request': {'url': params['url']}, 'resourceType': params['type'], 'frameId': 'f'})
         result = {'requestId': 'p%d' % count}
+    elif method == 'Probe.holdPicture':
+        hold_picture = True
     elif method == 'Probe.hold':
         held = negotiate('127.0.0.1:1080', '127.0.0.1', params['port'], True)
         result = {'connected': isinstance(held, socket.socket)}
@@ -260,6 +264,9 @@ while True:
     elif method == 'Page.startScreencast' and params.get('everyNthFrame', 1) == 1:
         event(session, 'Page.screencastFrame', {'data': frame, 'sessionId': 1, 'metadata': {}})
     elif method == 'Page.captureScreenshot':
+        if hold_picture:
+            event(session, 'Probe.capturing', {})
+            continue
         result = {'data': frame}
     elif method == 'Runtime.evaluate':
         result = {'result': {'type': 'string', 'value': 'Maple Lane'}}
@@ -322,7 +329,7 @@ impl Fetch for FixtureArchive {
     }
 }
 
-pub fn file_browser(state_dir: &Path, fetch: Arc<dyn Fetch>) -> Arc<Chromium> {
+pub fn file_browser(state_dir: &Path, fetch: Arc<dyn Fetch>) -> Chromium {
     let archive = FixtureArchive::new("#!/chromium/dash\nexit 0\n", "");
     let source = state_dir.join("fixture.zip");
     std::fs::copy(archive.directory.path().join("fixture.zip"), &source).unwrap();
@@ -350,11 +357,7 @@ pub fn relay() -> Relay {
     }
 }
 
-pub fn chromium(
-    state_dir: &Path,
-    release: ChromiumRelease,
-    fetch: Arc<dyn Fetch>,
-) -> Arc<Chromium> {
+pub fn chromium(state_dir: &Path, release: ChromiumRelease, fetch: Arc<dyn Fetch>) -> Chromium {
     Chromium::with_source(state_dir, release, fetch, relay())
 }
 
@@ -370,7 +373,7 @@ fn browser_relay() {
     std::process::exit(code);
 }
 
-pub async fn probe(chromium: &Arc<Chromium>, method: &str, parameters: Value) -> Value {
+pub async fn probe(chromium: &Chromium, method: &str, parameters: Value) -> Value {
     let (cdp, _lease) = chromium.lease("atlas").await.unwrap();
     cdp.call(method, parameters, None).await.unwrap()
 }

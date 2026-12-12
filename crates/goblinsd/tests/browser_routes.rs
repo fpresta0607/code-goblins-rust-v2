@@ -313,7 +313,7 @@ async fn the_socket_refuses_no_ticket_and_another_origin() {
 }
 
 #[tokio::test]
-async fn the_owner_socket_reaches_the_digest_checked_sandboxed_browser() {
+async fn the_owner_socket_reaches_the_sandboxed_browser_and_drains_on_quiet_stop() {
     let fixture = Fixture::with_browser(true).await;
     let (_, reply) = fixture.ticket("atlas", true).await;
     let mut viewer = fixture
@@ -331,6 +331,41 @@ async fn the_owner_socket_reaches_the_digest_checked_sandboxed_browser() {
     };
     let first: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(first["type"], "ready", "{first}");
+    let (cdp, _lease) = fixture
+        .application
+        .sites
+        .chromium()
+        .lease("atlas")
+        .await
+        .unwrap();
+
+    let response = fixture
+        .client
+        .post(format!("{}/v2/engine/stop-if-quiet", fixture.origin()))
+        .header("X-Goblins-Token", OWNER_TOKEN)
+        .header("Origin", fixture.origin())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        fixture.application.engine_stop.drain().await;
+        while let Some(Ok(message)) = viewer.next().await {
+            if let Message::Text(text) = message {
+                let notice: Value = serde_json::from_str(&text).unwrap();
+                if notice["type"] == "closed" {
+                    return notice;
+                }
+            }
+        }
+        panic!("the browser socket ended without a close notice");
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(closed["reason"], "engine_stopping");
+    assert!(cdp.is_closed());
 }
 
 #[tokio::test]

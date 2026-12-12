@@ -12,7 +12,6 @@ use std::{
     ffi::CStr,
     fs,
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
 };
 use tokio::net::TcpListener;
 
@@ -22,7 +21,7 @@ const MIB: u64 = 1024 * 1024;
 
 struct Sandboxed {
     root: tempfile::TempDir,
-    chromium: Arc<Chromium>,
+    chromium: Chromium,
 }
 
 impl Sandboxed {

@@ -662,6 +662,79 @@ async fn only_a_running_site_of_the_project_opens_in_a_tab() {
 }
 
 #[tokio::test]
+async fn shutdown_interrupts_a_site_picture_waiting_for_the_browser() {
+    let fixture = Fixture::new().await;
+    let folder = fixture.project("atlas").await;
+    let (server, _) = serve(&folder, 1);
+    fixture.session("dev-server", &folder, &server).await;
+    let (cdp, _lease) = fixture.sites.chromium().lease("atlas").await.unwrap();
+    let mut events = cdp.events();
+    fixture.probe("Probe.holdPicture", json!({})).await;
+    let store = &fixture.sessions.store;
+    let deadline = Duration::from_secs(5);
+    fixture.sites.list(None).await.unwrap();
+    tokio::time::timeout(deadline, async {
+        while events.recv().await.unwrap().method != "Probe.capturing" {}
+    })
+    .await
+    .unwrap();
+
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(deadline, store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert!(cdp.is_closed());
+    assert!(futures_util::poll!(std::pin::pin!(fixture.sites.pictures_settled())).is_ready());
+}
+
+#[tokio::test]
+async fn shutdown_releases_the_last_view_without_waiting_for_reconnection() {
+    let fixture = Fixture::new().await;
+    let (_server, view, _) = open_site(&fixture).await;
+    let store = &fixture.sessions.store;
+    let frames = view.frames();
+    assert!(!store.tasks.is_empty());
+
+    drop(view);
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(std::time::Duration::from_secs(5), store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert!(frames.has_changed().is_err());
+}
+
+#[tokio::test]
+async fn shutdown_reaps_a_browser_with_a_held_lease_and_an_open_proxy_stream() {
+    let fixture = Fixture::new().await;
+    let (_server, _view, address) = open_site(&fixture).await;
+    let chromium = fixture.sites.chromium();
+    let (cdp, _lease) = chromium.lease("atlas").await.unwrap();
+    let port = url::Url::parse(&address).unwrap().port().unwrap();
+    assert_eq!(
+        fixture.probe("Probe.hold", json!({"port":port})).await["connected"],
+        true
+    );
+    fixture.probe("Probe.lock", json!({})).await;
+    let lock = fs::File::open(fixture.sessions.state_dir.join("browser/fixture/dash")).unwrap();
+    assert!(lock.try_lock().is_err());
+    let store = &fixture.sessions.store;
+
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(Duration::from_secs(5), store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert!(cdp.is_closed());
+    lock.try_lock().unwrap();
+    assert!(chromium.lease("other").await.is_err());
+}
+
+#[tokio::test]
 async fn the_owner_tabs_outlive_a_viewer_that_reconnects() {
     let fixture = Fixture::new().await;
     let (server, view, address) = open_site(&fixture).await;
@@ -872,7 +945,7 @@ async fn setup_reports_installing_and_cannot_start_until_the_files_are_ready() {
         requested: tokio::sync::Notify::new(),
         finish: tokio::sync::Notify::new(),
     });
-    let chromium = chromium::chromium(root.path(), release, fetch.clone());
+    let chromium = Arc::new(chromium::chromium(root.path(), release, fetch.clone()));
     assert_eq!(chromium.status().await, InstallStatus::Missing);
     let installation = {
         let chromium = chromium.clone();

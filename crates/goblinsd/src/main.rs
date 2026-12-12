@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use goblins_core::{
-    controller::ensure_private_dir,
+    controller::{StateLock, ensure_private_dir},
     resources::{ResourcePolicy, ResourceRequest},
     secrets::read_owner_only,
     session::{SessionService, SessionStartRequest},
@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 const MAX_CONNECTION_RECORD_BYTES: u64 = 64 * 1024;
 const NO_ENGINE: &str = "no running controller; start goblinsd serve first";
+const ENGINE_BUSY_EXIT: i32 = 75;
 
 mod commands;
 mod decide_command;
@@ -93,6 +94,10 @@ enum Command {
     },
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
+    #[command(
+        about = "Show the turns, queued messages and jobs the engine is running or has queued"
+    )]
+    Work,
     /// List agent distributions from the official ACP registry.
     AcpRegistry,
     /// Install agents from the ACP registry and inspect them.
@@ -225,15 +230,19 @@ enum Command {
         #[arg(long, help = "Remove what is listed; without this nothing is removed")]
         confirm: bool,
     },
-    #[command(
-        about = "Ask the running engine to stop once no turn, landing or install is in flight; it refuses nothing new while it waits"
-    )]
+    #[command(about = "Stop the engine now if quiet or ask it to stop once quiet")]
     Stop {
         #[arg(
             long,
             help = "Stop once quiet; the engine checks every second and answers what it still waits for"
         )]
         when_quiet: bool,
+        #[arg(
+            long,
+            conflicts_with = "when_quiet",
+            help = "Stop only if no work is running or queued, otherwise report the work and exit with 75"
+        )]
+        if_quiet: bool,
     },
     #[command(about = "Measure the decision model against a labelled set within a money budget")]
     Decide {
@@ -389,8 +398,16 @@ enum SessionCommand {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run());
+    if result.is_err() {
+        runtime.shutdown_background();
+    }
+    result
+}
+
+async fn run() -> Result<()> {
     let mut arguments: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if arguments
         .first()
@@ -590,14 +607,13 @@ async fn main() -> Result<()> {
         } => show(
             state_commands::uninstall(state_dir, install_dir, remove_data, backup, confirm).await?,
         )?,
-        Command::Stop { when_quiet } => {
-            ensure!(
-                when_quiet,
-                "only --when-quiet is offered; it lets every turn, landing and install finish first"
-            );
+        Command::Stop { if_quiet: true, .. } => stop_if_quiet(&state_dir).await?,
+        Command::Stop { when_quiet, .. } => {
+            ensure!(when_quiet, "choose --when-quiet or --if-quiet");
             show(call(&state_dir, "POST", goblinsd::engine_stop_api::PATH, None).await?)?
         }
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
+        Command::Work => show(call(&state_dir, "GET", "/v2/engine/work", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
         Command::Open { print } => {
@@ -853,6 +869,48 @@ async fn connection(state_dir: &Path) -> Result<ProvenEngine> {
         .await
         .context("the program at the recorded address did not prove it is this Goblins engine, so nothing was sent to it")?
         .context(NO_ENGINE)
+}
+
+async fn stop_if_quiet(state_dir: &Path) -> Result<()> {
+    let response = connection(state_dir)
+        .await?
+        .request(
+            "POST".parse()?,
+            "/v2/engine/stop-if-quiet",
+            Duration::from_secs(30),
+        )?
+        .send()
+        .await?;
+    let status = response.status();
+    let value: Value = response.json().await?;
+    if status == reqwest::StatusCode::CONFLICT {
+        show(value)?;
+        std::process::exit(ENGINE_BUSY_EXIT);
+    }
+    ensure!(
+        status.is_success(),
+        "controller refused request ({status}): {value}"
+    );
+    let mut polled = tokio::time::interval(Duration::from_millis(100));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            polled.tick().await;
+            if StateLock::is_free(state_dir)? {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await
+    .context("the engine agreed to stop and is still running after 20 seconds")??;
+    let receipt: Uuid = serde_json::from_slice(
+        &std::fs::read(state_dir.join("stopped.json"))
+            .context("incomplete stop: no drain receipt")?,
+    )?;
+    ensure!(
+        value["stopping"] == json!(receipt),
+        "incomplete stop: the engine did not finish draining"
+    );
+    show(json!({"stopped":true}))
 }
 
 async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {

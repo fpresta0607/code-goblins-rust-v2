@@ -56,6 +56,7 @@ pub mod task_checks;
 mod task_messages;
 pub mod tasks;
 pub mod terminal;
+pub mod ui_state;
 pub mod uninstall;
 pub mod updates;
 pub mod v1_import;

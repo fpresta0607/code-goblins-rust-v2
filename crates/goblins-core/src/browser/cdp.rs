@@ -38,14 +38,15 @@ pub struct Cdp {
 }
 
 impl Cdp {
-    pub fn new(
+    pub(super) fn new(
         reader: impl AsyncRead + Send + Unpin + 'static,
         writer: impl AsyncWrite + Send + Unpin + 'static,
+        tasks: &tokio_util::task::TaskTracker,
     ) -> Arc<Self> {
         let waiting: Arc<Waiting> = Arc::default();
         let (events, _) = broadcast::channel(HEARD_EVENTS);
         let (close, closed) = watch::channel(());
-        tokio::spawn(listen(reader, waiting.clone(), events.clone(), close));
+        tasks.spawn(listen(reader, waiting.clone(), events.clone(), close));
         Arc::new(Self {
             next: AtomicU64::new(1),
             waiting,
@@ -210,7 +211,7 @@ mod tests {
     async fn a_call_gets_its_own_answer_and_events_are_heard() {
         let (engine, browser) = tokio::io::duplex(1 << 16);
         let (engine_read, engine_write) = tokio::io::split(engine);
-        let cdp = Cdp::new(engine_read, engine_write);
+        let cdp = Cdp::new(engine_read, engine_write, &Default::default());
         let mut heard = cdp.events();
         let (mut browser_read, mut browser_write) = tokio::io::split(browser);
         tokio::spawn(async move {
@@ -248,7 +249,7 @@ mod tests {
     async fn an_oversize_message_is_dropped_and_the_pipe_stays_open() {
         let (engine, browser) = tokio::io::duplex(1 << 16);
         let (engine_read, engine_write) = tokio::io::split(engine);
-        let cdp = Cdp::new(engine_read, engine_write);
+        let cdp = Cdp::new(engine_read, engine_write, &Default::default());
         let (mut browser_read, mut browser_write) = tokio::io::split(browser);
         tokio::spawn(async move {
             let mut asked = Vec::new();
@@ -288,7 +289,7 @@ mod tests {
     async fn a_closed_browser_fails_waiting_calls() {
         let (engine, browser) = tokio::io::duplex(1 << 16);
         let (engine_read, engine_write) = tokio::io::split(engine);
-        let cdp = Cdp::new(engine_read, engine_write);
+        let cdp = Cdp::new(engine_read, engine_write, &Default::default());
         drop(browser);
 
         let failed = cdp.call("Browser.getVersion", json!({}), None).await;

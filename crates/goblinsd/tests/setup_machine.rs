@@ -354,7 +354,7 @@ struct Pressing {
     directory: tempfile::TempDir,
     fetch: Arc<FileFetch>,
     machine: Machine,
-    browser: Arc<Chromium>,
+    browser: Chromium,
 }
 
 impl Pressing {
