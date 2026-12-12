@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import os
@@ -113,6 +114,19 @@ def assert_absent(home):
     require(not {"code-goblins", "goblins-desktop", "herdr-core"}.intersection(packages), "already packaged")
 
 
+def run_desktop(home, browser):
+    result = subprocess.run(["runuser", "-u", "fixture", "--", "env", "HOME=/home/fixture", "LANG=C.UTF-8",
+                             "XDG_RUNTIME_DIR=/run/clean-desktop", "WEBKIT_DISABLE_COMPOSITING_MODE=1",
+                             "LIBGL_ALWAYS_SOFTWARE=1", "GDK_BACKEND=x11", "GTK_MODULES=gail:atk-bridge",
+                             "dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1440x1000x24",
+                             "python3", "-I", "-u", "/mnt/driver.py", "desktop", browser],
+                            cwd=home, stdout=subprocess.DEVNULL, timeout=1100)
+    checks = home / "checks"
+    if checks.is_file() and not checks.is_symlink() and checks.stat().st_size <= 256:
+        sys.stdout.write(checks.read_text(encoding="ascii"))
+    result.check_returncode()
+
+
 def guest(package_hash, version, browser):
     require(platform.freedesktop_os_release()["VERSION_ID"] == "24.04" and platform.machine() == "x86_64"
             and run("systemd-detect-virt") == "kvm", "unexpected guest")
@@ -146,11 +160,7 @@ def guest(package_hash, version, browser):
 });
 """)
     run("systemctl", "restart", "polkit")
-    subprocess.run(["runuser", "-u", "fixture", "--", "env", "HOME=/home/fixture", "LANG=C.UTF-8",
-                    "XDG_RUNTIME_DIR=/run/clean-desktop", "WEBKIT_DISABLE_COMPOSITING_MODE=1",
-                    "LIBGL_ALWAYS_SOFTWARE=1", "GDK_BACKEND=x11", "GTK_MODULES=gail:atk-bridge", "dbus-run-session", "--",
-                    "xvfb-run", "-a", "-s", "-screen 0 1440x1000x24", "python3", "-I", "-u",
-                    "/mnt/driver.py", "desktop", browser], cwd=home, check=True, timeout=1100)
+    run_desktop(home, browser)
     rule.unlink()
     project = home / "project"
     state = home / ".local/state/goblins-v2"
@@ -233,7 +243,7 @@ def setup(browser):
     for name in ("git", "node", "npm", "xvfb", "bubblewrap", "pasta"):
         require(dependencies[name]["found"], "missing dependency")
     if browser != "unavailable":
-        require(dependencies["browser"]["found"], "browser missing")
+        require(dependencies["browser"]["found"] and dependencies["browser"]["version"] == browser, "browser missing")
         program = STATE / "browser" / browser / "chrome-headless-shell-linux64/chrome-headless-shell"
         require(browser in run(program, "--version"), "browser version mismatch")
 
@@ -346,6 +356,7 @@ if __name__ == "__main__":
         case ["guest", package_hash, version, browser]:
             guest(package_hash, version, browser)
         case ["desktop", browser]:
-            desktop(browser)
+            with Path("checks").open("x", buffering=1) as checks, contextlib.redirect_stdout(checks):
+                desktop(browser)
         case _:
             sys.exit("expected host PACKAGE REPORT, guest HASH VERSION BROWSER or desktop BROWSER")

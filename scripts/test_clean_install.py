@@ -13,6 +13,15 @@ SPEC.loader.exec_module(DRIVER)
 
 
 class CleanInstallTests(unittest.TestCase):
+    def test_desktop_services_cannot_write_into_the_measurement_stream(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(DRIVER.subprocess, "run") as start:
+            home = Path(directory)
+            (home / "checks").write_text("desktop\nmachine\n")
+            with patch("sys.stdout") as output:
+                DRIVER.run_desktop(home, "unavailable")
+            self.assertEqual(start.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            output.write.assert_called_once_with("desktop\nmachine\n")
+
     @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell")
     def test_windows_requires_an_unambiguous_wsl2_registration_and_trusted_publisher(self):
         script = r"""
