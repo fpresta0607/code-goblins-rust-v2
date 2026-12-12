@@ -19,14 +19,15 @@ Before booking the owner
      qualification revision. Use anonymous local aliases as shown, actual model
      IDs and fresh random installation tags. Retain the original tag for upgrade.
      Use a 12-hour window, UTC epoch seconds, lowercase SHA-256 digests and a
-     full Git SHA. Never export machine or account IDs.
+     full Git SHA. Hash links by logical name and target content, without paths.
+     Never export machine or account IDs.
      Test the local controller and UI receipt exporters before owner sign-in.
      Each reads the numbered request, writes the matching numbered result once
      with its own observed binding, unique receipt digest and UTC epoch seconds.
      Transfer only these sanitized observations from the two installations.
      A one-prompt challenge, manual pass or missing exporter cannot qualify.
 
-Owner session
+Owner session (allow 3 to 4 hours plus approval, checks and signing)
   1. Have Claude Code, Codex, Pi with capped OpenRouter access, a second
      distinct Claude account, two approved models, a documented balance source,
      GitHub billing visibility and an approved remote OAuth connector ready.
@@ -149,7 +150,10 @@ def sequence(phase):
         if phase == "pre-removal":
             yield install, account, "sign-in", SIGN_IN, "signed_in probed"
         else:
-            yield install, account, "post-upgrade", "Upgrade the original homes once, restart and verify ACP-only execution.", "signed original_home acp_only restarted"
+            action = ("Upgrade the original homes once and restart." if account == PRIMARY[0] else
+                      "Keep the upgraded homes and check this account.")
+            yield install, account, "post-upgrade", action + " Verify ACP-only execution.", (
+                "signed original_home acp_only restarted unknown_mapping_refused")
         yield install, account, "qualify", QUALIFY, QUALIFICATION
         yield install, account, "discovery", "Discover the catalog across CEO and approved worker stages. Check links and hashes.", DISCOVERY
         yield install, account, "session-continuity", "Recall the earlier synthetic marker in the original conversation without restating it.", "recalled same_home same_cwd same_session history preserved"
@@ -178,6 +182,8 @@ def sequence(phase):
             if scenario == "setup":
                 yield install, account, "sign-in", SIGN_IN, "signed_in probed"
                 yield install, account, "qualify", QUALIFY, QUALIFICATION
+            if scenario == "onboarding":
+                yield install, account, "discovery", "Recheck Git rules and global skills after clean setup.", DISCOVERY
 
 
 def require(condition, message):
@@ -332,7 +338,8 @@ def validate_result(result, request, seen, continuity, now):
     elif scenario == "discovery":
         require(data["skills"] == SKILLS, "missing, changed or duplicate procedure")
         require(continuity.setdefault("rules", data["rules_sha256"]) == data["rules_sha256"], "rules changed")
-        require(continuity.setdefault(("links", account), data) == data, "shared links changed")
+        key = ("links", account)
+        require(continuity.setdefault(key, data) == data, "shared links changed")
     elif scenario.startswith("ceo-"):
         require(type(data["notes_bytes"]) is int and 0 < data["notes_bytes"] <= 4096, "unbounded notes")
         require(data["rules_sha256"] == continuity["rules"] and continuity.setdefault("ceo", data) == data,
@@ -461,6 +468,8 @@ def run(folder, phase, label):
     fields(session, "id started label")
     check_hash(session["id"], 32)
     require(session["label"] == label and type(session["started"]) is int, "mixed session")
+    deadline = min(plan["expires"] for plan in plans.values())
+    deadline = min(deadline, session["started"] + 43200)
     seen = set()
     continuity = {}
     rows = []
@@ -484,7 +493,7 @@ def run(folder, phase, label):
                         "measurements": measurements(scenario), "plan_sha256": fingerprint(plan),
                         "previous": fingerprint(rows[-1]) if rows else None}
             now = int(time.time())
-            require(session["started"] <= now < min(plan["expires"], session["started"] + 43200),
+            require(session["started"] <= now < deadline,
                     "expired session or build")
             is_new = not request_path.exists()
             if is_new:
@@ -506,6 +515,8 @@ def run(folder, phase, label):
                     input("Wait for the local result, then press Enter here. Never enter credentials. ")
             result = read(result_path)
             validate_result(result, request, seen, continuity, int(time.time()))
+            if scenario == "qualify":
+                deadline = min(deadline, result["measurements"]["qualified_until"])
             rows.append(result)
             last = result["observed"]
         report = {"session": session["id"], "label": label, "phase": checkpoint,
@@ -515,9 +526,7 @@ def run(folder, phase, label):
         if sealed:
             require(read(complete) == report, "completed checkpoint changed")
         else:
-            require(all(row["measurements"].get("qualified_until", plan["expires"]) > time.time()
-                        for row in rows) and time.time() < min(p["expires"] for p in plans.values())
-                    and time.time() < session["started"] + 43200, "run expired before completion")
+            require(time.time() < deadline, "run expired before completion")
             write(complete, report)
     return rows
 
@@ -531,7 +540,13 @@ def rehearse(folder):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    instructions = "\n".join(
+        f"{phase}-{number:02d}  {install} / {account} / {scenario}\n  {action}"
+        for phase in PHASES
+        for number, (install, account, scenario, action, _) in enumerate(sequence(phase), 1)
+    )
+    parser = argparse.ArgumentParser(description=__doc__, epilog=instructions,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--phase", choices=PHASES)
     mode.add_argument("--rehearse", action="store_true", help="exercise the entire sequence offline")

@@ -43,6 +43,25 @@ class LiveGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             LIVE.run(self.folder, "final", "live")
 
+    def test_help_lists_the_owner_actions_in_run_order(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), "--help"], text=True, capture_output=True, check=True)
+        remaining = result.stdout
+        for phase in LIVE.PHASES:
+            for number, (install, account, scenario, action, _) in enumerate(LIVE.sequence(phase), 1):
+                expected = f"{phase}-{number:02d}  {install} / {account} / {scenario}"
+                self.assertIn(expected, remaining)
+                remaining = remaining.split(expected, 1)[1]
+                self.assertIn(action, remaining)
+
+    def test_an_expired_qualification_blocks_the_next_owner_action(self):
+        now = int(time.time())
+        plan = LIVE.fixture_plan("pre-removal")
+        plan["expires"] = now + 7200
+        LIVE.write(self.folder / "pre-removal.json", plan)
+        LIVE.run(self.folder, "pre-removal", "fixture")
+        with patch.object(LIVE.time, "time", return_value=now + 3700), self.assertRaisesRegex(ValueError, "qualification expired"):
+            LIVE.run(self.folder, "pre-removal", "fixture")
+
     def test_live_matrix_matches_gate_obligations_for_each_platform(self):
         LIVE.rehearse(self.folder)
         report = LIVE.read(self.folder / "final-complete.json")
@@ -61,8 +80,8 @@ class LiveGateTests(unittest.TestCase):
         for account in LIVE.PRIMARY:
             cases = [row["binding"]["scenario"] for row in report["observations"]
                      if row["binding"]["account_alias"] == account]
-            for case in ("discovery", "session-continuity"):
-                self.assertEqual(cases.count(case), 2)
+            self.assertEqual(cases.count("discovery"), 4 if account == "claude-code" else 2)
+            self.assertEqual(cases.count("session-continuity"), 2)
             for case in ("permissions", "steer", "reconcile", "tool-activity"):
                 self.assertEqual(cases.count(case), 1)
 
