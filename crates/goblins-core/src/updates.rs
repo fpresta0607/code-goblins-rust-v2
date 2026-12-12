@@ -103,8 +103,18 @@ pub struct Unchecked {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CurrentPart {
+    pub kind: Kind,
+    pub id: String,
+    pub name: String,
+    pub part: Part,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdatesReport {
     pub app_version: String,
+    pub current: Vec<CurrentPart>,
     pub checked_at_ms: Option<i64>,
     pub updates: Vec<PendingUpdate>,
     pub unchecked: Vec<Unchecked>,
@@ -212,6 +222,7 @@ pub fn is_newer(offered: &str, installed: &str) -> Option<bool> {
 
 pub fn check(sources: Sources<'_>) -> UpdatesReport {
     let mut updates = Vec::new();
+    let mut current = Vec::new();
     let mut parts = vec![unchecked(
         Kind::App,
         APP_ID,
@@ -228,10 +239,16 @@ pub fn check(sources: Sources<'_>) -> UpdatesReport {
         };
         match adapter(agent, is_live) {
             AdapterFinding::Update(update) => updates.push(update),
-            AdapterFinding::Current => {}
+            AdapterFinding::Current => current.push(CurrentPart {
+                kind: Kind::Agent,
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+                part: Part::Adapter,
+                version: agent.version.clone(),
+            }),
             AdapterFinding::Unchecked(reason) => parts.push(part(Part::Adapter, &reason)),
         }
-        match program(agent, sources.programs) {
+        match program(agent, sources.programs, &mut current) {
             Some(Ok(update)) => updates.push(update),
             Some(Err(unread)) => parts.push(unread),
             None => {}
@@ -257,6 +274,7 @@ pub fn check(sources: Sources<'_>) -> UpdatesReport {
     }
     UpdatesReport {
         app_version: sources.app_version.to_owned(),
+        current,
         checked_at_ms: Some(sources.checked_at_ms),
         updates,
         unchecked: parts,
@@ -266,6 +284,7 @@ pub fn check(sources: Sources<'_>) -> UpdatesReport {
 fn program(
     agent: &InstalledAgent,
     programs: &[ProgramReading],
+    current: &mut Vec<CurrentPart>,
 ) -> Option<Result<PendingUpdate, Unchecked>> {
     let unread = |installed: Option<&str>, reason: &str| {
         Some(Err(unchecked(
@@ -292,7 +311,19 @@ fn program(
         }
     };
     match program_finding(program, &agent.version, is_newer) {
-        ProgramFinding::SameAsAdapter | ProgramFinding::Current => None,
+        ProgramFinding::SameAsAdapter => None,
+        ProgramFinding::Current => {
+            if let Some(version) = &program.installed_version {
+                current.push(CurrentPart {
+                    kind: Kind::Agent,
+                    id: agent.id.clone(),
+                    name: program.name.clone().unwrap_or_else(|| agent.name.clone()),
+                    part: Part::Program,
+                    version: version.clone(),
+                });
+            }
+            None
+        }
         ProgramFinding::Unchecked(reason) => unread(program.installed_version.as_deref(), &reason),
         ProgramFinding::Update {
             installed,
@@ -780,6 +811,7 @@ mod tests {
             app_version: "2.0.0".into(),
             checked_at_ms: Some(42),
             updates,
+            current: Vec::new(),
             unchecked: Vec::new(),
         }
     }
@@ -1267,6 +1299,14 @@ mod tests {
             );
 
             assert!(checked.updates.is_empty(), "{source:?}");
+            assert_eq!(checked.current[0].part, Part::Adapter);
+            assert_eq!(checked.current[0].version, "1.0.0");
+            if source == ProgramSource::Package {
+                assert_eq!(checked.current[1].part, Part::Program);
+                assert_eq!(checked.current[1].version, "0.177.1");
+            } else {
+                assert_eq!(checked.current.len(), 1);
+            }
             assert_eq!(parts_of(&checked, "codex"), [(Part::Packages, None)]);
         }
     }

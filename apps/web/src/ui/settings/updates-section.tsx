@@ -45,10 +45,18 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false,
                 ))}
                 {report.unchecked?.filter((item) => item.kind !== "app").map((item) => (
                   <AccountLine
-                    key={`${item.kind}-${item.id}-${item.part}`}
+                    key={updateKey(item)}
                     lead={<UpdateMark kind={item.kind} id={item.id} />}
                     name={[item.name, item.kind === "agent" && item.part, item.installed_version].filter(Boolean).join(" ")}
                     detail={item.reason}
+                  />
+                ))}
+                {report.current?.map((item) => (
+                  <AccountLine
+                    key={updateKey(item)}
+                    lead={<UpdateMark kind={item.kind} id={item.id} />}
+                    name={[item.name, item.kind === "agent" && item.part, item.version].filter(Boolean).join(" ")}
+                    detail="up to date"
                   />
                 ))}
               </>

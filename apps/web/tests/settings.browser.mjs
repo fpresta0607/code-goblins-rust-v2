@@ -32,7 +32,7 @@ const ACCOUNTS = [
 ];
 const KEYS = [{ provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] }];
 const update = (kind, id, name, from, to) => ({ kind, id, name, installed_version: from, available_version: to, summary: "faster tile resize", state: "ready", is_restart_required: false });
-const UPDATES = { app_version: "2.0.0", checked_at_ms: NOW, unchecked: [{ kind: "agent", id: "codex-acp", name: "Codex", part: "packages", installed_version: null, reason: "The model list could not be read" }], updates: [update("app", "goblins", "Goblins", "2.0.0", "2.0.1"), update("agent", "codex-acp", "Codex", "0.147.0", "0.148.0")] };
+const UPDATES = { app_version: "2.0.0", checked_at_ms: NOW, current: [{ kind: "terminal_service", id: "herdr_core", name: "Herdr Core", part: "program", version: "0.1.23" }], unchecked: [{ kind: "agent", id: "codex-acp", name: "Codex", part: "packages", installed_version: null, reason: "The model list could not be read" }], updates: [update("app", "goblins", "Goblins", "2.0.0", "2.0.1"), update("agent", "codex-acp", "Codex", "0.147.0", "0.148.0")] };
 const GIGABYTE = 1_000_000_000;
 const STORAGE = { kinds: [{ kind: "worktrees", bytes: 8 * GIGABYTE, is_regenerable: false }, { kind: "build_caches", bytes: 6 * GIGABYTE, is_regenerable: true }], regenerable_limit_bytes: 50 * GIGABYTE, measured_at_ms: NOW };
 
@@ -140,6 +140,7 @@ try {
   await expect(navRow(settings, "About")).toHaveAccessibleName("About, update waiting");
   await expect(navRow(settings, "About")).toHaveAttribute("aria-current", "page");
   await expect(section(settings, "About").getByText("The model list could not be read")).toBeVisible();
+  await expect(section(settings, "About").getByText("Herdr Core 0.1.23")).toBeVisible();
   await bothThemes(page, "settings-about-update-desktop");
 
   for (const group of ["Preferences", "Agents", "Projects", "This computer"]) await expect(settings.getByRole("navigation").getByRole("group", { name: group, exact: true })).toBeVisible();

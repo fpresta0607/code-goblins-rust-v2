@@ -342,6 +342,14 @@ async fn the_report_has_the_web_shape_and_names_each_part_it_could_not_check() {
     assert_eq!(status, StatusCode::OK, "{report}");
     assert_eq!(report["app_version"], env!("CARGO_PKG_VERSION"));
     assert!(
+        report["current"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "terminal_service"
+                && row["version"] == goblins_core::herdr::PINNED_VERSION)
+    );
+    assert!(
         report["checked_at_ms"].as_i64().is_some_and(|at| at > 0),
         "{report}"
     );
@@ -822,6 +830,7 @@ fn ghost_then_fixture() -> UpdatesReport {
         app_version: "2.0.0".into(),
         checked_at_ms: Some(42),
         updates: vec![ready_adapter("ghost-agent"), ready_adapter("fixture-agent")],
+        current: Vec::new(),
         unchecked: Vec::new(),
     }
 }

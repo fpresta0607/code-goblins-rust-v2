@@ -62,6 +62,7 @@ export const updatesReportSchema = z.object({
   checked_at_ms: timestamp.nullable(),
   updates: boundedArray(pendingUpdateSchema, 1024),
   unchecked: boundedArray(uncheckedPartSchema, 4096).optional(),
+  current: boundedArray(pendingUpdateSchema.pick({ kind: true, id: true, name: true, part: true }).extend({ version: id }), 4096).optional(),
 });
 export type UpdatesReport = z.infer<typeof updatesReportSchema>;
 

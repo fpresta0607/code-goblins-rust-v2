@@ -18,8 +18,8 @@ use goblins_core::{
     state::StateError,
     state::now_ms,
     updates::{
-        self, AppReport, AppReportRefused, AutomaticPass, Kind, Part, PendingUpdate, Sources,
-        TerminalService, Unchecked, UpdateState, UpdatesReport,
+        self, AppReport, AppReportRefused, AutomaticPass, CurrentPart, Kind, Part, PendingUpdate,
+        Sources, TerminalService, Unchecked, UpdateState, UpdatesReport,
     },
 };
 use serde::Deserialize;
@@ -63,7 +63,15 @@ async fn check(control: &Control) -> ApiResult<UpdatesReport> {
         },
         checked_at_ms: now_ms(),
     });
-    if !core.found || core.is_current == Some(false) && parts.herdr_core.is_some() {
+    if core.is_current == Some(true) {
+        report.current.push(CurrentPart {
+            kind: Kind::TerminalService,
+            id: core.id.into(),
+            name: core.name.into(),
+            part: Part::Program,
+            version: PINNED_VERSION.into(),
+        });
+    } else if !core.found || core.is_current == Some(false) && parts.herdr_core.is_some() {
         let installed = core.version.as_deref();
         let is_staged = core.installed.as_deref() == Some(PINNED_VERSION);
         if parts.herdr_core.is_some() && core.is_current == Some(false) {
@@ -112,7 +120,15 @@ async fn check(control: &Control) -> ApiResult<UpdatesReport> {
             reason: None,
             is_restart_required: false,
         });
-    } else if status != InstallStatus::Ready {
+    } else if status == InstallStatus::Ready {
+        report.current.push(CurrentPart {
+            kind: Kind::Browser,
+            id: "browser".into(),
+            name: "Chromium".into(),
+            part: Part::Program,
+            version: chromium.version().into(),
+        });
+    } else {
         report.unchecked.push(Unchecked {
             kind: Kind::Browser,
             id: "browser".into(),

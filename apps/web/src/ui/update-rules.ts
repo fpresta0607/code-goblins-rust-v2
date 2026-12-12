@@ -13,7 +13,7 @@ export function isAppliedElsewhere(update: PendingUpdate): boolean {
   return update.state === "elsewhere" || (update.kind === "agent" && update.part === "program");
 }
 
-export function updateKey(update: PendingUpdate): string {
+export function updateKey(update: Pick<PendingUpdate, "kind" | "id" | "part">): string {
   return `${update.kind}-${update.id}-${update.part ?? "whole"}`;
 }
 
@@ -41,7 +41,7 @@ export function updateDetail(update: PendingUpdate): string {
       return `installing ${update.available_version}`;
     case "waiting":
       if (update.kind === "terminal_service" && update.is_restart_required) return `${update.available_version} installed, reopen Goblins`;
-      return `${update.available_version} waits for a quiet moment`;
+      return update.reason ? `${update.available_version}, ${update.reason}` : `${update.available_version} waits for a quiet moment`;
     case "failed":
       return [`${update.available_version} rolled back`, update.reason ?? ""].filter(Boolean).join(", ");
     case "elsewhere":

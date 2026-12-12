@@ -57,6 +57,11 @@ test("updateDetail reads where an update in flight stands", () => {
   ]);
 });
 
+test("a new adapter waiting for sign-in keeps the sign-in instruction", () => {
+  const waiting = { ...AGENT_UPDATE, state: "waiting" as const, reason: "sign in to the new version" };
+  assert.equal(updateDetail(waiting), "0.148.0, sign in to the new version");
+});
+
 test("appStatus says when the checker last looked while nothing is pending", () => {
   assert.equal(appStatus(UPDATES_NONE, NOW), "up to date, checked 2 hours ago");
   assert.equal(appStatus({ ...UPDATES_NONE, checked_at_ms: null }, NOW), "not checked yet");
