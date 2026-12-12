@@ -981,6 +981,45 @@ async fn a_sandbox_cannot_use_another_projects_socket_or_relay() {
 }
 
 #[tokio::test]
+async fn a_broken_cdp_pipe_stops_the_browser_even_with_a_live_lease() {
+    let fixture = Fixture::new().await;
+    let view = fixture.tabs.view("atlas").await.unwrap();
+    let mut notices = view.notices();
+    let chromium = fixture.sites.chromium();
+    let (cdp, _held) = chromium.lease("atlas").await.unwrap();
+    let mut others = Vec::new();
+    for project in ["second", "third", "fourth"] {
+        others.push(chromium.lease(project).await.unwrap());
+    }
+    assert!(chromium.lease("fifth").await.is_err());
+    let lock = fixture.sessions.state_dir.join("browser/fixture/dash");
+
+    let failed = tokio::time::timeout(
+        Duration::from_secs(5),
+        cdp.call("Probe.garbage", json!({}), None),
+    )
+    .await
+    .unwrap();
+    let exited = tokio::process::Command::new("/usr/bin/flock")
+        .args(["-w", "5"])
+        .arg(lock)
+        .arg("/usr/bin/true")
+        .status()
+        .await
+        .unwrap();
+
+    assert!(failed.is_err() && cdp.is_closed());
+    assert!(
+        exited.success(),
+        "the sandboxed browser still holds its lock"
+    );
+    expect_browser_stop(&mut notices).await;
+    let _fifth = chromium.lease("fifth").await.unwrap();
+    assert!(chromium.lease("sixth").await.is_err());
+    assert!(others.iter().all(|(cdp, _)| !cdp.is_closed()));
+}
+
+#[tokio::test]
 async fn the_project_browser_limit_is_released_when_the_last_tab_closes() {
     let fixture = Fixture::new().await;
     let (_server, view, _) = open_site(&fixture).await;
@@ -1121,6 +1160,91 @@ async fn a_site_that_stops_is_released_even_while_something_still_answers_on_its
     expect_browser_stop(&mut stopped).await;
 
     assert!(fixture.contexts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_site_permit_fails_the_paused_request() {
+    use std::{io::Write, os::fd::OwnedFd};
+    use tokio::io::AsyncBufReadExt;
+    let fixture = Fixture::new().await;
+    let folder = fixture.project("atlas").await;
+    let mut server = Server(
+        Command::new("/usr/bin/python3")
+            .args([
+                "-u",
+                "-c",
+                r#"
+import socket
+port = 0
+for _ in range(2):
+    with socket.create_server(('127.0.0.1', port)) as listener:
+        port = listener.getsockname()[1]
+        print(port)
+        input()
+"#,
+            ])
+            .current_dir(&folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(
+        server.0.stdout.take().unwrap(),
+    ))
+    .unwrap();
+    let mut lines = tokio::io::BufReader::new(output).lines();
+    let mut next_port = async || {
+        tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    };
+    let port = next_port().await;
+    fixture.session("dev-server", &folder, &server).await;
+    let address = format!("http://127.0.0.1:{port}/");
+    let view = fixture.tabs.view("atlas").await.unwrap();
+    let mut notices = view.notices();
+    view.new_tab(Some(&address)).await.unwrap();
+    page_shown(&mut notices, &address).await;
+    view.new_tab(None).await.unwrap();
+    let session = fixture.calls("Fetch.enable").await.pop().unwrap()["session"].clone();
+    server.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(next_port().await, port);
+    fixture.later(5_000);
+
+    let paused = fixture
+        .probe(
+            "Probe.pause",
+            json!({"session":session,"url":address,"type":"Script"}),
+        )
+        .await;
+    fixture
+        .probe(
+            "Probe.pause",
+            json!({"session":session,"url":"http://127.0.0.1:9/last","type":"Other"}),
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Notice::Refused { address, .. } = notices.recv().await.unwrap()
+                && address.ends_with("/last")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        fixture
+            .calls("Fetch.failRequest")
+            .await
+            .iter()
+            .any(|call| call["params"]["requestId"] == paused["requestId"])
+    );
 }
 
 #[tokio::test]

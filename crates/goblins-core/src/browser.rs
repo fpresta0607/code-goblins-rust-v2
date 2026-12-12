@@ -31,8 +31,13 @@ use tokio::net::unix::pipe;
 const MAX_PROJECTS: usize = 4;
 const START_LIMIT: Duration = Duration::from_secs(20);
 
+struct ProjectBrowser {
+    running: Weak<Running>,
+    stopped: tokio::sync::watch::Receiver<bool>,
+}
+
 struct Running {
-    child: tokio::process::Child,
+    _lifetime: tokio::sync::oneshot::Sender<()>,
     cdp: Arc<Cdp>,
     proxy: Proxy,
 }
@@ -43,7 +48,7 @@ pub struct Chromium {
     relay: Relay,
     install_gate: tokio::sync::RwLock<()>,
     last_failure: Mutex<Option<InstallStatus>>,
-    running: tokio::sync::Mutex<BTreeMap<String, Weak<Running>>>,
+    running: tokio::sync::Mutex<BTreeMap<String, ProjectBrowser>>,
 }
 
 pub struct Lease {
@@ -98,6 +103,9 @@ impl Chromium {
         fetch: Arc<dyn Fetch>,
         relay: Relay,
     ) -> Arc<Self> {
+        if let Err(error) = proxy::remove_abandoned() {
+            eprintln!("clean up browser proxy folders: {error}");
+        }
         Arc::new(Self {
             install: Install::new(state_dir, release, fetch),
             sandbox: BrowserSandbox::default(),
@@ -166,25 +174,31 @@ impl Chromium {
 
     pub async fn lease(&self, project: &str) -> Result<(Arc<Cdp>, Lease)> {
         let mut projects = self.running.lock().await;
-        projects.retain(|_, browser| {
-            browser
-                .upgrade()
-                .is_some_and(|running| !running.cdp.is_closed())
-        });
-        let running = if let Some(running) = projects.get(project).and_then(Weak::upgrade) {
-            running
-        } else {
-            if projects.len() >= MAX_PROJECTS {
-                bail!("Close a project browser first. Four are open.");
+        for (name, browser) in projects.iter_mut() {
+            if let Some(running) = browser.running.upgrade()
+                && !running.cdp.is_closed()
+            {
+                if name == project {
+                    return Ok((running.cdp.clone(), Lease { running }));
+                }
+                continue;
             }
-            let running = Arc::new(self.start().await?);
-            projects.insert(project.to_owned(), Arc::downgrade(&running));
-            running
-        };
+            browser
+                .stopped
+                .wait_for(|stopped| *stopped)
+                .await
+                .context("the browser sandbox did not stop")?;
+        }
+        projects.retain(|_, browser| !*browser.stopped.borrow());
+        if projects.len() >= MAX_PROJECTS {
+            bail!("Close a project browser first. Four are open.");
+        }
+        let (running, browser) = self.start().await?;
+        projects.insert(project.to_owned(), browser);
         Ok((running.cdp.clone(), Lease { running }))
     }
 
-    async fn start(&self) -> Result<Running> {
+    async fn start(&self) -> Result<(Arc<Running>, ProjectBrowser)> {
         let _guard = self
             .install_gate
             .try_read()
@@ -203,7 +217,7 @@ impl Chromium {
         let (engine_reads, browser_writes) = std::io::pipe()?;
         let child_in = OwnedFd::from(browser_reads);
         let child_out = OwnedFd::from(browser_writes);
-        let child = sandbox
+        let mut child = sandbox
             .launch(
                 &self.install.folder(),
                 &proxy.path,
@@ -216,29 +230,47 @@ impl Chromium {
             pipe::Receiver::from_owned_fd(OwnedFd::from(engine_reads))?,
             pipe::Sender::from_owned_fd(OwnedFd::from(engine_writes))?,
         );
-        let mut running = Running { child, cdp, proxy };
         let ready = tokio::time::timeout(START_LIMIT, async {
-            running
-                .cdp
-                .call("Browser.getVersion", json!({}), None)
-                .await?;
-            running
-                .cdp
-                .call("Target.setDiscoverTargets", json!({"discover": true}), None)
+            cdp.call("Browser.getVersion", json!({}), None).await?;
+            cdp.call("Target.setDiscoverTargets", json!({"discover": true}), None)
                 .await
         })
         .await;
         match ready {
-            Ok(Ok(_)) => Ok(running),
+            Ok(Ok(_)) => {}
             Ok(Err(error)) => {
-                let _ = running.child.kill().await;
-                Err(error).context("the browser did not start")
+                child.kill().await?;
+                return Err(error).context("the browser did not start");
             }
             Err(_) => {
-                let _ = running.child.kill().await;
+                child.kill().await?;
                 bail!("the browser did not start in time")
             }
         }
+        let (lifetime, released) = tokio::sync::oneshot::channel();
+        let (finished, stopped) = tokio::sync::watch::channel(false);
+        let running = Arc::new(Running {
+            _lifetime: lifetime,
+            cdp: cdp.clone(),
+            proxy,
+        });
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = released => {}
+                _ = cdp.closed() => {}
+            }
+            match child.kill().await {
+                Ok(()) => {
+                    finished.send_replace(true);
+                }
+                Err(error) => eprintln!("stop browser sandbox: {error}"),
+            }
+        });
+        let browser = ProjectBrowser {
+            running: Arc::downgrade(&running),
+            stopped,
+        };
+        Ok((running, browser))
     }
 }
 

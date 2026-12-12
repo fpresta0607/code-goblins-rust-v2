@@ -160,12 +160,14 @@ Bubblewrap grants read-only access to the verified install, system libraries and
 The engine runs at most four project browsers at once, including browsers taking site pictures.
 Each project gets its own Chromium process, scratch profile and network namespace with only its own loopback.
 Closing the last tab or losing the last viewed site releases that browser once any picture in progress finishes.
+If the browser control pipe closes, the engine stops the project sandbox and relay before admitting another project.
 It has no route to this computer, the local network, Tailscale, link-local addresses or the internet, so a page cannot connect directly to a host service.
 A relay inside the sandbox, started from the engine program itself, listens on that loopback and passes each connection over a private unix socket to the engine's proxy.
 Only that project's socket is mounted in the sandbox.
 The engine creates the socket with mode 0600 in an owner-only directory with mode 0700.
 The proxy resolves no host names and forwards only to the loopback addresses of the running local sites of the project whose view made the request.
-The proxy checks the discovered listener socket identities before connecting and again before forwarding data.
+The proxy handles up to 32 connections per project.
+It groups new connections for 100 milliseconds and checks their listener socket identities together before forwarding data.
 Closing a tab or detecting a stopped site releases its grants.
 The last grant closes open and pending connections, and an idle connection closes after five minutes.
 The browser can create only Unix, IPv4 and IPv6 sockets.

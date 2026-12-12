@@ -142,7 +142,9 @@ type Seen = ((i64, i64), String);
 
 impl Tab {
     fn allow(&mut self, lease: &Lease, site: &Site) -> Result<()> {
-        if !self.permits.contains_key(&site.address) {
+        if let Some((listeners, _)) = self.permits.get(&site.address) {
+            anyhow::ensure!(*listeners == site.listeners, "the local site changed");
+        } else {
             self.permits.insert(
                 site.address.clone(),
                 (
@@ -660,19 +662,20 @@ impl ProjectView {
                 }
             }
             "Fetch.requestPaused" => {
-                if self.tabs.lock().await.by_session(session).is_none() {
-                    return Ok(());
-                }
                 let address = event.params["request"]["url"].as_str().unwrap_or_default();
                 let mut answer = json!({"requestId": event.params["requestId"]});
-                if is_inert(address) {
-                    self.cdp
-                        .call("Fetch.continueRequest", answer, Some(session))
-                        .await?;
+                let is_allowed = if is_inert(address) {
+                    true
                 } else if let Ok(site) = self.local_site(address).await {
-                    if let Some(tab) = self.tabs.lock().await.by_session(session) {
-                        self.allow(tab, &site)?;
-                    }
+                    self.tabs
+                        .lock()
+                        .await
+                        .by_session(session)
+                        .is_some_and(|tab| self.allow(tab, &site).is_ok())
+                } else {
+                    false
+                };
+                if is_allowed {
                     self.cdp
                         .call("Fetch.continueRequest", answer, Some(session))
                         .await?;
@@ -1000,7 +1003,17 @@ impl SiteTabs {
         let listening = Arc::downgrade(&view);
         let listen = tokio::spawn(async move {
             loop {
-                let event = match heard.recv().await {
+                let event = tokio::select! {
+                    biased;
+                    _ = cdp.closed() => {
+                        if let Some(view) = listening.upgrade() {
+                            view.stop("the browser stopped");
+                        }
+                        break;
+                    }
+                    event = heard.recv() => event,
+                };
+                let event = match event {
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
                         eprintln!("browser tabs missed {missed} browser events");
@@ -1024,12 +1037,6 @@ impl SiteTabs {
                     )
                     .await;
                 } else if let Err(error) = view.heard(event).await {
-                    if view.cdp.is_closed() {
-                        let _ = view.notices.send(Notice::Closed {
-                            reason: "the browser stopped".into(),
-                        });
-                        break;
-                    }
                     eprintln!("browser tabs: {error:#}");
                 }
             }

@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
@@ -20,7 +20,10 @@ use tokio::{
 
 use crate::{controller::ensure_private_dir, sites::kernel};
 
-const MAX_CONNECTIONS: usize = 128;
+pub(super) const MAX_CONNECTIONS: usize = 32;
+const DIRECTORY_PREFIX: &str = "goblins-proxy-";
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+const LISTENER_WINDOW: Duration = Duration::from_millis(100);
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
 pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(300);
 
@@ -33,47 +36,96 @@ struct Grant {
 struct Grants {
     sites: Mutex<BTreeMap<SocketAddr, Grant>>,
     changed: watch::Sender<()>,
+    tables: [tokio::sync::Mutex<Option<ListenerTable>>; 2],
 }
 
 pub(super) struct Proxy {
     _directory: tempfile::TempDir,
+    _lock: fs::File,
     pub(super) path: PathBuf,
     grants: Arc<Grants>,
     task: JoinHandle<()>,
 }
 
+pub(super) fn remove_abandoned() -> io::Result<()> {
+    let active = fs::read_to_string("/proc/net/unix")?;
+    for entry in fs::read_dir(std::env::temp_dir())? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(DIRECTORY_PREFIX.as_bytes())
+        {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = path.symlink_metadata() else {
+            continue;
+        };
+        if !metadata.is_dir()
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.mode() & 0o077 != 0
+        {
+            continue;
+        }
+        let Ok(directory) = fs::File::open(&path) else {
+            continue;
+        };
+        if directory.try_lock().is_err() {
+            continue;
+        }
+        let socket = path.join("proxy.sock");
+        if socket
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_socket())
+            && !active
+                .lines()
+                .any(|line| line.ends_with(socket.to_string_lossy().as_ref()))
+        {
+            fs::remove_file(socket)?;
+        }
+        if let Err(error) = fs::remove_dir(path)
+            && !matches!(
+                error.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound
+            )
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 impl Proxy {
     pub(super) fn new(idle: Duration) -> anyhow::Result<Self> {
         let directory = tempfile::Builder::new()
-            .prefix("goblins-proxy-")
+            .prefix(DIRECTORY_PREFIX)
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         ensure_private_dir(directory.path())?;
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        let lock = fs::File::open(directory.path())?;
+        lock.try_lock()?;
         let path = directory.path().join("proxy.sock");
         let listener = UnixListener::bind(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let grants = Arc::new(Grants {
             sites: Mutex::default(),
             changed: watch::channel(()).0,
+            tables: Default::default(),
         });
         let served = grants.clone();
         let task = tokio::spawn(async move {
-            let mut connections = JoinSet::new();
-            loop {
-                tokio::select! {
-                    accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                        let Ok((client, _)) = accepted else { break };
-                        let grants = served.clone();
-                        let pending = grants.changed.subscribe();
-                        connections.spawn(serve(client, grants, pending, idle));
-                    }
-                    _ = connections.join_next(), if !connections.is_empty() => {}
-                }
-            }
+            serve_connections(
+                || async { listener.accept().await.map(|(client, _)| client) },
+                served,
+                idle,
+            )
+            .await;
         });
         Ok(Self {
             _directory: directory,
+            _lock: lock,
             path,
             grants,
             task,
@@ -97,6 +149,38 @@ impl Proxy {
             grants: self.grants.clone(),
             address,
         })
+    }
+}
+
+async fn serve_connections<F: Future<Output = io::Result<tokio::net::UnixStream>>>(
+    mut accept: impl FnMut() -> F,
+    served: Arc<Grants>,
+    idle: Duration,
+) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = async { accept().await }, if connections.len() < MAX_CONNECTIONS => {
+                let client = match accepted {
+                    Ok(client) => client,
+                    Err(error) => match error.raw_os_error() {
+                        Some(libc::ECONNABORTED | libc::EINTR) => continue,
+                        Some(libc::EMFILE | libc::ENFILE) => {
+                            tokio::time::sleep_until(Instant::now()+ACCEPT_BACKOFF).await;
+                            continue;
+                        }
+                        _ => {
+                            eprintln!("accept browser proxy connection: {error}");
+                            break;
+                        }
+                    }
+                };
+                let grants = served.clone();
+                let pending = grants.changed.subscribe();
+                connections.spawn(serve(client, grants, pending, idle));
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+        }
     }
 }
 
@@ -240,20 +324,37 @@ async fn reply(client: &mut (impl AsyncWrite + Unpin), code: u8) -> io::Result<(
     client.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0]).await
 }
 
-async fn listeners(address: SocketAddr) -> io::Result<Vec<u64>> {
-    let path = if address.is_ipv6() {
-        "/proc/net/tcp6"
-    } else {
-        "/proc/net/tcp"
-    };
-    let table = tokio::fs::read_to_string(path).await?;
-    Ok(kernel::listeners(&table, address.is_ipv6())
-        .into_iter()
-        .filter(|(_, listener)| {
-            listener.port == address.port() && kernel::dialed(listener.ip) == Some(address.ip())
+struct ListenerTable {
+    checked: Instant,
+    listeners: BTreeMap<u64, kernel::Listener>,
+}
+
+impl ListenerTable {
+    async fn read(is_ipv6: bool) -> io::Result<Self> {
+        let path = if is_ipv6 {
+            "/proc/net/tcp6"
+        } else {
+            "/proc/net/tcp"
+        };
+        #[cfg(test)]
+        tests::TABLE_READS.set(tests::TABLE_READS.get() + 1);
+        let checked = Instant::now();
+        let table = tokio::fs::read_to_string(path).await?;
+        Ok(Self {
+            checked,
+            listeners: kernel::listeners(&table, is_ipv6),
         })
-        .map(|(inode, _)| inode)
-        .collect())
+    }
+
+    fn at(&self, address: SocketAddr) -> Vec<u64> {
+        self.listeners
+            .iter()
+            .filter(|(_, listener)| {
+                listener.port == address.port() && kernel::dialed(listener.ip) == Some(address.ip())
+            })
+            .map(|(&inode, _)| inode)
+            .collect()
+    }
 }
 
 async fn serve(
@@ -289,7 +390,7 @@ async fn serve(
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
-            let connected = tokio::time::timeout_at(deadline, connect(&mut client, address, &expected)).await??;
+            let connected = tokio::time::timeout_at(deadline, connect(&mut client, address, &expected, &grants)).await??;
             if let Some(site) = connected {
                 relay(client, site, idle).await;
             }
@@ -302,16 +403,24 @@ async fn connect(
     client: &mut tokio::net::UnixStream,
     address: SocketAddr,
     expected: &[u64],
+    grants: &Grants,
 ) -> io::Result<Option<TcpStream>> {
-    if listeners(address).await? != expected {
-        reply(client, 2).await?;
-        return Ok(None);
-    }
     let Ok(site) = TcpStream::connect(address).await else {
         reply(client, 5).await?;
         return Ok(None);
     };
-    if listeners(address).await? != expected {
+    let connected = Instant::now();
+    let is_ipv6 = address.is_ipv6();
+    let mut table = grants.tables[usize::from(is_ipv6)].lock().await;
+    if table.as_ref().is_none_or(|table| table.checked < connected) {
+        tokio::time::sleep_until(connected + LISTENER_WINDOW).await;
+        *table = Some(ListenerTable::read(is_ipv6).await?);
+    }
+    let is_match = table
+        .as_ref()
+        .is_some_and(|table| table.at(address) == expected);
+    drop(table);
+    if !is_match {
         reply(client, 2).await?;
         return Ok(None);
     }
@@ -326,6 +435,10 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(10);
 
+    async fn listeners(address: SocketAddr) -> io::Result<Vec<u64>> {
+        Ok(ListenerTable::read(address.is_ipv6()).await?.at(address))
+    }
+
     async fn request(proxy: &Proxy, address: [u8; 4], port: u16) -> (u8, UnixStream) {
         let mut connection = UnixStream::connect(&proxy.path).await.unwrap();
         connection.write_all(&[5, 1, 0]).await.unwrap();
@@ -339,6 +452,102 @@ mod tests {
         let mut reply = [0; 10];
         connection.read_exact(&mut reply).await.unwrap();
         (reply[1], connection)
+    }
+
+    async fn next_connection(result: Option<io::Result<UnixStream>>) -> io::Result<UnixStream> {
+        match result {
+            Some(result) => result,
+            None => std::future::pending().await,
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_accept_errors_leave_the_proxy_serving() {
+        for code in [libc::ECONNABORTED, libc::EMFILE, libc::ENFILE] {
+            let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let mut results = [Err(io::Error::from_raw_os_error(code)), Ok(server)].into_iter();
+            let accept = || next_connection(results.next());
+
+            let serving = serve_connections(accept, proxy.grants.clone(), IDLE_LIMIT);
+            client.write_all(&[5, 1, 0]).await.unwrap();
+            let mut answer = [0; 2];
+            tokio::select! {
+                _ = serving => panic!("accept error {code} ended the proxy"),
+                read = tokio::time::timeout(DEADLINE,client.read_exact(&mut answer)) => read.unwrap().unwrap(),
+            };
+
+            assert_eq!(answer, [5, 0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_accepts_only_thirty_two_simultaneous_connections() {
+        use futures_util::FutureExt;
+        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let (clients, servers): (Vec<_>, Vec<_>) =
+            (0..33).map(|_| UnixStream::pair().unwrap()).unzip();
+        let mut servers = servers.into_iter();
+        let accept = || next_connection(servers.next().map(Ok));
+
+        assert!(
+            serve_connections(accept, proxy.grants.clone(), IDLE_LIMIT)
+                .now_or_never()
+                .is_none()
+        );
+
+        assert_eq!(servers.len(), 1);
+        drop(clients);
+    }
+
+    thread_local! {
+        pub(super) static TABLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[tokio::test]
+    async fn concurrent_connections_share_a_single_listener_read() {
+        let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = site.local_addr().unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let _permit = proxy
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
+        TABLE_READS.set(0);
+
+        let connections = tokio::time::timeout(
+            DEADLINE,
+            futures_util::future::join_all(
+                (0..4).map(|_| request(&proxy, [127, 0, 0, 1], address.port())),
+            ),
+        )
+        .await
+        .unwrap();
+
+        assert!(connections.iter().all(|(status, _)| *status == 0));
+        assert_eq!(TABLE_READS.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn startup_removes_only_abandoned_proxy_directories() {
+        let active = Proxy::new(IDLE_LIMIT).unwrap();
+        let abandoned = tempfile::Builder::new()
+            .prefix("goblins-proxy-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        drop(UnixListener::bind(abandoned.path().join("proxy.sock")).unwrap());
+        let unrelated = tempfile::Builder::new()
+            .prefix("goblins-proxy-")
+            .tempdir()
+            .unwrap();
+        let file = unrelated.path().join("proxy.sock");
+        fs::write(&file, "keep").unwrap();
+
+        let _engine = crate::browser::Chromium::new(unrelated.path());
+
+        assert!(!abandoned.path().exists());
+        assert!(active.path.exists());
+        assert!(file.exists());
     }
 
     #[tokio::test]

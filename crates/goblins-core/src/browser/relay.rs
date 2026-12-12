@@ -13,6 +13,7 @@ use tokio::{
 
 use super::{
     install::PROGRAM,
+    proxy::MAX_CONNECTIONS,
     sandbox::{CHROMIUM, PROFILE},
 };
 use crate::agents::async_agent_process;
@@ -20,7 +21,6 @@ use crate::agents::async_agent_process;
 pub const INTERNAL_COMMAND: &str = "internal-browser-relay";
 pub(super) const RELAY_PORT: u16 = 1080;
 pub(super) const PROXY_SOCKET: &str = "/proxy.sock";
-const MAX_CONNECTIONS: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct Relay {

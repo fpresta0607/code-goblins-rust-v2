@@ -34,7 +34,7 @@ pub struct Cdp {
     waiting: Arc<Waiting>,
     events: broadcast::Sender<Event>,
     outgoing: tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
-    closed: watch::Receiver<bool>,
+    closed: watch::Receiver<()>,
 }
 
 impl Cdp {
@@ -44,7 +44,7 @@ impl Cdp {
     ) -> Arc<Self> {
         let waiting: Arc<Waiting> = Arc::default();
         let (events, _) = broadcast::channel(HEARD_EVENTS);
-        let (close, closed) = watch::channel(false);
+        let (close, closed) = watch::channel(());
         tokio::spawn(listen(reader, waiting.clone(), events.clone(), close));
         Arc::new(Self {
             next: AtomicU64::new(1),
@@ -56,7 +56,11 @@ impl Cdp {
     }
 
     pub fn is_closed(&self) -> bool {
-        *self.closed.borrow()
+        self.closed.has_changed().is_err()
+    }
+
+    pub(crate) async fn closed(&self) {
+        let _ = self.closed.clone().changed().await;
     }
 
     pub fn events(&self) -> broadcast::Receiver<Event> {
@@ -93,12 +97,11 @@ impl Cdp {
                 .remove(&id);
             return Err(error).context("the browser stopped reading");
         }
-        let mut closed = self.closed.clone();
         let answer = tokio::time::timeout(CALL_LIMIT, async {
             tokio::select! {
                 biased;
                 answer = answered => answer.map_err(|_| anyhow!("the browser closed its connection"))?,
-                _ = closed.wait_for(|closed| *closed) => bail!("the browser closed its connection"),
+                _ = self.closed() => bail!("the browser closed its connection"),
             }
         })
         .await;
@@ -119,7 +122,7 @@ async fn listen(
     reader: impl AsyncRead + Send + Unpin,
     waiting: Arc<Waiting>,
     events: broadcast::Sender<Event>,
-    close: watch::Sender<bool>,
+    close: watch::Sender<()>,
 ) {
     let mut reader = BufReader::new(reader);
     let mut buffer = Vec::new();
@@ -177,7 +180,7 @@ async fn listen(
             });
         }
     }
-    let _ = close.send(true);
+    drop(close);
     waiting
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
